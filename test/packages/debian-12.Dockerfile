@@ -5,7 +5,7 @@
 # lacks Type=notify-reload, so postinstall installs the drop-in, whose
 # ExecReload= runs /bin/kill from procps. The package lists stay, for
 # that apt install.
-FROM debian:12@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
+FROM debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
 RUN apt-get update -q \
 	&& apt-get install -y -q --no-install-recommends systemd systemd-sysv sudo \
 	&& ! dpkg -s procps >/dev/null 2>&1
