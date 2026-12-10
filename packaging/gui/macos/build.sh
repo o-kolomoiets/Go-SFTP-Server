@@ -32,9 +32,9 @@ set -euo pipefail
 # Pins. Dependabot does not see them: the release checklist lists them, and
 # TestChecklistPins checks that it names these values.
 QT_VERSION=6.12.1
-QT_BUILD=202611180803 # the build of Qt_VERSION in Qt's online repository
+QT_BUILD=202611180803 # the build of QT_VERSION in Qt's online repository
 QT_SHA1=4af6a785e42da26c54ef99d6b0230252b2ee9c16 # Qt's own, in the repository
-QT_SHA256=
+QT_SHA256=e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c # of the archive with QT_SHA1
 
 if [ "$(uname -s)" != Darwin ]; then
 	echo "packaging/gui/macos/build.sh runs on macOS" >&2

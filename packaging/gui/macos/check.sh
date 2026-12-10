@@ -31,10 +31,11 @@ app=$mnt/gosftpd-gui.app
 
 echo "== the signature"
 codesign --verify --strict --deep --verbose=2 "$app"
-codesign --display --verbose=2 "$app" 2>&1 | grep -qx 'Signature=adhoc' || fail "the app is not signed ad hoc"
+sig=$(codesign --display --verbose=2 "$app" 2>&1)
+grep -qx 'Signature=adhoc' <<<"$sig" || fail "the app is not signed ad hoc: $sig"
 cmp "$gosftpd" "$app/Contents/MacOS/gosftpd" || fail "Contents/MacOS/gosftpd is not $gosftpd"
-codesign --display --verbose=2 "$app/Contents/MacOS/gosftpd" 2>&1 | grep -q 'flags=.*linker-signed' ||
-	fail "Contents/MacOS/gosftpd lost the Go linker's signature"
+sig=$(codesign --display --verbose=2 "$app/Contents/MacOS/gosftpd" 2>&1)
+grep -q 'flags=.*linker-signed' <<<"$sig" || fail "Contents/MacOS/gosftpd lost the Go linker's signature: $sig"
 
 echo "== the Mach-O files"
 count=0
