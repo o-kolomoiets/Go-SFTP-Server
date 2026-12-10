@@ -8,9 +8,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -472,13 +474,29 @@ func TestHostCertificate(t *testing.T) {
 
 // Host key changes apply to new connections; an open connection keeps its
 // host key when it re-keys.
+// countingSigner counts the signatures of a host key: the server signs
+// once per key exchange it makes with the key.
+type countingSigner struct {
+	ssh.Signer
+	n atomic.Int32
+}
+
+func (s *countingSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	s.n.Add(1)
+	return s.Signer.Sign(r, data)
+}
+
 func TestHostKeyReload(t *testing.T) {
 	t.Parallel()
 
-	e := start(t, vfs.ConflictRename, false)
+	var old *countingSigner
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) {
+		old = &countingSigner{Signer: c.HostKeys[0]}
+		c.HostKeys = []ssh.Signer{old}
+	}})
 	c := e.dialHostKeys(t, "SSH-2.0-Go", func(cfg *ssh.ClientConfig) { cfg.RekeyThreshold = 1024 })
 
-	newKey := signer(t)
+	newKey := &countingSigner{Signer: signer(t)}
 	cfg := e.cfg
 	cfg.HostKeys = []ssh.Signer{newKey}
 	if _, err := e.srv.Reload(cfg); err != nil {
@@ -487,17 +505,21 @@ func TestHostKeyReload(t *testing.T) {
 	// Traffic re-keys the open connection. The client starts a key exchange
 	// in the background once the threshold is passed, and until then its
 	// requests still go out and get answered, so the traffic goes on until
-	// a second exchange has finished.
-	for deadline := time.Now().Add(10 * time.Second); len(c.kex.all()) < 2 && time.Now().Before(deadline); {
+	// a second exchange has finished. The exchanges are counted by the
+	// server's signatures: from x/crypto v0.60 a client calls its
+	// HostKeyCallback again only for another host key.
+	for deadline := time.Now().Add(10 * time.Second); old.n.Load() < 2 && time.Now().Before(deadline); {
 		if _, _, err := c.conn.SendRequest("ping@example.org", true, bytes.Repeat([]byte{1}, 512)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	keys := c.kex.all()
-	if len(keys) < 2 {
-		t.Fatalf("%d key exchanges, want re-keying", len(keys))
+	if n := old.n.Load(); n < 2 {
+		t.Fatalf("%d key exchanges with the old host key, want re-keying", n)
 	}
-	for _, k := range keys {
+	if n := newKey.n.Load(); n != 0 {
+		t.Fatalf("the open connection re-keyed %d times with the reloaded host key", n)
+	}
+	for _, k := range c.kex.all() {
 		if !bytes.Equal(k.Marshal(), e.hostKey.Marshal()) {
 			t.Fatalf("the open connection re-keyed with %s", ssh.FingerprintSHA256(k))
 		}
