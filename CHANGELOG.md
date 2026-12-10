@@ -97,6 +97,13 @@ process and changes the configuration only through its commands
   which cosign signs and the build provenance covers; the release
   workflow checks that the gosftpd in each package is the release's own,
   byte for byte. docs/install.md says how to rebuild them.
+- `make gui-macos` builds `gosftpd-gui.app` for Apple silicon (macOS
+  14.4 or later) in a `.dmg` into `out/gui-macos`, on a Mac with Xcode
+  26: it bundles qtbase of Qt's official build (LGPL-3.0, pinned by
+  version and digest) and gosftpd as the release builds it for
+  darwin/arm64. The app is ad-hoc signed and not notarized, so macOS
+  asks once before the first start (System Settings, Privacy & Security,
+  Open Anyway). The release does not carry it yet.
 
 ### Changed
 
