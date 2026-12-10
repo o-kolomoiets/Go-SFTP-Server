@@ -937,15 +937,18 @@ jobs:
           # so on: the runner itself.
           sudo -E bash test/packages/gui.sh deb "$dir/$deb" "$version"
 
-  # The GUI's macOS app (ADR 0013): make gui-macos on the macos-26 runner
-  # (arm64; the macos-15 arm64 pool left the job unstarted twice for lack of
-  # runners), with the newest Xcode 26 there (Qt 6.12's SDK), then its
-  # checks (packaging/gui/macos/check.sh). When the GUI, its packaging or
-  # this workflow changed, and on main.
+  # The GUI's macOS app (ADR 0013): make gui-macos, with the newest Xcode
+  # 26 of the runner (Qt 6.12's SDK), then its checks
+  # (packaging/gui/macos/check.sh). On the macos-15-intel runner, which
+  # builds the arm64 app as a cross-compile: GitHub's arm64 macOS runners
+  # left the job unstarted five times in a row for lack of capacity. An
+  # Intel Mac cannot run the arm64 app, so check.sh skips running it there
+  # and the smoke test runs only on an arm64 runner. When the GUI, its
+  # packaging or this workflow changed, and on main.
   gui-macos:
     needs: gui-changes
     if: needs.gui-changes.outputs.build == 'true'
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -971,6 +974,7 @@ jobs:
       # The app shares a folder, takes an upload from OpenSSH sftp and
       # leaves no gosftpd behind when killed (ADR 0013, "macOS, in CI").
       - name: The app's smoke test
+        if: runner.arch == 'ARM64'
         run: packaging/gui/macos/smoke.sh out/gui-macos/*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

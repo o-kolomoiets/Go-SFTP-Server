@@ -7,7 +7,8 @@
 # - every Mach-O file is arm64 only, and loads Qt only from the app: the
 #   build's path to Qt is gone;
 # - gosftpd-gui --version and gosftpd version print VERSION, so dyld finds
-#   every framework the GUI links;
+#   every framework the GUI links (on an Apple silicon Mac only: an Intel
+#   Mac, which can build the app, cannot run it);
 # - Info.plist's version and minimum macOS, the icon and the notices.
 #
 # usage: packaging/gui/macos/check.sh DMG GOSFTPD VERSION
@@ -70,10 +71,14 @@ done
 echo "$count Mach-O files, arm64; the app is $(du -sh "$app" | cut -f1), the .dmg $(du -h "$dmg" | cut -f1)"
 
 echo "== the binaries"
-got=$("$app/Contents/MacOS/gosftpd-gui" --version)
-[ "$got" = "gosftpd-gui $version" ] || fail "gosftpd-gui --version: $got, want gosftpd-gui $version"
-got=$("$app/Contents/MacOS/gosftpd" version)
-case $got in "gosftpd $version"*) ;; *) fail "gosftpd version: $got, want gosftpd $version" ;; esac
+if [ "$(uname -m)" = arm64 ]; then
+	got=$("$app/Contents/MacOS/gosftpd-gui" --version)
+	[ "$got" = "gosftpd-gui $version" ] || fail "gosftpd-gui --version: $got, want gosftpd-gui $version"
+	got=$("$app/Contents/MacOS/gosftpd" version)
+	case $got in "gosftpd $version"*) ;; *) fail "gosftpd version: $got, want gosftpd $version" ;; esac
+else
+	echo "not run: this Mac is $(uname -m), and the app is for arm64 only"
+fi
 
 echo "== Info.plist and the files"
 plist=$app/Contents/Info.plist

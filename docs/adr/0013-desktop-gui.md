@@ -787,10 +787,16 @@ In all four:
       and gosftpd's Landlock inside bubblewrap is untested.
   - Installing a downloaded package without a terminal (Ubuntu's App
     Center, GNOME Software) is shown in `docs/gui.md`.
-- **macOS.** `gosftpd-gui.app` for Apple silicon (arm64), in a `.dmg`,
-  built on an arm64 macOS runner: `macos-15` first, then `macos-26`, after
-  the `macos-15` arm64 pool left the CI job unstarted twice for lack of
-  runners.
+- **macOS.** `gosftpd-gui.app` for Apple silicon (arm64), in a `.dmg`.
+  The first CI build ran on the `macos-15` arm64 runner; then GitHub's
+  arm64 macOS runners, `macos-15` and `macos-26`, left the job unstarted
+  five times in a row for lack of capacity. So CI builds it on the
+  `macos-15-intel` runner, which compiles the arm64 app with the universal
+  Qt (Go's cgo passes `-arch arm64` to clang), as this ADR foresaw. An
+  Intel Mac cannot run the arm64 app: there `check.sh` checks the
+  signatures, the architectures, what each file loads and gosftpd byte
+  for byte, but does not start the binaries, and the smoke test (below)
+  runs only on an arm64 runner.
   - Qt comes from the official universal binaries: the qtbase archive of
     Qt's online repository, which the online installer and aqtinstall
     fetch too, pinned by version and build, checked against the SHA-1
@@ -875,7 +881,9 @@ In all four:
     M5b-08's "the toolkit's test driver".
 - **The packages** start under Xvfb in four distribution containers
   (above).
-- **macOS, in CI.** The app is built and bundled, and a smoke test:
+- **macOS, in CI.** The app is built and bundled, and, on an arm64
+  runner (not on the `macos-15-intel` runner that builds it while arm64
+  runners are short), a smoke test:
   - starts it with `--start-sharing` on a state directory prepared with
     gosftpd commands, sharing a folder outside Desktop, Documents and
     Downloads, since a hosted runner cannot answer a privacy prompt;

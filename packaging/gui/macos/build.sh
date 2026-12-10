@@ -7,7 +7,9 @@
 #                           for darwin/arm64, for the checks
 #
 # It runs on macOS with Xcode 26 (the SDK Qt 6.12 is built with), curl,
-# 7-Zip (7z) and pkgconf, as the macos-15 and macos-26 runners have them.
+# 7-Zip (7z) and pkgconf, as GitHub's macOS runners have them. An Intel Mac
+# builds the arm64 app too: Go's cgo passes -arch arm64 to clang, and Qt's
+# build is universal.
 #
 # - Qt is qtbase of Qt's official prebuilt, universal macOS build, from
 #   Qt's online repository, pinned by version and digest: Qt ships no
@@ -99,7 +101,7 @@ for f in lib/QtCore.framework lib/QtGui.framework lib/QtWidgets.framework lib/Qt
 	[ -e "$qt/$f" ] || { echo "packaging/gui/macos/build.sh: Qt has no $f" >&2; exit 1; }
 done
 # The minimum macOS of Qt's frameworks, which the app takes.
-minos=$(otool -l "$qt/lib/QtCore.framework/QtCore" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; exit }')
+minos=$(otool -arch arm64 -l "$qt/lib/QtCore.framework/QtCore" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; exit }')
 [[ $minos =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "packaging/gui/macos/build.sh: no minimum macOS in QtCore" >&2; exit 1; }
 echo "Qt's minimum macOS: $minos"
 
