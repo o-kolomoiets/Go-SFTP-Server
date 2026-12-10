@@ -589,7 +589,9 @@ func TestServeMinimalExample(t *testing.T) {
 
 	addrRE := regexp.MustCompile(`listen:\s+(127\.0\.0\.1:\d+)`)
 	var addr string
-	deadline := time.Now().Add(10 * time.Second)
+	// A minute: under -race, beside the package's parallel tests, a loaded
+	// macOS runner has taken more than 10 seconds to print it.
+	deadline := time.Now().Add(time.Minute)
 	for addr == "" {
 		if m := addrRE.FindStringSubmatch(stderr.String()); m != nil {
 			addr = m[1]
