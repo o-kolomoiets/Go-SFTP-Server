@@ -135,10 +135,13 @@ export PKG_CONFIG_PATH=$tmp/pkgconfig MACOSX_DEPLOYMENT_TARGET=$minos
 	go build -trimpath -gcflags=github.com/mappu/miqt/qt6=-c=1 -ldflags="-s -w -X main.version=$version" \
 	-o "$tmp/gosftpd-gui" ./cmd/gosftpd-gui)
 # THIRD_PARTY_LICENSES of the GUI: go-licenses loads the cgo package, so it
-# runs where Qt's headers are.
-(cd "$src/gui" && GOOS=darwin GOARCH=arm64 go tool -modfile=../tools/go.mod go-licenses report ./cmd/gosftpd-gui \
-	--ignore github.com/o-kolomoiets/go-sftp-server --template=../packaging/third_party_licenses.tpl \
-	>"$tmp/THIRD_PARTY_LICENSES")
+# runs where Qt's headers are. The tool is built for this Mac (an Intel one
+# cannot run an arm64 go-licenses); only its analysis is for darwin/arm64,
+# with cgo on, as for the build (a cross build's default is off).
+(cd "$src/gui" && licenses="$(go tool -modfile=../tools/go.mod -n go-licenses)" &&
+	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 GOROOT="$(go env GOROOT)" "$licenses" report ./cmd/gosftpd-gui \
+		--ignore github.com/o-kolomoiets/go-sftp-server --template=../packaging/third_party_licenses.tpl \
+		>"$tmp/THIRD_PARTY_LICENSES")
 sed -i '' '1s/^gosftpd is licensed /gosftpd-gui is licensed /' "$tmp/THIRD_PARTY_LICENSES"
 grep -q '^gosftpd-gui is licensed ' "$tmp/THIRD_PARTY_LICENSES"
 { printf '\n%s\nGo standard library and runtime %s\nLicense: BSD-3-Clause\n\n' \
