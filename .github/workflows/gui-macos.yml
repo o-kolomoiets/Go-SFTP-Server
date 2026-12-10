@@ -1,0 +1,41 @@
+name: GUI macOS app
+
+# The GUI's macOS app on an Apple silicon runner, each week and on demand
+# (ADR 0013, "macOS, in CI"). CI builds and checks it on the
+# macos-15-intel runner, which cannot run it: GitHub's arm64 macOS runners
+# left CI's job unstarted for lack of capacity, and a required check
+# cannot wait for them. Here check.sh also runs both binaries, and the
+# smoke test shares a folder, takes an upload from OpenSSH sftp and leaves
+# no gosftpd behind when the app is killed. A failure here is not a
+# required check: fix it as a regression of main.
+on:
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No build cache: the release builds cold (ADR 0013).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - name: Xcode 26
+        run: .github/scripts/xcode.sh
+      - name: make gui-macos
+        run: make gui-macos
+      - name: The app in the .dmg
+        run: packaging/gui/macos/check.sh out/gui-macos/*.dmg out/gui-macos/gosftpd "$(git describe --tags --always --abbrev=12)"
+      - name: The app's smoke test
+        run: packaging/gui/macos/smoke.sh out/gui-macos/*.dmg

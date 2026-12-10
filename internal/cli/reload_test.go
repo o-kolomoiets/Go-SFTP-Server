@@ -49,7 +49,9 @@ func startRun(t *testing.T, args ...string) *testServer {
 	t.Cleanup(func() { ts.stop(t) })
 
 	addrRE := regexp.MustCompile(`listen:\s+(127\.0\.0\.1:\d+|\[::1\]:\d+)`)
-	deadline := time.Now().Add(10 * time.Second)
+	// A minute: under -race, beside the package's parallel tests, a loaded
+	// macOS runner has taken more than 10 seconds to print it.
+	deadline := time.Now().Add(time.Minute)
 	for ts.addr == "" {
 		if m := addrRE.FindStringSubmatch(ts.stderr.String()); m != nil {
 			ts.addr = m[1]

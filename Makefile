@@ -2,7 +2,7 @@ GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
 TOOL          := $(GO) tool -modfile=tools/go.mod
 
-.PHONY: all build gui gui-packages test interop lint fmt tidy vuln staticcheck generate clean
+.PHONY: all build gui gui-packages gui-macos test interop lint fmt tidy vuln staticcheck generate clean
 
 all: lint test build
 
@@ -21,6 +21,11 @@ gui: build ## Build bin/gosftpd-gui, the desktop GUI (ADR 0013)
 # hour.
 gui-packages: ## Build the GUI's Linux packages into out/gui
 	packaging/gui/build.sh
+
+# The GUI's macOS app for Apple silicon in a .dmg, with its own gosftpd and
+# Qt's frameworks, ad-hoc signed (ADR 0013). Runs on macOS with Xcode 26.
+gui-macos: ## Build the GUI's macOS app into out/gui-macos (on macOS)
+	packaging/gui/macos/build.sh
 
 test: ## Run unit tests with the race detector, also of gui/
 	$(GO) test -race -shuffle=on -count=1 ./...
