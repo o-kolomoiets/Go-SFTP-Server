@@ -466,7 +466,10 @@ func (w *Window) addRow(f supervisor.Folder) {
 	if f.ReadOnly {
 		r.access.SetCurrentIndex(accessRead)
 	}
+	// On Linux Qt names a combo box by its current text: a screen reader
+	// takes what it is for from its buddy label. The name serves macOS.
 	r.access.SetAccessibleName("Access to " + f.Name)
+	label.SetBuddy(r.access.QWidget)
 	r.access.OnActivated(func(int) { w.folderAccessChanged(r) })
 	l.AddWidget(r.access.QWidget)
 	r.remove = qt.NewQPushButton3("Remove")

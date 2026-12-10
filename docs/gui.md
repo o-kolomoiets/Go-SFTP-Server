@@ -50,13 +50,17 @@ sudo pacman -U ./gosftpd-gui-*-x86_64.pkg.tar.zst  # Arch
 ```
 
 EL 9 has no Qt 6 of its own: it comes from EPEL, which needs the CRB
-repository on Rocky Linux and AlmaLinux:
+repository. On Rocky Linux and AlmaLinux 9:
 
 ```sh
-sudo dnf install epel-release
+sudo dnf install dnf-plugins-core epel-release
 sudo dnf config-manager --set-enabled crb
 sudo dnf install ./gosftpd-gui-*.el9.x86_64.rpm
 ```
+
+On RHEL 9, enable CodeReady Builder and install EPEL as
+[EPEL's guide](https://docs.fedoraproject.org/en-US/epel/getting-started/)
+says, then install the package the same way.
 
 Then start **gosftpd** from the applications menu, or `gosftpd-gui` in a
 terminal. Run it as yourself: it refuses to run as root.
@@ -70,9 +74,11 @@ newer); there is no build for Intel Macs.
    **Applications**.
 2. Open it from Applications. The project has no Apple Developer ID, so
    the app is not notarized, and macOS refuses the first start: it says
-   that it cannot check the app for malicious software. Click **Done**.
+   that it cannot verify the app (the wording differs between macOS
+   versions). Close the message with **Done** or **OK**, not **Move to
+   Trash**.
 3. Open **System Settings**, **Privacy & Security**. Under **Security**,
-   next to "gosftpd-gui was blocked to protect your Mac", click **Open
+   next to the message that gosftpd-gui was blocked, click **Open
    Anyway**.
 4. Confirm with **Open Anyway** and your password or Touch ID: the app
    starts. macOS remembers this, so later starts need nothing until you
@@ -143,9 +149,11 @@ While sharing, the window lists each person with what they may do:
 - **Add person** adds someone else, with access to every folder.
 
 Folders can be added and switched to read only while sharing, and
-removed while another one is left. Changes apply at once, without disconnecting anyone else. A change that
-gosftpd cannot apply while it runs shows **Restart now**: the window
-asks before it restarts while someone is connected. When a change moves a
+removed while another one is left. Changes apply at once, without
+disconnecting anyone else. A change that gosftpd applies only when it
+starts again, such as a new folder where Landlock confines it, restarts it
+at once when nobody is connected; while someone is, the window names who
+and offers **Restart now**. When a change moves a
 person's files, for example their only folder becomes one of two, the
 window says how their paths change, so you can tell them.
 
@@ -165,8 +173,9 @@ such as a shared folder that was moved or whose disk is not connected.
 **Stop sharing** waits up to 30 seconds for connected people to finish,
 then stops; **Stop now** ends their connections at once. Closing the
 window stops sharing too: it asks first when someone is connected. The
-next start shares the same folders with the same people and the same host
-key, so people's programs connect as before.
+app keeps the folders, the people and the host key: the next time you
+open it, **Start sharing** shares them again, and people's programs
+connect as before.
 
 The app never leaves gosftpd running behind it: even when the app is
 killed or crashes, gosftpd stops, as on `kill -TERM`. One copy runs per
@@ -178,19 +187,23 @@ The app keeps gosftpd's files in its state directory, with mode 0700:
 
 | | Linux | macOS |
 |---|---|---|
-| State directory | `~/.config/gosftpd-gui` | `~/Library/Application Support/gosftpd-gui` |
+| State directory | `~/.config/gosftpd-gui` (`$XDG_CONFIG_HOME/gosftpd-gui` when that is set) | `~/Library/Application Support/gosftpd-gui` |
 
 - `config.toml`, the configuration, and `users.d/`, a file per person;
 - the host key, `ssh_host_ed25519_key`, and its `.pub`;
 - `audit/audit.jsonl`, the [audit log](audit-log.md) of every sign-in,
   transfer and change.
 
+The app's own settings, such as what **Clear activity** hid, are in
+`gosftpd-gui.conf` next to the state directory.
+
 Every action is a gosftpd command, with `--config` set to the state
 directory's `config.toml`. You can run them yourself, with the app's
 gosftpd (`/usr/libexec/gosftpd-gui/gosftpd`, on Arch
 `/usr/lib/gosftpd-gui/gosftpd`, on macOS
-`gosftpd-gui.app/Contents/MacOS/gosftpd`), while the app does not share:
-it reads the files again when sharing starts.
+`gosftpd-gui.app/Contents/MacOS/gosftpd`). Quit the app first: it reads
+the configuration when it opens, and **Start sharing** writes the folders
+its window shows, which would undo a change made meanwhile.
 
 | In the app | gosftpd command |
 |---|---|
@@ -208,8 +221,9 @@ about.
 
 ## Troubleshooting
 
-- **"Could not listen on …: Another program may use port 2022"**:
-  another program, perhaps another SFTP server, listens on that port.
+- **"Error: Could not listen on …. Another program may use port 2022:
+  choose another port."**: another program, perhaps another SFTP server,
+  listens on that port.
   Choose another **Port** and **Start sharing** again.
 - **People cannot connect**: check the host or address and port they use,
   the firewall (on macOS, the prompt above; in System Settings, Network,

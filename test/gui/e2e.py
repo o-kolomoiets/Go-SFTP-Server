@@ -8,18 +8,24 @@ public key, sets a free port and starts sharing. OpenSSH sftp then uploads a
 file, checking the host key against the known_hosts line the window shows,
 and the upload must appear in the activity table. On the first screen and
 while sharing, it walks the whole tree and fails on any control whose name
-is empty or ends with a colon. At the end it kills the GUI with SIGKILL:
-the gosftpd it started must stop on its own (its stdin closes).
+is empty or ends with a colon, and on a combo box without a label: on Linux
+Qt names a combo box by its current text, and a screen reader takes what it
+is for from its label (QLabel's buddy). At the end it kills the GUI with
+SIGKILL: the gosftpd it started must stop on its own (its stdin closes).
+Built with -race, the GUI must report no data race.
 
 Needs: Linux with Landlock, Xvfb, dbus-run-session, at-spi2-core, the
 system Python with gi's Atspi 2.0 (python3-gi, gir1.2-atspi-2.0), OpenSSH
 sftp and ssh-keygen, and gosftpd and gosftpd-gui built from this
-repository (make gui). Not as root: gosftpd refuses to run as root.
+repository (make gui). Not as root: gosftpd refuses to run as root. The
+GUI gets an environment of its own: a home directory, XDG_RUNTIME_DIR and
+the X display and D-Bus session of the test, never the caller's desktop.
 
 With --screenshots DIR it also saves the screenshots of docs/gui.md into
-DIR, the window 900 pixels wide, on port 2022: run it then as a user whose
-home has no ~/.config/gosftpd-gui, which it shares ~/Inbox from, so that
-the paths in the window are a person's.
+DIR with ImageMagick's import, the window 900 pixels wide, on port 2022. It
+then shares ~/Inbox of the real home, so that the paths in the window are a
+person's, and leaves ~/.config/gosftpd-gui and the upload there: run it as
+a throwaway user whose home has no ~/.config/gosftpd-gui.
 
 usage: /usr/bin/python3 -I test/gui/e2e.py [--screenshots DIR] GOSFTPD-GUI GOSFTPD
 """
@@ -162,6 +168,12 @@ def inner(gui, gosftpd, shots):
         fail(f"no {role} {name!r} after {timeout}s")
 
     def press(acc):
+        # A button is disabled while the window loads or works.
+        end = time.time() + 30
+        while not acc.get_state_set().contains(Atspi.StateType.ENABLED):
+            if time.time() > end:
+                fail(f"{acc.get_name()!r} stays disabled")
+            time.sleep(0.2)
         if not acc.get_action_iface().do_action(0):
             fail(f"could not press {acc.get_name()!r}")
 
@@ -173,8 +185,20 @@ def inner(gui, gosftpd, shots):
         if not acc.get_editable_text_iface().set_text_contents(value):
             fail(f"could not type into {acc.get_name()!r}")
 
+    def label(acc):
+        """The name of the label that names acc (a buddy), or ""."""
+        for rel in acc.get_relation_set() or []:
+            if rel.get_relation_type() == Atspi.RelationType.LABELLED_BY:
+                for i in range(rel.get_n_targets()):
+                    t = rel.get_target(i)
+                    name = (t.get_name() or "").strip() if t is not None else ""
+                    if name:
+                        return name
+        return ""
+
     def unnamed(screen):
-        """Fails on any control, or focusable object, without a proper name."""
+        """Fails on any control, or focusable object, without a proper name,
+        and on a combo box without a label."""
         bad, count = [], 0
 
         def walk(acc, path):
@@ -187,6 +211,8 @@ def inner(gui, gosftpd, shots):
                 name = (acc.get_name() or "").strip()
                 if not name or name.endswith(":"):
                     bad.append(f"{path}/{role} {name!r}")
+                elif role == "combo box" and not label(acc):
+                    bad.append(f"{path}/{role} {name!r}: no label")
             for c in children(acc):
                 walk(c, f"{path}/{role}")
 
@@ -240,8 +266,18 @@ def inner(gui, gosftpd, shots):
     with open(upload, "wb") as f:
         f.write(os.urandom(48 * 1024))
 
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("XDG_") and k.endswith("_HOME"))}
-    env.update(HOME=home, QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
+    run = os.path.join(work, "run")
+    os.mkdir(run, 0o700)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": home,
+        "LANG": "C.UTF-8",
+        "XDG_RUNTIME_DIR": run,
+        "DISPLAY": os.environ["DISPLAY"],
+        "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
+        "QT_QPA_PLATFORM": "xcb",
+        "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+    }
     log = open(os.path.join(work, "gui.log"), "w")
     proc = subprocess.Popen([gui, "--gosftpd", gosftpd], env=env, stdout=log, stderr=subprocess.STDOUT)
     server = None
@@ -326,8 +362,7 @@ def inner(gui, gosftpd, shots):
             fail(f"the activity table does not show the upload: {cells}")
         print("ok: the activity table shows the upload")
         shot("gui-activity", 1.0)
-    except SystemExit:
-        log.flush()
+    except BaseException:
         with open(log.name) as f:
             sys.stderr.write("gosftpd-gui's output:\n" + f.read())
         raise
@@ -336,6 +371,12 @@ def inner(gui, gosftpd, shots):
         proc.send_signal(signal.SIGKILL)
         proc.wait()
         launcher.terminate()
+    # A race report does not stop the GUI, and SIGKILL hides its exit code.
+    with open(log.name) as f:
+        out = f.read()
+    if "WARNING: DATA RACE" in out:
+        sys.stderr.write("gosftpd-gui's output:\n" + out)
+        fail("the race detector reported a data race in gosftpd-gui")
     if server is not None:
         end = time.time() + 30
         while os.path.exists(f"/proc/{server}") and time.time() < end:

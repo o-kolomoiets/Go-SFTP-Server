@@ -872,7 +872,7 @@ In all four:
     (Q2). macOS therefore blocks the first start of a downloaded copy.
     The person allows it once in System Settings, Privacy & Security,
     Open Anyway (read). `docs/gui.md` lists the steps; their screenshots
-    need a Mac, and are taken in the DoD run by hand (M5b-09).
+    need a Mac, and M5b-08 stays open for them.
   - Intel Macs are not built for v0.6.0.
 - **Windows.** After M3b.
   - The supervisor's process handling (process groups, signals) is
@@ -920,10 +920,14 @@ In all four:
     and changes" table.
   - On each screen, idle and while sharing, it also walks the whole
     tree. It fails on any control or focusable object whose name is
-    empty or ends with a colon, and on fewer than 10 controls.
+    empty or ends with a colon, and on fewer than 10 controls. On Linux
+    Qt names a combo box by its current text and ignores the name the
+    code sets, so a screen reader says what a combo box is for from its
+    label: the test fails on a combo box without one (a `QLabel` buddy).
   - It kills the GUI and fails if its gosftpd still runs 30 seconds
-    later.
-  - So the test fails when any control loses its name. It replaces
+    later, and on a data race the race detector reported.
+  - So the test fails when any control loses its name or a combo box its
+    label. It replaces
     M5b-08's "the toolkit's test driver". With `--screenshots` it takes
     the screenshots of `docs/gui.md` instead.
 - **The packages** start under Xvfb in five distribution containers and

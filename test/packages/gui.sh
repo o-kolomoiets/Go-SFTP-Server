@@ -80,10 +80,23 @@ deb) DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommen
 rpm) dnf -q -y install xorg-x11-server-Xvfb util-linux shadow-utils >/dev/null ;;
 archlinux) pacman -S --noconfirm --needed xorg-server-xvfb >/dev/null ;;
 esac
-user="gosftpd-gui-test"
-id "$user" >/dev/null 2>&1 || useradd -m "$user"
+user=gosftpd-gui-test created="" xvfb="" gui=""
 tmp=$(mktemp -d)
 chmod 755 "$tmp"
+if ! id "$user" >/dev/null 2>&1; then
+	useradd -m "$user"
+	created=1
+fi
+# Also on a failure: on the Ubuntu runner, which is no throwaway container,
+# nothing of the test is left, and a user of that name made before is kept.
+xvfb_stop() {
+	if [ -n "$gui" ]; then kill "$gui" 2>/dev/null || true; wait "$gui" 2>/dev/null || true; fi
+	if [ -n "$xvfb" ]; then kill "$xvfb" 2>/dev/null || true; wait "$xvfb" 2>/dev/null || true; fi
+	if [ -n "$created" ]; then userdel -r "$user" 2>/dev/null || true; fi
+	gui="" xvfb="" created=""
+	rm -rf "$tmp"
+}
+trap xvfb_stop EXIT
 Xvfb :77 -nolisten tcp >"$tmp/xvfb.log" 2>&1 &
 xvfb=$!
 for _ in $(seq 50); do [ -S /tmp/.X11-unix/X77 ] && break; sleep 0.1; done
@@ -99,8 +112,7 @@ if ! kill -0 "$gui" 2>/dev/null; then
 fi
 kill "$gui"
 wait "$gui" || true
-kill "$xvfb"
-wait "$xvfb" || true
+gui=""
 if grep -i 'qt.qpa\|platform plugin' "$tmp/gui.log" >&2; then
 	fail "Qt's platform plugin reported an error"
 fi
@@ -109,8 +121,8 @@ fi
 if grep '^gosftpd-gui:' "$tmp/gui.log" >&2; then
 	fail "gosftpd-gui did not start"
 fi
-rm -rf "$tmp"
-userdel -r "$user" 2>/dev/null || true
+xvfb_stop
+trap - EXIT
 echo "gosftpd-gui ran for 5 seconds on Xvfb"
 
 echo "== the files"

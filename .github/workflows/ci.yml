@@ -805,7 +805,7 @@ jobs:
       # step's build of miqt.
       - name: End to end through the accessibility tree
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb dbus-bin at-spi2-core python3-gi gir1.2-atspi-2.0 qt6-qpa-plugins
+          sudo apt-get install -y --no-install-recommends xvfb dbus-daemon at-spi2-core python3-gi gir1.2-atspi-2.0 qt6-qpa-plugins
           go build -race -o ../bin/gosftpd-gui ./cmd/gosftpd-gui
           (cd .. && go build -o bin/gosftpd ./cmd/gosftpd)
           /usr/bin/python3 -I ../test/gui/e2e.py ../bin/gosftpd-gui ../bin/gosftpd
