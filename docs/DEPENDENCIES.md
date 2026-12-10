@@ -8,8 +8,8 @@ A new dependency requires removing another one or revisiting this rule.
 | Module                           | Version  | Purpose                                  | Since |
 |----------------------------------|----------|------------------------------------------|-------|
 | `github.com/spf13/cobra`         | v1.10.2  | CLI                                      | M0    |
-| `golang.org/x/crypto`            | v0.59.0  | `ssh`; later `argon2`, `bcrypt`          | M1    |
-| `github.com/pkg/sftp`            | v1.13.12 | SFTP `RequestServer`                     | M1    |
+| `golang.org/x/crypto`            | v0.60.0  | `ssh`; later `argon2`, `bcrypt`          | M1    |
+| `github.com/pkg/sftp`            | v1.13.13 | SFTP `RequestServer`                     | M1    |
 | `golang.org/x/sys`               | v0.50.0  | `unix.Renameat2` (atomic no-replace rename); later `unix.Fstatfs` | M1    |
 | `github.com/BurntSushi/toml`     | v1.6.0   | configuration                            | M2    |
 | `github.com/spf13/pflag`         | v1.1.0   | flags of `serve` that override the file  | M2    |
@@ -47,7 +47,7 @@ rules and checks reloads against them.
 
 ### Why `golang.org/x/crypto` is a direct dependency
 
-`github.com/pkg/sftp` v1.13.12 requires x/crypto v0.54.0, which is affected by
+`github.com/pkg/sftp` v1.13.13 requires x/crypto v0.54.0, which is affected by
 GO-2026-6303, GO-2026-6354 and GO-2026-6355 (fixed in v0.55.0 and v0.56.0).
 gosftpd therefore requires x/crypto ≥ v0.56.0 itself, as a direct (not
 `// indirect`) requirement, and Dependabot keeps it current.
