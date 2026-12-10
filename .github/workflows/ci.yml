@@ -968,6 +968,10 @@ jobs:
         run: make gui-macos
       - name: The app in the .dmg
         run: packaging/gui/macos/check.sh out/gui-macos/*.dmg out/gui-macos/gosftpd "$(git describe --tags --always --abbrev=12)"
+      # The app shares a folder, takes an upload from OpenSSH sftp and
+      # leaves no gosftpd behind when killed (ADR 0013, "macOS, in CI").
+      - name: The app's smoke test
+        run: packaging/gui/macos/smoke.sh out/gui-macos/*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-macos
