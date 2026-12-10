@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A package of gosftpd-gui on a fresh system of its kind, as the CI job
 # "gui-packages" runs it (ADR 0013): in the debian-12, debian-13, el9 (with
-# EPEL) and arch containers of test/packages, in Fedora's, and on the
-# ubuntu-24.04 runner itself.
+# EPEL) and arch containers of test/packages and in Fedora's, through
+# test/packages/gui-containers.sh, and on the ubuntu-24.04 runner itself.
 # - The install, with the system's package manager: its dependencies are
 #   the system's Qt 6.
 # - gosftpd-gui --version, and the gosftpd it carries at its path (never

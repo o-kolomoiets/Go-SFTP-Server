@@ -912,23 +912,10 @@ jobs:
         run: |
           dir=$RUNNER_TEMP/gui/gui-packages-a
           version=$(git describe --tags --always --abbrev=12)
-          from() { sed -n 's/^FROM //p' "test/packages/$1.Dockerfile"; }
-          fedora=$(sed -n 's/^FEDORA_IMAGE=//p' packaging/gui/build.sh)
-          run() { # IMAGE FORMAT FILE [SETUP]
-            docker run --rm -e CI -v "$dir:/pkg:ro" -v "$PWD/test/packages/gui.sh:/gui.sh:ro" "$1" \
-              bash -c "${4:-true} && bash /gui.sh $2 /pkg/$3 $version"
-          }
-          deb=$(cd "$dir" && ls ./*.deb) fc=$(cd "$dir" && ls ./*.fc*.rpm) el=$(cd "$dir" && ls ./*.el9.*.rpm)
-          arch=$(cd "$dir" && ls ./*.pkg.tar.zst)
-          run "$(from debian-12)" deb "$deb"
-          run "$(from debian-13)" deb "$deb"
-          run "$fedora" rpm "$fc"
-          # EPEL as its documentation sets it up on Rocky: with CRB.
-          run "$(from el9)" rpm "$el" 'dnf -q -y install dnf-plugins-core epel-release && dnf config-manager --set-enabled crb'
-          run "$(from arch)" archlinux "$arch" 'pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinux >/dev/null 2>&1'
+          test/packages/gui-containers.sh "$dir" "$version"
           # Ubuntu 24.04, whose Qt packages are named libqt6core6t64 and
           # so on: the runner itself.
-          sudo -E bash test/packages/gui.sh deb "$dir/$deb" "$version"
+          sudo -E bash test/packages/gui.sh deb "$(compgen -G "$dir/gosftpd-gui_*.deb")" "$version"
 
   # The GUI's macOS app (ADR 0013): make gui-macos, with the newest Xcode
   # 26 of the runner (Qt 6.12's SDK), then its checks

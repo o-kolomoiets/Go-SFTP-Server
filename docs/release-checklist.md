@@ -146,6 +146,17 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
       "$REPO/test/packages/container.sh" el9 rpm "release-$V" "$V"
       ```
 
+    - the GUI's four packages, each installed and started under Xvfb on a
+      fresh system of its kind, as the `gui-packages` CI job runs them
+      (`gosftpd-gui --version` prints the tag):
+
+      ```sh
+      mkdir "gui-$V"
+      (cd "gui-$V" && gh release download "v$V" -R o-kolomoiets/Go-SFTP-Server -p "gosftpd-gui*" -p checksums.txt &&
+        sha256sum --check --ignore-missing checksums.txt)
+      "$REPO/test/packages/gui-containers.sh" "gui-$V" "v$V"
+      ```
+
     - the Docker Quickstart of install.md, in an empty directory, until
       the container is `healthy`, and a login:
 
@@ -167,6 +178,16 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
         [install.md's Rebuild a release](install.md#rebuild-a-release),
         in the directory with the `checksums.txt` that the verification
         above checked: each of the 12 archives and packages prints `OK`.
+    - once, with M5b's first rc (`v0.6.0-rc.1`), its Definition of Done
+      (ROADMAP.md, M5b) by hand: on a clean Linux desktop and on a clean
+      Mac with Apple silicon and macOS 14.4 or later, as someone who never
+      used gosftpd, install the GUI from the rc's assets as
+      [docs/gui.md](gui.md#install) says, share a folder with one person
+      and receive an upload from OpenSSH `sftp` on another computer, in
+      under 5 minutes and without a terminal. On the Mac this includes
+      the one-time Open Anyway step: take its screenshots for docs/gui.md
+      there, and check the `.dmg` against `checksums.txt` as docs/gui.md
+      says. Then quit the app and check that no `gosftpd` runs.
 
 12. `go list -m github.com/o-kolomoiets/go-sftp-server@vX.Y.Z` finds the
     version through the Go module proxy.
@@ -187,7 +208,9 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
     transcript and its audit event again, and record `docs/assets/demo.gif`
     again with `docs/assets/record-demo.py` and `agg`, as its docstring
     says. When the GUI's screens changed, record `docs/assets/gui-demo.gif`
-    again with `docs/assets/record-gui-demo.py`, as its docstring says.
+    again with `docs/assets/record-gui-demo.py`, and take the screenshots
+    of docs/gui.md again with `test/gui/e2e.py --screenshots`, as their
+    docstrings say.
 14. Update `TASKS.md` (and `ROADMAP.md` if the plan changed).
 
 ## When something goes wrong
