@@ -789,16 +789,24 @@ In all four:
     Center, GNOME Software) is shown in `docs/gui.md`.
 - **macOS.** `gosftpd-gui.app` for Apple silicon (arm64), in a `.dmg`,
   built on the `macos-15` runner.
-  - Qt comes from the official universal binaries, through aqtinstall
-    pinned by version and hash. Qt's framework builds ship no pkg-config
-    files (read), so the job writes the `Qt6Core`, `Qt6Gui`, `Qt6Widgets`
-    and `Qt6DBus` files that miqt needs, as miqt's own macOS build does.
+  - Qt comes from the official universal binaries: the qtbase archive of
+    Qt's online repository, which the online installer and aqtinstall
+    fetch too, pinned by version and build, checked against the SHA-1
+    the repository gives and pinned by SHA-256
+    (`packaging/gui/macos/build.sh`, `make gui-macos`). Without
+    aqtinstall the build fetches one file and runs no Python package. Qt's
+    framework builds ship no pkg-config files (read), so the script writes
+    the `Qt6Core`, `Qt6Gui`, `Qt6Widgets` and `Qt6DBus` files that miqt
+    needs, as miqt's own macOS build does. It compiles with the newest
+    Xcode 26 of the runner, the SDK Qt 6.12 is built with.
   - The minimum macOS is the Qt release's (12 for Qt 6.8, 13 for 6.10;
-    read), and at least Go's 12.0. `docs/gui.md` states it.
+    read), and at least Go's 12.0: for Qt 6.12.1, QtCore's build version
+    says 14.4 (verified in CI), which the app's `LSMinimumSystemVersion`
+    takes. `docs/gui.md` states it.
   - The compile runs with `GOGC=50` and `-c=1` for `miqt/qt6` (5.6 GiB on
-    Linux). If the 3-CPU, 7 GB runner still does not fit, the job
-    cross-compiles for arm64 on the `macos-15-intel` runner (4 CPUs, 14
-    GB) with the universal Qt; the smoke test stays on arm64. GitHub's
+    Linux). It fits the 3-CPU, 7 GB `macos-15` arm64 runner: `miqt/qt6`
+    compiled there in about 18 minutes (verified in CI). Had it not, the
+    job would have cross-compiled on the `macos-15-intel` runner. GitHub's
     larger runners need an organization on a paid plan, so they are no
     option here.
   - Bundling, in this order:
@@ -829,7 +837,7 @@ In all four:
   - A Windows code-signing certificate (D22) is decided with Windows.
 - **Pins.** These join the release checklist's table of versions
   Dependabot does not update:
-  - the macOS Qt version, and aqtinstall's version and hash;
+  - the macOS Qt version and build, and the qtbase archive's digest;
   - the Linux build images and their Qt packages' versions, in the
     script `make gui-packages` runs;
   - nfpm.
