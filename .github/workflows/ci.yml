@@ -797,6 +797,18 @@ jobs:
           working-directory: gui
       - name: test
         run: go test -race -shuffle=on -count=1 ./...
+      # The GUI end to end through its accessibility tree (ADR 0013,
+      # "Tests"): on Xvfb with a D-Bus session and the AT-SPI bus, it
+      # shares a folder, takes an upload from OpenSSH sftp, finds it in the
+      # activity table, fails on any control without a name, and kills the
+      # GUI: its gosftpd must stop. Built with -race, which reuses the test
+      # step's build of miqt.
+      - name: End to end through the accessibility tree
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb dbus-bin at-spi2-core python3-gi gir1.2-atspi-2.0 qt6-qpa-plugins
+          go build -race -o ../bin/gosftpd-gui ./cmd/gosftpd-gui
+          (cd .. && go build -o bin/gosftpd ./cmd/gosftpd)
+          /usr/bin/python3 -I ../test/gui/e2e.py ../bin/gosftpd-gui ../bin/gosftpd
       - name: govulncheck
         run: go tool -modfile=../tools/go.mod govulncheck ./...
 

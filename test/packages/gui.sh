@@ -9,6 +9,9 @@
 #   one found in PATH): its version, the same.
 # - No library missing for either binary; Qt's X11 platform plugin
 #   present, without which the GUI does not start.
+# - The GUI started on that plugin under Xvfb, as an ordinary user: it
+#   must still run after 5 seconds, with no error from Qt's
+#   platform plugin.
 # - The desktop entry, the icon and the notices of ADR 0013's "LGPLv3".
 # - The removal: nothing of the package left.
 #
@@ -70,6 +73,40 @@ done
 plugin=$(find /usr/lib* -path '*qt6/plugins/platforms/libqxcb.so' -print -quit 2>/dev/null)
 [ -n "$plugin" ] || fail "Qt's X11 platform plugin (libqxcb.so) is not installed: the GUI would not start"
 echo "Qt's X11 platform plugin: $plugin"
+
+echo "== start under Xvfb"
+case $format in
+deb) DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends xvfb >/dev/null ;;
+rpm) dnf -q -y install xorg-x11-server-Xvfb util-linux shadow-utils >/dev/null ;;
+archlinux) pacman -S --noconfirm --needed xorg-server-xvfb >/dev/null ;;
+esac
+user="gosftpd-gui-test"
+id "$user" >/dev/null 2>&1 || useradd -m "$user"
+tmp=$(mktemp -d)
+chmod 755 "$tmp"
+Xvfb :77 -nolisten tcp >"$tmp/xvfb.log" 2>&1 &
+xvfb=$!
+for _ in $(seq 50); do [ -S /tmp/.X11-unix/X77 ] && break; sleep 0.1; done
+[ -S /tmp/.X11-unix/X77 ] || fail "Xvfb did not start: $(cat "$tmp/xvfb.log")"
+# xcb only: without the plugin Qt must fail, not fall back.
+runuser -u "$user" -- env -i PATH=/usr/bin:/bin HOME="/home/$user" DISPLAY=:77 QT_QPA_PLATFORM=xcb \
+	gosftpd-gui >"$tmp/gui.log" 2>&1 &
+gui=$!
+sleep 5
+if ! kill -0 "$gui" 2>/dev/null; then
+	cat "$tmp/gui.log" >&2
+	fail "gosftpd-gui exited within 5 seconds under Xvfb"
+fi
+kill "$gui"
+wait "$gui" || true
+kill "$xvfb"
+wait "$xvfb" || true
+if grep -i 'qt.qpa\|platform plugin' "$tmp/gui.log" >&2; then
+	fail "Qt's platform plugin reported an error"
+fi
+rm -rf "$tmp"
+userdel -r "$user" 2>/dev/null || true
+echo "gosftpd-gui ran for 5 seconds on Xvfb"
 
 echo "== the files"
 desktop=/usr/share/applications/gosftpd-gui.desktop
