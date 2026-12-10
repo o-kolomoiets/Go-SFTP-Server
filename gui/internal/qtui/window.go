@@ -154,6 +154,8 @@ func New(a *app.App, opts Options) *Window {
 	central.SetLayout(page.QLayout)
 	scroll := qt.NewQScrollArea2()
 	scroll.SetWidgetResizable(true)
+	// It takes the focus, for keyboard scrolling: a screen reader names it.
+	scroll.SetAccessibleName("Share a folder")
 	scroll.SetWidget(central)
 	w.win.SetCentralWidget(scroll.QWidget)
 

@@ -11,7 +11,7 @@
 #   present, without which the GUI does not start.
 # - The GUI started on that plugin under Xvfb, as an ordinary user: it
 #   must still run after 5 seconds, with no error from Qt's
-#   platform plugin.
+#   platform plugin or its own start.
 # - The desktop entry, the icon and the notices of ADR 0013's "LGPLv3".
 # - The removal: nothing of the package left.
 #
@@ -103,6 +103,11 @@ kill "$xvfb"
 wait "$xvfb" || true
 if grep -i 'qt.qpa\|platform plugin' "$tmp/gui.log" >&2; then
 	fail "Qt's platform plugin reported an error"
+fi
+# A failed start (no gosftpd, no state directory) says so on stderr, and
+# then waits in a message box.
+if grep '^gosftpd-gui:' "$tmp/gui.log" >&2; then
+	fail "gosftpd-gui did not start"
 fi
 rm -rf "$tmp"
 userdel -r "$user" 2>/dev/null || true

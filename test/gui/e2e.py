@@ -29,7 +29,8 @@ import tempfile
 import time
 
 # The roles of the controls that must have a name; and any other focusable
-# object but these, whose name is their text.
+# object but these, whose name is their text. A combo box's own list, Qt's
+# popup, is named by the combo box.
 CONTROLS = {
     "check box", "combo box", "entry", "password text", "push button", "radio button",
     "slider", "spin button", "table", "text", "toggle button",
@@ -141,7 +142,8 @@ def inner(gui, gosftpd):
             nonlocal count
             role = acc.get_role_name()
             states = acc.get_state_set()
-            if role in CONTROLS or (states.contains(Atspi.StateType.FOCUSABLE) and role not in TEXTUAL):
+            popup = role == "list" and path.endswith("/combo box")
+            if not popup and (role in CONTROLS or (states.contains(Atspi.StateType.FOCUSABLE) and role not in TEXTUAL)):
                 count += 1
                 name = (acc.get_name() or "").strip()
                 if not name or name.endswith(":"):
@@ -210,9 +212,12 @@ def inner(gui, gosftpd):
         print(f"ok: sharing on {host} port {port}")
         unnamed("sharing")
 
-        for line in open("/proc/%d/task/%d/children" % (proc.pid, proc.pid)).read().split():
-            if os.path.basename(os.readlink(f"/proc/{line}/exe")) == "gosftpd":
-                server = int(line)
+        # Go starts it from any of the GUI's threads.
+        for task in os.listdir(f"/proc/{proc.pid}/task"):
+            with open(f"/proc/{proc.pid}/task/{task}/children") as f:
+                for child in f.read().split():
+                    if os.path.basename(os.readlink(f"/proc/{child}/exe")) == "gosftpd":
+                        server = int(child)
         if server is None:
             fail("the GUI runs no gosftpd")
 
