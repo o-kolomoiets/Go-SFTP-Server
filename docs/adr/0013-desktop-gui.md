@@ -1029,10 +1029,12 @@ release checks added more.
     after an update;
   - reading gosftpd out of the `.dmg` and the rpm on the `ubuntu-24.04`
     release runner without installing anything.
-- **The Linux packages beyond Ubuntu 24.04:**
-  - the Debian 12 build;
-  - EL 9's Qt version, and the rpm built there;
-  - the GUI on Debian 13, Fedora and Arch;
+- **The Linux packages beyond Ubuntu 24.04.** CI builds them (in Debian
+  12, Fedora 44 and EL 9 with EPEL's Qt), installs each on a fresh
+  system of its kind and starts its GUI under Xvfb (verified in CI). Not
+  verified:
+  - the GUI driven or looked at on Debian, Fedora, EL 9 and Arch: the
+    end-to-end test runs on Ubuntu 24.04, from source;
   - installing a local package without a terminal.
 - **The release's size flags.** The `-Os` and `--gc-sections` build was
   built once and started. Its reproducibility, the upload and the
