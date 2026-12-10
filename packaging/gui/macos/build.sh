@@ -7,7 +7,7 @@
 #                           for darwin/arm64, for the checks
 #
 # It runs on macOS with Xcode 26 (the SDK Qt 6.12 is built with), curl,
-# 7-Zip (7z) and pkgconf, as the macos-15 runner has them.
+# 7-Zip (7z) and pkgconf, as the macos-15 and macos-26 runners have them.
 #
 # - Qt is qtbase of Qt's official prebuilt, universal macOS build, from
 #   Qt's online repository, pinned by version and digest: Qt ships no

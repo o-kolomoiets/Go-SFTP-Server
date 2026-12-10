@@ -788,7 +788,9 @@ In all four:
   - Installing a downloaded package without a terminal (Ubuntu's App
     Center, GNOME Software) is shown in `docs/gui.md`.
 - **macOS.** `gosftpd-gui.app` for Apple silicon (arm64), in a `.dmg`,
-  built on the `macos-15` runner.
+  built on an arm64 macOS runner: `macos-15` first, then `macos-26`, after
+  the `macos-15` arm64 pool left the CI job unstarted twice for lack of
+  runners.
   - Qt comes from the official universal binaries: the qtbase archive of
     Qt's online repository, which the online installer and aqtinstall
     fetch too, pinned by version and build, checked against the SHA-1
@@ -965,8 +967,6 @@ release checks added more.
     after an update;
   - reading gosftpd out of the `.dmg` and the rpm on the `ubuntu-24.04`
     release runner without installing anything.
-- **The build's memory on the `macos-15` arm64 runner** (7 GB), with
-  `GOGC=50` and `-c=1`.
 - **The Linux packages beyond Ubuntu 24.04:**
   - the Debian 12 build;
   - EL 9's Qt version, and the rpm built there;

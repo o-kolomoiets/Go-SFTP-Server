@@ -937,14 +937,15 @@ jobs:
           # so on: the runner itself.
           sudo -E bash test/packages/gui.sh deb "$dir/$deb" "$version"
 
-  # The GUI's macOS app (ADR 0013): make gui-macos on the macos-15 runner
-  # (arm64), with the newest Xcode 26 there (Qt 6.12's SDK), then its checks
-  # (packaging/gui/macos/check.sh). When the GUI, its packaging or this
-  # workflow changed, and on main.
+  # The GUI's macOS app (ADR 0013): make gui-macos on the macos-26 runner
+  # (arm64; the macos-15 arm64 pool left the job unstarted twice for lack of
+  # runners), with the newest Xcode 26 there (Qt 6.12's SDK), then its
+  # checks (packaging/gui/macos/check.sh). When the GUI, its packaging or
+  # this workflow changed, and on main.
   gui-macos:
     needs: gui-changes
     if: needs.gui-changes.outputs.build == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -952,7 +953,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # No build cache: the release builds cold (ADR 0013).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           check-latest: true
