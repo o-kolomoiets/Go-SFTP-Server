@@ -1,0 +1,21 @@
+gosftpd-gui and the gosftpd it carries are licensed under the Apache
+License, Version 2.0 (LICENSE).
+
+The app bundles the Qt libraries of qtbase @QT_VERSION@ (the frameworks
+QtCore, QtGui, QtWidgets and QtDBus, and Qt's plugins) under the GNU
+Lesser General Public License, version 3 (LGPL-3.0, which builds on
+GPL-3.0; both texts are next to this file). They are Qt's own builds,
+unchanged: gosftpd-gui links them dynamically, and you may replace them
+in Contents/Frameworks and Contents/PlugIns with a compatible build of
+your own, then sign the app again, ad hoc (codesign --force --sign -
+gosftpd-gui.app). The binary also contains code from Qt's header files
+(inline functions and templates). The source of the bundled qtbase is
+attached to the release that carries this app, and Qt publishes it at
+https://download.qt.io/official_releases/qt/. Qt is a trademark of The Qt
+Company Ltd.
+
+THIRD_PARTY_LICENSES lists the Go modules in gosftpd-gui, among them
+miqt (MIT), the Qt binding; THIRD_PARTY_LICENSES.gosftpd those in
+gosftpd.
+
+Source: https://github.com/o-kolomoiets/go-sftp-server
