@@ -334,14 +334,17 @@ func TestPasswordPadding(t *testing.T) {
 	if ok, _, _, _ := attempt("alice", "alice pw"); !ok || slept.Load() != 0 {
 		t.Errorf("success: ok %v, slept %v", ok, time.Duration(slept.Load()))
 	}
-	// CheckPassword leaves the wait to the caller: the check and the wait
-	// together last the target. (The check itself may run long on a busy
-	// machine, so only the sum is fixed.)
+	// CheckPassword leaves the wait to the caller, sleeping not itself: the
+	// check and the wait together last the target. The check itself may
+	// outlast the target on a busy machine, and the wait is then zero (as
+	// on a loaded macOS runner), so only the sum is fixed.
+	slept.Store(0)
 	start := time.Now()
 	_, wait, err := a.CheckPassword(fakeConn{user: "alice"}, []byte("wrong"))
 	checked := time.Since(start)
-	if target := time.Duration(a.pad.target.Load()); err == nil || wait <= 0 || checked+wait < target {
-		t.Errorf("CheckPassword: checked in %v, wait %v, err %v; want the sum to be at least %v", checked, wait, err, target)
+	if target := time.Duration(a.pad.target.Load()); err == nil || wait < 0 || slept.Load() != 0 || checked+wait < target {
+		t.Errorf("CheckPassword: checked in %v, wait %v, slept %v, err %v; want no sleep and the sum to be at least %v",
+			checked, wait, time.Duration(slept.Load()), err, target)
 	}
 
 	// Under load the target follows slower verifications, up to four
