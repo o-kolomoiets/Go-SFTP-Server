@@ -23,7 +23,12 @@ dir=$(realpath "$1")
 version=$2
 syft=${SYFT:-syft}
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+mounted=
+detach() {
+	hdiutil detach -quiet "$tmp/mnt" || hdiutil detach -quiet -force "$tmp/mnt"
+}
+# Never rm -rf into a mounted volume.
+trap '{ [ -z "$mounted" ] || detach; } && rm -rf "$tmp"' EXIT
 
 count=0 want=4
 [ -z "$(find "$dir" -maxdepth 1 -name '*.dmg')" ] || want=1
@@ -39,8 +44,10 @@ for f in "$dir"/*.deb "$dir"/*.rpm "$dir"/*.pkg.tar.zst "$dir"/*.dmg; do
 		# A copy of the app: syft then reads no mounted volume.
 		mkdir "$tmp/mnt"
 		hdiutil attach -quiet -readonly -nobrowse -mountpoint "$tmp/mnt" "$f"
+		mounted=1
 		cp -R "$tmp/mnt/gosftpd-gui.app" "$files/"
-		hdiutil detach -quiet "$tmp/mnt"
+		detach
+		mounted=
 		;;
 	*) tar --zstd -xf "$f" -C "$files" --exclude=.PKGINFO --exclude=.MTREE --exclude=.BUILDINFO ;;
 	esac

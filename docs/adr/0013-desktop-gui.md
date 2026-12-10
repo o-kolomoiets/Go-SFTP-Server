@@ -621,10 +621,13 @@ In all four:
       `qt_attribution.json` files (`packaging/gui/macos/qt-notices.py`):
       each entry of the QtCore, QtGui, QtWidgets and QtDBus modules with
       its name, version, copyright and license texts, but for the entries
-      the macOS build never compiles (Windows', Android's and X11's code,
-      Direct3D, OpenGL headers), which the script names and fails on
-      when Qt drops one. `check.sh` checks that PCRE2, HarfBuzz, libpng
-      and libjpeg-turbo are in it.
+      the macOS build never compiles (Windows', Android's, X11's and
+      WebAssembly's code, Direct3D, OpenGL headers). Qt files some code
+      under another module: XSVG, QtGui's SVG path parser, is under
+      qtsvg. So an entry in the directories of those modules must be
+      taken or excluded by name, the script fails on any other, and on
+      a name that Qt drops. `check.sh` checks that PCRE2, HarfBuzz,
+      libpng, libjpeg-turbo and XSVG are in it.
     - The release attaches that source archive (GPLv3 §6(d), which
       LGPLv3 builds on); `release-gui.sh source` checks it against the
       pin.
@@ -698,6 +701,13 @@ In all four:
     with the hosted runner's sudo can read the run's artifact token and
     delete and upload again an artifact under the same name, which then
     has another id.
+  - Each GUI artifact goes into a directory of its own, held to its own
+    job's list of names: in one directory, a file of one job could
+    replace the other's file of the same name. A GUI job controls its
+    outputs, so a step first checks that each id is one number. The
+    release job's files must also be those `gui-check` checked: it
+    compares the SHA-256 of their list of names and SHA-256s with
+    `gui-check`'s output.
   - It downloads each one into `$RUNNER_TEMP`, never into the checkout,
     and fails unless it holds only regular files with exactly the
     expected names, as `release-out.sh` does for `generate`'s artifact.

@@ -998,17 +998,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gui-packages-a
-          path: ${{ runner.temp }}/gui-files
+          path: ${{ runner.temp }}/gui-linux
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gui-macos
-          path: ${{ runner.temp }}/gui-files
+          path: ${{ runner.temp }}/gui-macos
       - name: The release's checks of the GUI files
         run: |
           s=.github/scripts/release-gui.sh checked=$RUNNER_TEMP/gui-checked
           version=$(git describe --tags --always --abbrev=12)
           7z | head -n 2
-          $s check "$RUNNER_TEMP/gui-files" "$checked" "$version"
+          $s check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui-macos" "$checked" "$version"
           VERSION=$version GOSFTPD_ONLY=1 packaging/gui/build.sh
           VERSION=$version GOSFTPD_ONLY=1 packaging/gui/macos/build.sh
           $s gosftpd "$checked" out/gui/gosftpd out/gui-macos/gosftpd

@@ -6,8 +6,9 @@ Contents/Resources/THIRD_PARTY_LICENSES.qt (ADR 0013, "LGPLv3").
 
 Qt lists its third-party code in qt_attribution.json files. This takes every
 entry of the modules the app bundles, QtCore, QtGui, QtWidgets and QtDBus
-(the plugins are QtGui's), but those of other platforms (EXCLUDED), and
-prints its name, version, use, copyright and license texts: its own license
+(the plugins are QtGui's), and those in their directories that Qt files
+under another module (INCLUDED), but those of other platforms (EXCLUDED),
+and prints its name, version, use, copyright and license texts: its own license
 files, or, without them, the SPDX texts of qtbase's LICENSES directory. An
 entry that Qt's macOS build does not compile in may be listed: a notice too
 many is harmless, one too few is not.
@@ -21,6 +22,15 @@ import re
 import sys
 
 MODULES = {"qtcore", "qtgui", "qtwidgets", "qtdbus"}
+
+# The source directories of those modules, under src/: an entry there must be
+# taken or excluded, whatever module it names.
+DIRS = {"corelib", "gui", "widgets", "dbus", "plugins"}
+
+# Entries in DIRS that Qt files under another module, with what they are.
+INCLUDED = {
+    "xsvg": "QtGui's SVG path parser (src/gui/util/qguisvg.cpp), filed under qtsvg",
+}
 
 # Entries of these modules that only other platforms build, with Qt's own
 # words for their use. Each must still exist, so the list follows Qt.
@@ -83,11 +93,15 @@ def main():
     if len(sys.argv) != 2:
         fail("usage: python3 -I qt-notices.py QTBASE_SOURCE")
     root = sys.argv[1]
-    seen, out = set(), []
+    seen, out, unknown = set(), [], []
     for top, e in entries(root):
         eid = e.get("Id", "")
         seen.add(eid)
-        if e.get("QDocModule") not in MODULES or eid in EXCLUDED:
+        if eid in EXCLUDED:
+            continue
+        if e.get("QDocModule") not in MODULES and eid not in INCLUDED:
+            if os.path.relpath(top, os.path.join(root, "src")).split(os.sep)[0] in DIRS:
+                unknown.append(f"{eid} ({e.get('QDocModule')})")
             continue
         head = e.get("Name", eid) + (f" {e['Version']}" if e.get("Version") else "")
         block = [RULE, head, f"Qt: {' '.join(str(e.get('QtUsage', '')).split())}"]
@@ -104,9 +118,11 @@ def main():
                 fail(f"{eid}: {name} is not in {top}")
             block += ["", read(path).rstrip()]
         out.append("\n".join(block))
-    missing = sorted(set(EXCLUDED) - seen)
+    if unknown:
+        fail(f"{', '.join(unknown)}: in a bundled module's directory: add to INCLUDED or EXCLUDED")
+    missing = sorted((set(EXCLUDED) | set(INCLUDED)) - seen)
     if missing:
-        fail(f"qtbase has no entry {', '.join(missing)}: update EXCLUDED")
+        fail(f"qtbase has no entry {', '.join(missing)}: update INCLUDED or EXCLUDED")
     if len(out) < 20:
         fail(f"only {len(out)} entries: is {root} qtbase's source?")
     print(

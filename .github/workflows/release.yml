@@ -209,6 +209,7 @@ jobs:
     outputs:
       gosftpd-sha256: ${{ steps.gosftpd.outputs.sha256 }}
       gosftpd-darwin-sha256: ${{ steps.gosftpd.outputs.darwin-sha256 }}
+      files-sha256: ${{ steps.gosftpd.outputs.files-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -227,25 +228,40 @@ jobs:
         env:
           GO_VERSION: ${{ needs.generate.outputs.go-version }}
         run: test "$(go env GOVERSION)" = "go$GO_VERSION"
-      # Both artifacts into one directory: their names differ, and the
-      # check holds the directory to the exact list.
+      # Each artifact into a directory of its own, which the check holds to
+      # that job's list: in one directory, a file of one job could replace
+      # the other's of the same name. A GUI job controls its outputs, so
+      # each id must be one number.
+      - name: The GUI artifacts' ids
+        env:
+          LINUX_ID: ${{ needs.gui-linux.outputs.artifact-id }}
+          MACOS_ID: ${{ needs.gui-macos.outputs.artifact-id }}
+        run: '[[ $LINUX_ID =~ ^[0-9]+$ && $MACOS_ID =~ ^[0-9]+$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }},${{ needs.gui-macos.outputs.artifact-id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/gui-files
+          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }}
+          path: ${{ runner.temp }}/gui-linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.gui-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/gui-macos
+      # files-sha256: of the list of the checked files and their SHA-256,
+      # which the release job's files must match.
       - id: gosftpd
         name: The GUI's packages and app carry gosftpd as GoReleaser builds it
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-files" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
+          .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui-macos" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
           GOSFTPD_ONLY=1 packaging/gui/build.sh
           GOSFTPD_ONLY=1 packaging/gui/macos/build.sh
           .github/scripts/release-gui.sh gosftpd "$RUNNER_TEMP/gui" out/gui/gosftpd out/gui-macos/gosftpd
           .github/scripts/release-gui.sh source "$RUNNER_TEMP/gui"
-          echo "sha256=$(sha256sum <out/gui/gosftpd | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
-          echo "darwin-sha256=$(sha256sum <out/gui-macos/gosftpd | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+          {
+            echo "sha256=$(sha256sum <out/gui/gosftpd | cut -d' ' -f1)"
+            echo "darwin-sha256=$(sha256sum <out/gui-macos/gosftpd | cut -d' ' -f1)"
+            echo "files-sha256=$(cd "$RUNNER_TEMP/gui" && sha256sum -- * | sha256sum | cut -d' ' -f1)"
+          } >>"$GITHUB_OUTPUT"
 
   release:
     needs: [generate, gui-linux, gui-macos, gui-check]
@@ -292,17 +308,32 @@ jobs:
           if [ -n "$changed" ]; then echo "::error::the tree is not clean"; echo "$changed"; exit 1; fi
           .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       # The GUI's packages, app, SBOMs and qtbase's source that gui-check
-      # checked (by the artifacts' ids), checked against the exact list of
-      # the tag, in a new directory that GoReleaser lists in checksums.txt
-      # and uploads (GUI_DIR, .goreleaser.yaml's extra_files). Their names
-      # only: the packages and the .dmg are never parsed here.
+      # checked (by the artifacts' ids, each into its own directory),
+      # checked against the exact lists of the tag, in a new directory that
+      # GoReleaser lists in checksums.txt and uploads (GUI_DIR,
+      # .goreleaser.yaml's extra_files); and they must be the files
+      # gui-check checked, by SHA-256. Names and hashes only: the packages
+      # and the .dmg are never parsed here.
+      - name: The GUI artifacts' ids
+        env:
+          LINUX_ID: ${{ needs.gui-linux.outputs.artifact-id }}
+          MACOS_ID: ${{ needs.gui-macos.outputs.artifact-id }}
+        run: '[[ $LINUX_ID =~ ^[0-9]+$ && $MACOS_ID =~ ^[0-9]+$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }},${{ needs.gui-macos.outputs.artifact-id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/gui-files
-      - name: The GUI's files
-        run: .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-files" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
+          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }}
+          path: ${{ runner.temp }}/gui-linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.gui-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/gui-macos
+      - name: The GUI's files, as gui-check checked them
+        env:
+          FILES_SHA256: ${{ needs.gui-check.outputs.files-sha256 }}
+        run: |
+          .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui-macos" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
+          files=$(cd "$RUNNER_TEMP/gui" && sha256sum -- * | sha256sum | cut -d' ' -f1)
+          if [ "$files" != "$FILES_SHA256" ]; then echo "::error::the GUI files differ from those gui-check checked"; exit 1; fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.4

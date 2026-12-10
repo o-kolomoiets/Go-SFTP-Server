@@ -131,7 +131,7 @@ for f in NOTICE LGPL-3.0 GPL-3.0 LICENSE THIRD_PARTY_LICENSES THIRD_PARTY_LICENS
 	[ -s "$app/Contents/Resources/$f" ] || fail "Contents/Resources/$f is missing or empty"
 done
 grep -q 'github.com/mappu/miqt' "$app/Contents/Resources/THIRD_PARTY_LICENSES" || fail "THIRD_PARTY_LICENSES does not name miqt"
-for lib in PCRE2 HarfBuzz-NG LibPNG LibJPEG-turbo; do
+for lib in PCRE2 HarfBuzz-NG LibPNG LibJPEG-turbo XSVG; do
 	grep -q "^$lib " "$app/Contents/Resources/THIRD_PARTY_LICENSES.qt" || fail "THIRD_PARTY_LICENSES.qt does not name $lib"
 done
 ! grep -q '@QT_VERSION@' "$app/Contents/Resources/NOTICE" || fail "the NOTICE does not name Qt's version"

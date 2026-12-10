@@ -8,13 +8,15 @@
 # gosftpd-gui itself, the packages' and the app's other contents or the
 # SBOMs, which come from those jobs as they are.
 #
-# release-gui.sh check DOWNLOADED OUT TAG
-#   DOWNLOADED, where a job downloaded both artifacts, must hold exactly
-#   the four packages of TAG that make gui-packages builds, the .dmg that
-#   make gui-macos builds, the SBOM of each (NAME.sbom.json) and qtbase's
-#   source, as regular files and nothing else. They are copied into OUT, a
-#   new directory (the release job's GUI_DIR, for GoReleaser's
-#   extra_files). It reads names only.
+# release-gui.sh check LINUX MACOS OUT TAG
+#   LINUX, where a job downloaded the gui-linux artifact, must hold exactly
+#   the four packages of TAG that make gui-packages builds and the SBOM of
+#   each (NAME.sbom.json); MACOS, where it downloaded the gui-macos one,
+#   exactly the .dmg that make gui-macos builds, its SBOM and qtbase's
+#   source: as regular files and nothing else, so neither job can replace
+#   the other's files. They are copied into OUT, a new directory (the
+#   release job's GUI_DIR, for GoReleaser's extra_files). It reads names
+#   only.
 # release-gui.sh gosftpd DIR LINUX DARWIN
 #   The gosftpd in each package in DIR, as the package installs it, must be
 #   LINUX byte for byte, and the one in the .dmg's app DARWIN: gui-check's,
@@ -35,7 +37,7 @@ set -euo pipefail
 me=${0##*/}
 gui=$(dirname "$0")/../../packaging/gui
 usage() {
-	echo "usage: $me check DOWNLOADED OUT TAG | gosftpd DIR LINUX DARWIN | source DIR | checksums DIR CHECKSUMS" >&2
+	echo "usage: $me check LINUX MACOS OUT TAG | gosftpd DIR LINUX DARWIN | source DIR | checksums DIR CHECKSUMS" >&2
 	exit 2
 }
 
@@ -50,12 +52,13 @@ qt_version() {
 	echo "$qt"
 }
 
-# names TAG: the file names of TAG's GUI files, one per line: the packages
-# as nfpm writes the version into each format (a pre-release after "~" in
-# deb and rpm, with "_" for "-" in rpm, and right after the version in
-# Arch), the .dmg, the SBOM of each, and qtbase's source.
+# names TAG linux|macos: the file names of TAG's GUI files of gui-linux or
+# gui-macos, one per line: the packages as nfpm writes the version into
+# each format (a pre-release after "~" in deb and rpm, with "_" for "-" in
+# rpm, and right after the version in Arch), or the .dmg; the SBOM of
+# each; and, for macos, qtbase's source.
 names() {
-	local tag=$1 fedora qt version base pre
+	local tag=$1 job=$2 fedora qt version base pre
 	if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
 		echo "$me: $tag is not a version tag" >&2
 		exit 1
@@ -75,28 +78,27 @@ names() {
 		deb=$base~$pre rpm=$base~${pre//-/_} arch=$base${pre//-/_}
 	fi
 	local p
-	for p in "gosftpd-gui_${deb}-1_amd64.deb" "gosftpd-gui-${rpm}-1.fc${fedora}.x86_64.rpm" \
-		"gosftpd-gui-${rpm}-1.el9.x86_64.rpm" "gosftpd-gui-${arch}-1-x86_64.pkg.tar.zst" \
-		"gosftpd-gui_${version}_macos_arm64.dmg"; do
+	if [ "$job" = linux ]; then
+		for p in "gosftpd-gui_${deb}-1_amd64.deb" "gosftpd-gui-${rpm}-1.fc${fedora}.x86_64.rpm" \
+			"gosftpd-gui-${rpm}-1.el9.x86_64.rpm" "gosftpd-gui-${arch}-1-x86_64.pkg.tar.zst"; do
+			printf '%s\n%s\n' "$p" "$p.sbom.json"
+		done
+	else
+		p=gosftpd-gui_${version}_macos_arm64.dmg
 		printf '%s\n%s\n' "$p" "$p.sbom.json"
-	done
-	echo "qtbase-everywhere-src-$qt.tar.xz"
+		echo "qtbase-everywhere-src-$qt.tar.xz"
+	fi
 }
 
-check() {
-	local downloaded=$1 out=$2 tag=$3 status=0 name
+# exactly DIR WANT JOB TAG: whether DIR holds exactly the files named in
+# WANT (one per line), as regular files, and nothing else; it says what
+# differs.
+exactly() {
+	local downloaded=$1 want=$2 job=$3 tag=$4 status=0 name
 	if ! [ -d "$downloaded" ] || [ -L "$downloaded" ]; then
 		echo "$me: $downloaded is not a directory" >&2
 		exit 1
 	fi
-	if [ -e "$out" ] || [ -L "$out" ]; then
-		echo "$me: $out exists: the files go into a new directory" >&2
-		exit 1
-	fi
-	# The expected names, one per line. No associative array: macOS's bash
-	# 3.2 runs the tests too.
-	local want
-	want=$(names "$tag")
 	while IFS= read -r -d '' name; do
 		name=${name#./}
 		local path=$downloaded/$name
@@ -126,16 +128,36 @@ check() {
 		fi
 	done <<<"$want"
 	if [ "$status" -ne 0 ]; then
-		echo "$me: $downloaded does not hold exactly the GUI files of $tag" >&2
+		echo "$me: $downloaded does not hold exactly the $job files of $tag" >&2
+	fi
+	return "$status"
+}
+
+check() {
+	local linux=$1 macos=$2 out=$3 tag=$4 status=0
+	if [ -e "$out" ] || [ -L "$out" ]; then
+		echo "$me: $out exists: the files go into a new directory" >&2
 		exit 1
 	fi
+	# The expected names, one per line. No associative array: macOS's bash
+	# 3.2 runs the tests too.
+	local linux_want macos_want
+	linux_want=$(names "$tag" linux) || exit 1
+	macos_want=$(names "$tag" macos) || exit 1
+	exactly "$linux" "$linux_want" gui-linux "$tag" || status=1
+	exactly "$macos" "$macos_want" gui-macos "$tag" || status=1
+	[ "$status" -eq 0 ] || exit 1
 	mkdir -p "$out"
-	local count=0
+	local count=0 name
 	while IFS= read -r name; do
-		cp "$downloaded/$name" "$out/$name"
+		cp "$linux/$name" "$out/$name"
 		count=$((count + 1))
-	done <<<"$want"
-	echo "$me: $out holds the $count GUI files of $tag from $downloaded"
+	done <<<"$linux_want"
+	while IFS= read -r name; do
+		cp "$macos/$name" "$out/$name"
+		count=$((count + 1))
+	done <<<"$macos_want"
+	echo "$me: $out holds the $count GUI files of $tag"
 }
 
 # packaged FILE: the gosftpd that the package FILE installs, or that the
@@ -156,7 +178,8 @@ packaged() {
 dmg() {
 	local list path part
 	list=$({ 7z l -slt "$1" || [ $? -eq 1 ]; } | sed -n '/^----------$/,$ s/^Path = //p')
-	path=$(grep -x '.*gosftpd-gui\.app/Contents/MacOS/gosftpd' <<<"$list") || path=
+	# At the volume's root, which 7-Zip may name (build.sh's -volname).
+	path=$(grep -x '\(gosftpd/\)\{0,1\}gosftpd-gui\.app/Contents/MacOS/gosftpd' <<<"$list") || path=
 	if [ -z "$path" ]; then
 		part=$(grep -x '.*\.hfsx\{0,1\}' <<<"$list") || return 1
 		[ "$(wc -l <<<"$part")" -eq 1 ] && [ -z "${2:-}" ] || return 1
@@ -239,7 +262,7 @@ checksums() {
 }
 
 case ${1:-}:$# in
-check:4) check "$2" "$3" "$4" ;;
+check:5) check "$2" "$3" "$4" "$5" ;;
 gosftpd:4) gosftpd "$2" "$3" "$4" ;;
 source:2) qt_source "$2" ;;
 checksums:3) checksums "$2" "$3" ;;
