@@ -1,0 +1,230 @@
+# The desktop app
+
+`gosftpd-gui` shares folders on your computer with people you choose, over
+SFTP, without the command line. It runs the same gosftpd as the server
+packages, in the background while its window is open, and changes it only
+through gosftpd's own commands, so everything it does can also be done and
+scripted in a terminal ([ADR 0013](adr/0013-desktop-gui.md)).
+
+It is for a person at a desktop: a photographer taking files from a client,
+a team taking a partner's upload. For a server that runs all the time, use
+the [server packages](install.md) instead.
+
+- [Install](#install): Linux, macOS
+- [Share a folder](#share-a-folder)
+- [People and folders](#people-and-folders)
+- [Activity](#activity)
+- [Stop sharing](#stop-sharing)
+- [Where it keeps its files](#where-it-keeps-its-files), and the commands
+  behind each action
+- [Troubleshooting](#troubleshooting)
+
+## Install
+
+Releases from v0.6.0 carry the app next to the server: the
+[releases page](https://github.com/o-kolomoiets/go-sftp-server/releases) lists
+`gosftpd-gui…` files for Linux (amd64) and macOS (Apple silicon). Each comes
+with the gosftpd it runs, so it does not need the server package, and does
+not use one that is installed. The release's `checksums.txt` lists them:
+[verify it](install.md#verify-a-release) as for the server.
+
+### Linux
+
+Take the package of your system:
+
+| System | File |
+|---|---|
+| Debian 12 and later, Ubuntu 24.04 and later | `gosftpd-gui_VERSION-1_amd64.deb` |
+| Fedora 44 and later | `gosftpd-gui-VERSION-1.fc44.x86_64.rpm` |
+| Rocky Linux, AlmaLinux or RHEL 9, with EPEL | `gosftpd-gui-VERSION-1.el9.x86_64.rpm` |
+| Arch Linux | `gosftpd-gui-VERSION-1-x86_64.pkg.tar.zst` |
+
+It uses the system's Qt 6, which the package manager installs with it.
+Where the desktop's software center installs downloaded packages, opening
+the file there installs it. In a terminal:
+
+```sh
+sudo apt install ./gosftpd-gui_*_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./gosftpd-gui-*.fc44.x86_64.rpm   # Fedora
+sudo pacman -U ./gosftpd-gui-*-x86_64.pkg.tar.zst  # Arch
+```
+
+EL 9 has no Qt 6 of its own: it comes from EPEL, which needs the CRB
+repository on Rocky Linux and AlmaLinux:
+
+```sh
+sudo dnf install epel-release
+sudo dnf config-manager --set-enabled crb
+sudo dnf install ./gosftpd-gui-*.el9.x86_64.rpm
+```
+
+Then start **gosftpd** from the applications menu, or `gosftpd-gui` in a
+terminal. Run it as yourself: it refuses to run as root.
+
+### macOS
+
+The app needs macOS 14.4 or later on a Mac with Apple silicon (M1 or
+newer); there is no build for Intel Macs.
+
+1. Open `gosftpd-gui_VERSION_macos_arm64.dmg` and drag **gosftpd-gui** onto
+   **Applications**.
+2. Open it from Applications. The project has no Apple Developer ID, so
+   the app is not notarized, and macOS refuses the first start: it says
+   that it cannot check the app for malicious software. Click **Done**.
+3. Open **System Settings**, **Privacy & Security**. Under **Security**,
+   next to "gosftpd-gui was blocked to protect your Mac", click **Open
+   Anyway**.
+4. Confirm with **Open Anyway** and your password or Touch ID: the app
+   starts. macOS remembers this, so later starts need nothing until you
+   install a new version.
+
+The app is signed by its build without an identity (ad-hoc), so macOS can
+still tell when its files were changed. Before you allow it, check the
+`.dmg` against the release's verified `checksums.txt`, in Terminal:
+
+```sh
+grep 'macos_arm64\.dmg$' checksums.txt | shasum -a 256 -c -
+```
+
+When sharing starts, macOS may ask whether **gosftpd** may accept incoming
+network connections: allow it, or people cannot connect. When you share a
+folder in Desktop, Documents or Downloads, in iCloud Drive or on an
+external disk, macOS asks once whether the app may access it.
+
+## Share a folder
+
+![The window before sharing: the folder Inbox, a person named partner with a public key, port 2022.](assets/gui-share.png)
+
+1. **Add folder…** and choose the folder to share. Each folder is shared
+   under its name, **Inbox** here. **People may upload** lets people add
+   files; **Read only** lets them only download.
+2. Under **People**, give the person a **Name**, and how they sign in:
+   - a **Password**: type one, or **Generate…** a strong one. Send it to
+     them by another way than the connection details.
+   - their **Public key**, the line of their `.pub` file, such as
+     `ssh-ed25519 AAAA… partner`. Never accept a private key.
+3. Under **Server**, the **Port** is 2022 unless you change it, and **When
+   an upload has the name of an existing file** says what happens then:
+   keep both (the new file gets another name, the default), refuse the
+   upload, replace the old file, or replace it and keep the old one as a
+   version.
+4. **Start sharing**.
+
+![The window while sharing: the connection details, with the host, port, user, host key fingerprint, known_hosts line and sftp command, each with a Copy button.](assets/gui-sharing.png)
+
+The **Connection details** are what the person needs: the host, the port,
+their user name and the command for OpenSSH's `sftp`. **Copy** puts one on
+the clipboard. Send the **Host key fingerprint** with them: the first time
+the person connects, their program shows the server's fingerprint, and
+they compare it, so they know they reached your computer and nobody in
+between. The **known_hosts line** does the same for OpenSSH clients
+without asking.
+
+People connect with any SFTP program: FileZilla, WinSCP, Cyberduck, or
+`sftp -P 2022 partner@HOST`. A person with one folder sees its files at
+the top; a person with several sees each folder as a directory of that
+name.
+
+The window shows this computer's addresses. People on the same network
+use one of them, or the host name. From the internet, your router has to
+forward the port to this computer, and your firewall has to let it in.
+
+## People and folders
+
+While sharing, the window lists each person with what they may do:
+
+- **Access…** sets, folder by folder: no access, read (download), upload
+  (add new files), read and write (download, upload, replace), or full
+  (also delete).
+- **Password…** sets a new password.
+- **Disable** stops the person signing in, and ends their open
+  connections; **Enable** lets them in again. **Remove** deletes the
+  person.
+- **Add person** adds someone else, with access to every folder.
+
+Folders can be added and switched to read only while sharing, and
+removed while another one is left. Changes apply at once, without disconnecting anyone else. A change that
+gosftpd cannot apply while it runs shows **Restart now**: the window
+asks before it restarts while someone is connected. When a change moves a
+person's files, for example their only folder becomes one of two, the
+window says how their paths change, so you can tell them.
+
+## Activity
+
+![The activity after an upload: partner uploaded /report.pdf, 49.2 kB.](assets/gui-activity.png)
+
+**Activity** shows whether sharing runs, who is connected, and the latest
+finished uploads, downloads and changes, newest first, with the time, the
+person, what happened, the size and the file. Type in the filter to find a
+person or a file. **Clear activity** hides what is listed now; the audit
+log keeps every entry. Warnings from gosftpd are shown in plain words,
+such as a shared folder that was moved or whose disk is not connected.
+
+## Stop sharing
+
+**Stop sharing** waits up to 30 seconds for connected people to finish,
+then stops; **Stop now** ends their connections at once. Closing the
+window stops sharing too: it asks first when someone is connected. The
+next start shares the same folders with the same people and the same host
+key, so people's programs connect as before.
+
+The app never leaves gosftpd running behind it: even when the app is
+killed or crashes, gosftpd stops, as on `kill -TERM`. One copy runs per
+user: starting it again shows a message instead.
+
+## Where it keeps its files
+
+The app keeps gosftpd's files in its state directory, with mode 0700:
+
+| | Linux | macOS |
+|---|---|---|
+| State directory | `~/.config/gosftpd-gui` | `~/Library/Application Support/gosftpd-gui` |
+
+- `config.toml`, the configuration, and `users.d/`, a file per person;
+- the host key, `ssh_host_ed25519_key`, and its `.pub`;
+- `audit/audit.jsonl`, the [audit log](audit-log.md) of every sign-in,
+  transfer and change.
+
+Every action is a gosftpd command, with `--config` set to the state
+directory's `config.toml`. You can run them yourself, with the app's
+gosftpd (`/usr/libexec/gosftpd-gui/gosftpd`, on Arch
+`/usr/lib/gosftpd-gui/gosftpd`, on macOS
+`gosftpd-gui.app/Contents/MacOS/gosftpd`), while the app does not share:
+it reads the files again when sharing starts.
+
+| In the app | gosftpd command |
+|---|---|
+| Start sharing, with folders and a port | `gosftpd init --force …`, then `gosftpd serve --config …` |
+| Add a person with a password | `gosftpd user add NAME --password-stdin --write --access FOLDER=PERM` |
+| Add a person with a public key | `gosftpd user add NAME --key 'ssh-ed25519 …' --write --access FOLDER=PERM` |
+| Access… | `gosftpd user set NAME --access FOLDER=PERM` |
+| Password… | `gosftpd user set NAME --password-stdin` |
+| Disable, Enable, Remove | `gosftpd user disable NAME`, `user enable NAME`, `user remove NAME` |
+| The lists in the window | `gosftpd config show --json`, `gosftpd user list --json` |
+
+To start from scratch, quit the app and delete the state directory: the
+next start creates a new host key, which people's programs will warn
+about.
+
+## Troubleshooting
+
+- **"Could not listen on …: Another program may use port 2022"**:
+  another program, perhaps another SFTP server, listens on that port.
+  Choose another **Port** and **Start sharing** again.
+- **People cannot connect**: check the host or address and port they use,
+  the firewall (on macOS, the prompt above; in System Settings, Network,
+  Firewall), and on Linux that no firewall drops the port (`sudo ufw allow
+  2022/tcp` on Ubuntu with ufw).
+- **macOS says the app is damaged or cannot be opened**: download the
+  `.dmg` again and check it against `checksums.txt`, then follow the steps
+  under [macOS](#macos).
+- **A shared folder on macOS shows no files to people**: macOS has not
+  given the app access to it. Allow it in System Settings, Privacy &
+  Security, Files and Folders, then stop and start sharing.
+- **An error from gosftpd**: the window shows it as gosftpd wrote it, with
+  gosftpd's full output below the message; the
+  [operations guide](operations.md) and the
+  [configuration reference](configuration.md) explain them.
+
+The app is new in v0.6.0. Report what does not work as you expected in
+[an issue](https://github.com/o-kolomoiets/go-sftp-server/issues).

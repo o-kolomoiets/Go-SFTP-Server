@@ -16,9 +16,15 @@ system Python with gi's Atspi 2.0 (python3-gi, gir1.2-atspi-2.0), OpenSSH
 sftp and ssh-keygen, and gosftpd and gosftpd-gui built from this
 repository (make gui). Not as root: gosftpd refuses to run as root.
 
-usage: /usr/bin/python3 -I test/gui/e2e.py GOSFTPD-GUI GOSFTPD
+With --screenshots DIR it also saves the screenshots of docs/gui.md into
+DIR, the window 900 pixels wide, on port 2022: run it then as a user whose
+home has no ~/.config/gosftpd-gui, which it shares ~/Inbox from, so that
+the paths in the window are a person's.
+
+usage: /usr/bin/python3 -I test/gui/e2e.py [--screenshots DIR] GOSFTPD-GUI GOSFTPD
 """
 
+import ctypes
 import os
 import shutil
 import signal
@@ -43,7 +49,11 @@ def fail(msg):
     sys.exit(1)
 
 
-def outer(gui, gosftpd):
+# The window's size for the screenshots.
+SHOT_W, SHOT_H = 900, 1000
+
+
+def outer(gui, gosftpd, shots):
     """Starts Xvfb, then runs the test in a D-Bus session of its own."""
     if os.geteuid() == 0:
         fail("run it as an ordinary user: gosftpd refuses root")
@@ -58,7 +68,7 @@ def outer(gui, gosftpd):
     try:
         env = dict(os.environ, DISPLAY=":" + display)
         code = subprocess.call(["dbus-run-session", "--", sys.executable, "-I", os.path.abspath(__file__),
-                                "--inner", gui, gosftpd], env=env)
+                                "--inner", gui, gosftpd, shots], env=env)
     finally:
         xvfb.terminate()
         xvfb.wait()
@@ -71,7 +81,36 @@ def free_port():
         return s.getsockname()[1]
 
 
-def inner(gui, gosftpd):
+def place():
+    """Gives the GUI's window the screenshots' size at 0,0: Xvfb has no
+    window manager to do it."""
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XDefaultRootWindow.restype = ctypes.c_ulong
+    x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                             ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+                             ctypes.POINTER(ctypes.c_uint)]
+    x.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
+    x.XMoveResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_uint, ctypes.c_uint]
+    x.XFlush.argtypes = [ctypes.c_void_p]
+    d = x.XOpenDisplay(None)
+    root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+    kids, n = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
+    x.XQueryTree(d, x.XDefaultRootWindow(d), ctypes.byref(root), ctypes.byref(parent), ctypes.byref(kids),
+                 ctypes.byref(n))
+    for i in range(n.value):
+        name = ctypes.c_char_p()
+        if x.XFetchName(d, kids[i], ctypes.byref(name)) and name.value and name.value.startswith(b"gosftpd"):
+            x.XMoveResizeWindow(d, kids[i], 0, 0, SHOT_W, SHOT_H)
+            x.XFlush(d)
+            return
+    fail("no window to place for the screenshots")
+
+
+def inner(gui, gosftpd, shots):
     import gi
 
     gi.require_version("Atspi", "2.0")
@@ -158,11 +197,42 @@ def inner(gui, gosftpd):
             fail(f"{screen}: only {count} controls: is this the window?")
         print(f"ok: {screen}: {count} controls, each with a name")
 
+    def scroll(fraction):
+        """Scrolls the window's page, the scroll bar with the largest range."""
+        bars = []
+
+        def walk(acc):
+            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.VERTICAL):
+                v = acc.get_value_iface()
+                if v is not None and v.get_maximum_value() > 0:
+                    bars.append(v)
+            for c in children(acc):
+                walk(c)
+
+        walk(app())
+        if bars:
+            bar = max(bars, key=lambda v: v.get_maximum_value())
+            bar.set_current_value(bar.get_maximum_value() * fraction)
+
+    def shot(name, fraction=0.0):
+        if not shots:
+            return
+        scroll(fraction)
+        time.sleep(1.5)
+        path = os.path.join(shots, name + ".png")
+        subprocess.run(["import", "-window", "root", "-crop", f"{SHOT_W}x{SHOT_H}+0+0", "+repage", path],
+                       check=True)
+        print(f"screenshot: {path}")
+
     work = tempfile.mkdtemp(prefix="gosftpd-gui-e2e-")
     home = os.path.join(work, "home")
+    if shots:
+        home = os.path.expanduser("~")
+        if os.path.exists(os.path.join(home, ".config", "gosftpd-gui")):
+            fail(f"{home}/.config/gosftpd-gui exists: --screenshots needs a home without it")
     shared = os.path.join(home, "Inbox")
     partner = os.path.join(work, "partner")
-    os.makedirs(shared)
+    os.makedirs(shared, exist_ok=bool(shots))
     os.makedirs(partner)
     key = os.path.join(partner, "id_ed25519")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "partner", "-f", key], check=True)
@@ -179,6 +249,8 @@ def inner(gui, gosftpd):
         wait("push button", "Start sharing")
         time.sleep(1)
         unnamed("the first screen")
+        if shots:
+            place()
 
         # A folder, chosen in the folder dialog as a person would.
         press(wait("push button", "Add folder…"))
@@ -193,9 +265,11 @@ def inner(gui, gosftpd):
         press(wait("radio button", "Public key"))
         with open(key + ".pub") as f:
             set_text(wait("text", "Public key"), f.read().strip())
-        port = free_port()
+        # The screenshots show the default port, 2022.
+        port = 2022 if shots else free_port()
         if not wait("spin button", "Port").get_value_iface().set_current_value(port):
             fail("could not set the port")
+        shot("gui-share")
         press(wait("push button", "Start sharing"))
 
         known = wait("text", "known_hosts line", timeout=60)
@@ -211,6 +285,7 @@ def inner(gui, gosftpd):
             fail(f"the window shows port {shown}, not {port}")
         print(f"ok: sharing on {host} port {port}")
         unnamed("sharing")
+        shot("gui-sharing", 0.45)
 
         # Go starts it from any of the GUI's threads.
         for task in os.listdir(f"/proc/{proc.pid}/task"):
@@ -250,6 +325,7 @@ def inner(gui, gosftpd):
         else:
             fail(f"the activity table does not show the upload: {cells}")
         print("ok: the activity table shows the upload")
+        shot("gui-activity", 1.0)
     except SystemExit:
         log.flush()
         with open(log.name) as f:
@@ -279,10 +355,12 @@ def inner(gui, gosftpd):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--inner":
-        inner(sys.argv[2], sys.argv[3])
+    if len(sys.argv) == 5 and sys.argv[1] == "--inner":
+        inner(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 3:
-        outer(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
+        outer(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), "")
+    elif len(sys.argv) == 5 and sys.argv[1] == "--screenshots":
+        outer(os.path.abspath(sys.argv[3]), os.path.abspath(sys.argv[4]), os.path.abspath(sys.argv[2]))
     else:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         sys.exit(2)
