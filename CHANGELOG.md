@@ -123,6 +123,11 @@ process and changes the configuration only through its commands
   `cert_invalid`), although x/crypto no longer verifies the signature of
   such a certificate itself.
 
+- Dependencies: `golang.org/x/crypto` v0.60.0 and `github.com/pkg/sftp`
+  v1.13.13. Nothing changes for gosftpd's clients: x/crypto v0.60 changes
+  its own client, which calls its host key check on a re-key only when
+  the host key changed.
+
 ## [0.5.0] - 2026-11-03
 
 Distribution: a container image, deb, rpm and Arch packages, FreeBSD
