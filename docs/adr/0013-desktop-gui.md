@@ -806,8 +806,10 @@ In all four:
       the CI check and a person's rebuild all run the same command.
   - CI starts each package's GUI under Xvfb, as an ordinary user, in the
     debian-12, debian-13, Fedora, el9 and arch containers and on the
-    Ubuntu 24.04 runner (`test/packages/gui.sh`): it must still run after
-    5 seconds, with no error from Qt's platform plugin or its own start.
+    Ubuntu 24.04 runner (`test/packages/gui-containers.sh` and
+    `gui.sh`): it must still run after 5 seconds, with no error from Qt's
+    platform plugin or its own start. Step 11 of the release checklist
+    runs the same on a release's packages.
     The accessibility tree is the end-to-end test's (below), on the
     Ubuntu runner.
   - Not in v0.6.0:
