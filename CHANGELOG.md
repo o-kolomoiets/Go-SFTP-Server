@@ -103,7 +103,20 @@ process and changes the configuration only through its commands
   version and digest) and gosftpd as the release builds it for
   darwin/arm64. The app is ad-hoc signed and not notarized, so macOS
   asks once before the first start (System Settings, Privacy & Security,
-  Open Anyway). The release does not carry it yet.
+  Open Anyway). The app carries the notices of the third-party code in
+  Qt (`THIRD_PARTY_LICENSES.qt`: PCRE2, HarfBuzz, libpng, libjpeg-turbo
+  and others). From v0.6.0 the release carries the `.dmg` with its SBOM,
+  and qtbase's source of the bundled version, in `checksums.txt`; the
+  release workflow checks that the gosftpd in the app is the release's
+  own, byte for byte.
+- [docs/gui.md](docs/gui.md), the desktop app's guide: installing it on
+  Linux and macOS (with the one-time Open Anyway step), sharing a folder,
+  people and folders, the activity view, stopping, where the app keeps
+  its files and the gosftpd command behind each action, and
+  troubleshooting. The README's first screen and the quickstart point to
+  it.
+- In `gosftpd-gui`, the window's scrolling page has an accessible name,
+  "Share a folder", since it takes the keyboard focus for scrolling.
 
 ### Changed
 

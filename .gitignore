@@ -30,3 +30,6 @@ go.work.sum
 # Editors
 .idea/
 .vscode/
+
+# Python bytecode (test/gui)
+__pycache__/

@@ -686,17 +686,19 @@ flowchart LR
 - [x] `gui/cmd/gosftpd-gui` (Qt 6 through miqt), first run and **share a folder**: pick one or more folders, read-only or upload, add a person with a password or a public key, generate or reuse the host key, start and stop; the connection details (host, port, user, fingerprint, the `known_hosts` line, the `sftp` command) ready to copy.
 - [x] Users and folders: list, add, disable, remove, change permissions and `on_conflict`, with the same checks and messages as the CLI. A reload applies the changes. A restart happens only when the reload asks for one, and never without the person's say while someone is connected.
 - [x] Activity: the server's state, who is connected and the latest finished uploads and downloads from the audit log, with a filter; errors and warnings of the log in plain words.
-- [ ] Packaging and signing in the release pipeline (ADR 0013):
+- [x] Packaging and signing in the release pipeline (ADR 0013):
   - deb, rpm and Arch packages for amd64 that carry their own gosftpd (arm64 when someone asks): the deb and the Arch package built in Debian 12, an rpm for Fedora 44 built in Fedora 44 and one for EL 9 with EPEL, whose Qt 6 only EPEL has (Q5). `make gui-packages` builds them from pinned images and versions; CI builds them twice, compares them and installs each on a fresh system of its kind; the release workflow's `gui-linux` job builds them with an SBOM of each, `gui-check` compares the gosftpd in each with gosftpd built as GoReleaser builds it, byte for byte, without credentials, and the release job lists them in `checksums.txt` and checks the draft (`.github/scripts/release-gui.sh`);
-  - a macOS `.app` for Apple silicon in a `.dmg`, ad-hoc signed and not notarized (D22);
+  - a macOS `.app` for Apple silicon in a `.dmg`, ad-hoc signed and not notarized (D22): `make gui-macos`, built in CI on the `macos-15-intel` runner and checked there by `check.sh`; the release workflow's `gui-macos` job builds it with its SBOM, `gui-check` compares its gosftpd with gosftpd built for darwin/arm64 as GoReleaser builds it, and the release attaches qtbase's source;
   - all in `checksums.txt`, signed with cosign, with SBOMs of the binaries and build provenance;
   - Windows only after M3b.
 - [ ] Tests (ADR 0013):
-  - the CLI additions and the supervisor by unit tests;
-  - an end-to-end run on Linux in CI that drives the GUI through its accessibility tree: share a folder, upload with OpenSSH `sftp`, see it in the activity view;
-  - the packages started in the debian-12, debian-13, el9 and arch containers;
-  - a smoke test of the macOS app in CI.
-- [ ] Documentation: `docs/gui.md` with screenshots (macOS's one-time Open Anyway step included), the README's first screen, `docs/quickstart.md`.
+  - [x] the CLI additions and the supervisor by unit tests;
+  - [x] an end-to-end run on Linux in CI that drives the GUI through its accessibility tree: share a folder, upload with OpenSSH `sftp`, see it in the activity view (`test/gui/e2e.py`, in the `gui` job; it also fails on a control without a name and on a gosftpd left by a killed GUI);
+  - [x] the packages started under Xvfb in the debian-12, debian-13, Fedora, el9 and arch containers and on the Ubuntu 24.04 runner (`test/packages/gui.sh`);
+  - [ ] a smoke test of the macOS app in CI: written (`gui-macos.yml`, weekly on an arm64 runner), not yet run, since GitHub's arm64 macOS runners have left it unstarted.
+- [ ] Documentation:
+  - [x] `docs/gui.md` with screenshots of the Linux window (taken by `e2e.py --screenshots`), the README's first screen, `docs/quickstart.md`;
+  - [ ] the screenshots of macOS's one-time Open Anyway step, which need a Mac (the steps are written).
 
 **Definition of Done:** on a clean Linux desktop and a clean macOS, a person who never used gosftpd installs the GUI, shares a folder with one user and receives an upload from OpenSSH `sftp` in under 5 minutes, without a terminal. On macOS this includes the one-time Open Anyway step.
 

@@ -42,6 +42,9 @@ toolchain? Take a [release archive](#install): one binary of 10 to 11 MB for
 Linux, macOS or FreeBSD. There are deb, rpm and Arch packages and a Docker
 image too.
 
+No terminal at all? From v0.6.0, the [desktop app](docs/gui.md),
+`gosftpd-gui`, shares a folder in a window on Linux and macOS.
+
 <p align="center">
   <img src="docs/assets/demo.gif" width="760" alt="Terminal recording in two panes. Server pane: gosftpd serve --dir ./inbox --audit-output audit.jsonl prints two Landlock warnings that it covers authorized_keys and audit.jsonl only as single files, landlock: ABI v5 applied, its version, a newly generated ed25519 host key saved with mode 0600, its SHA256 fingerprint, a known_hosts line, publickey authentication with 1 key from authorized_keys, the mount / -> /home/alex/inbox with on_conflict=rename, listen 0.0.0.0:2022 and a connect hint. Client pane: sftp -P 2022 alex@localhost connects and uploads report.pdf twice; ls -l lists report (1).pdf next to report.pdf, both owned by alex; cd .. and pwd still show /; ls /etc says not found. Finally jq prints the audit event from audit.jsonl: fs.upload by alex, path /report.pdf, final_path /report (1).pdf, conflict renamed, 48000 bytes.">
 </p>
@@ -561,9 +564,10 @@ the [changelog](CHANGELOG.md#050---2026-11-03) lists everything else.
 Next is v0.6: `gosftpd-gui`, a desktop app for people who never open a
 terminal, first on Linux and macOS. In it they choose the folders to
 share, add the people who may upload, start and stop sharing, copy the
-connection details and see who uploaded what. Its screens are written
-and in `main`; v0.6.0 ships them once their Linux packages and macOS app
-are built and tested (see the [roadmap](#roadmap)). Its design record,
+connection details and see who uploaded what. Its screens, its Linux
+packages and its macOS app are in `main`, and v0.6.0 ships them (see the
+[roadmap](#roadmap)); [the desktop app guide](docs/gui.md) shows how to
+install and use it. Its design record,
 [ADR 0013](docs/adr/0013-desktop-gui.md), chose Qt 6 after the same
 screen was prototyped in four toolkits. The app is a separate program
 with no listener of its own, not a web UI. It runs `gosftpd` as a child
@@ -589,6 +593,7 @@ These pages describe `main`. For the v0.5.0 release, read them
 [at the v0.5.0 tag](https://github.com/o-kolomoiets/go-sftp-server/tree/v0.5.0/docs).
 
 - [Quickstart](docs/quickstart.md): from nothing to a first upload, and running it as a service
+- [Desktop app](docs/gui.md): `gosftpd-gui` on Linux and macOS, sharing a folder without a terminal
 - [Installation](docs/install.md): packages, the archive as a systemd service, Docker and Compose, verifying and rebuilding a release
 - [Migrate from atmoz/sftp](docs/migrate-from-atmoz.md): its user specs, volumes and keys with gosftpd's image
 - [Configuration](docs/configuration.md): every key, with its default

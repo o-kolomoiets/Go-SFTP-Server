@@ -63,8 +63,8 @@ type checkRun struct {
 // commits, and the wrapper that runs this test binary as gh.
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the release workflows run the scripts on Linux (GNU sort -V)")
+	if runtime.GOOS == "windows" {
+		t.Skip("the release workflows run the scripts on Linux, and the guard on macOS too")
 	}
 	for _, tool := range []string{"git", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {

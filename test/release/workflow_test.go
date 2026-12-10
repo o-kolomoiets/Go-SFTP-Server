@@ -393,7 +393,7 @@ func TestReleaseOneGo(t *testing.T) {
 	} else if !strings.Contains(steps[goStep], `^[0-9]+\.[0-9]+\.[0-9]+$`) {
 		t.Errorf("generate's Go version is not held to a patch release:\n%s", steps[goStep])
 	}
-	for _, job := range []string{"gui-linux", "gui-check", "release"} {
+	for _, job := range []string{"gui-linux", "gui-macos", "gui-check", "release"} {
 		steps := workflowSteps(t, "release.yml", job)
 		setup := stepIndex(steps, func(s string) bool { return strings.Contains(s, "uses: actions/setup-go@") })
 		if setup < 0 || stepIndex(steps[setup+1:], func(s string) bool { return strings.Contains(s, "uses: actions/setup-go@") }) >= 0 {
@@ -417,12 +417,13 @@ func TestReleaseOneGo(t *testing.T) {
 
 // TestReleaseUntrustedJobs checks that the jobs that run third-party code
 // or parse what it wrote, gui-linux (miqt's C++, nfpm, syft, the build
-// images) and gui-check (the packages), follow the rules of generate (ADR
-// 0012, 0013): no permission but contents: read, no secret, and the guard
-// right after the checkout.
+// images), gui-macos (miqt's C++, Qt's tools, syft) and gui-check (the
+// packages and the .dmg), follow the rules of generate (ADR 0012, 0013):
+// no permission but contents: read, no secret, and the guard right after
+// the checkout.
 func TestReleaseUntrustedJobs(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"generate", "gui-linux", "gui-check"} {
+	for _, name := range []string{"generate", "gui-linux", "gui-macos", "gui-check"} {
 		job := jobBlock(t, "release.yml", name)
 		if !strings.Contains(job, "\n    permissions:\n      contents: read\n    outputs:\n") {
 			t.Errorf("%s has permissions other than contents: read:\n%s", name, job)
@@ -439,12 +440,18 @@ func TestReleaseUntrustedJobs(t *testing.T) {
 	if !strings.Contains(stepNamed(t, workflowSteps(t, "release.yml", "gui-linux"), "make gui-packages, and the SBOMs"), "VERSION: ${{ github.ref_name }}\n") {
 		t.Error("gui-linux does not build the packages with the tag as VERSION, the version GoReleaser gives gosftpd")
 	}
-	check := stepNamed(t, workflowSteps(t, "release.yml", "gui-check"), "The GUI's packages carry gosftpd as GoReleaser builds it")
+	if !strings.Contains(stepNamed(t, workflowSteps(t, "release.yml", "gui-macos"), "make gui-macos, the app's checks, and the SBOM"), "VERSION: ${{ github.ref_name }}\n") {
+		t.Error("gui-macos does not build the app with the tag as VERSION, the version GoReleaser gives gosftpd")
+	}
+	check := stepNamed(t, workflowSteps(t, "release.yml", "gui-check"), "The GUI's packages and app carry gosftpd as GoReleaser builds it")
 	for _, want := range []string{
 		"VERSION: ${{ github.ref_name }}\n",
-		`.github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"`,
+		`.github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui-macos" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"`,
 		"GOSFTPD_ONLY=1 packaging/gui/build.sh\n",
-		`.github/scripts/release-gui.sh gosftpd "$RUNNER_TEMP/gui" out/gui/gosftpd`,
+		"GOSFTPD_ONLY=1 packaging/gui/macos/build.sh\n",
+		`.github/scripts/release-gui.sh gosftpd "$RUNNER_TEMP/gui" out/gui/gosftpd out/gui-macos/gosftpd`,
+		`.github/scripts/release-gui.sh source "$RUNNER_TEMP/gui"`,
+		`echo "files-sha256=$(cd "$RUNNER_TEMP/gui" && sha256sum -- * | sha256sum | cut -d' ' -f1)"`,
 	} {
 		if !strings.Contains(check, want) {
 			t.Errorf("gui-check's step does not have %q:\n%s", want, check)
@@ -454,30 +461,54 @@ func TestReleaseUntrustedJobs(t *testing.T) {
 
 // TestReleaseArtifactIDs checks that the jobs download each artifact by
 // the id its job gave: an artifact that another job of the run deleted
-// and uploaded again under the same name has another id.
+// and uploaded again under the same name has another id. Each GUI
+// artifact goes into a directory of its own, after a step that checks
+// that each id is one number: in one directory, a file of one GUI job
+// could replace the other's, and a GUI job controls its outputs.
 func TestReleaseArtifactIDs(t *testing.T) {
 	t.Parallel()
+	const (
+		linux = "${{ needs.gui-linux.outputs.artifact-id }}"
+		macos = "${{ needs.gui-macos.outputs.artifact-id }}"
+	)
 	for job, ids := range map[string][]string{
-		"gui-check": {"${{ needs.gui-linux.outputs.artifact-id }}"},
-		"release":   {"${{ needs.generate.outputs.out-artifact-id }}", "${{ needs.gui-linux.outputs.artifact-id }}"},
+		"gui-check": {linux + " ${{ runner.temp }}/gui-linux", macos + " ${{ runner.temp }}/gui-macos"},
+		"release": {
+			"${{ needs.generate.outputs.out-artifact-id }} ${{ runner.temp }}/generated",
+			linux + " ${{ runner.temp }}/gui-linux", macos + " ${{ runner.temp }}/gui-macos",
+		},
 	} {
 		var got []string
-		for _, s := range workflowSteps(t, "release.yml", job) {
+		steps := workflowSteps(t, "release.yml", job)
+		first := -1
+		for i, s := range steps {
 			if strings.Contains(s, "uses: actions/download-artifact@") {
 				with := stepMap(s, "with")
-				if with["name"] != "" || with["pattern"] != "" {
-					t.Errorf("%s downloads an artifact by name: %q", job, with)
+				if with["name"] != "" || with["pattern"] != "" || with["merge-multiple"] != "" {
+					t.Errorf("%s downloads an artifact by name, or merges artifacts: %q", job, with)
 				}
-				got = append(got, with["artifact-ids"])
+				got = append(got, with["artifact-ids"]+" "+with["path"])
+				if first < 0 && strings.Contains(with["artifact-ids"], "gui-") {
+					first = i
+				}
 			}
 		}
 		if !slices.Equal(got, ids) {
 			t.Errorf("%s downloads the artifacts %q, want %q", job, got, ids)
 		}
+		idCheck := stepIndex(steps, func(s string) bool {
+			return strings.Contains(s, "name: The GUI artifacts' ids\n") &&
+				strings.Contains(s, "LINUX_ID: "+linux+"\n") && strings.Contains(s, "MACOS_ID: "+macos+"\n") &&
+				strings.Contains(s, "run: '[[ $LINUX_ID =~ ^[0-9]+$ && $MACOS_ID =~ ^[0-9]+$ ]]'")
+		})
+		if idCheck < 0 || idCheck > first {
+			t.Errorf("%s does not check the GUI artifacts' ids before it downloads them", job)
+		}
 	}
 	for job, output := range map[string]string{
 		"generate":  "      out-artifact-id: ${{ steps.out.outputs.artifact-id }}\n",
 		"gui-linux": "      artifact-id: ${{ steps.gui.outputs.artifact-id }}\n",
+		"gui-macos": "      artifact-id: ${{ steps.gui.outputs.artifact-id }}\n",
 	} {
 		if !strings.Contains(jobBlock(t, "release.yml", job), output) {
 			t.Errorf("%s has no output %q", job, output)
@@ -486,32 +517,41 @@ func TestReleaseArtifactIDs(t *testing.T) {
 }
 
 // TestReleaseGUIFiles checks the order of the release job's GUI steps:
-// after gui-check, the artifact checked into GUI_DIR before GoReleaser
-// lists and uploads it, and, after GoReleaser and before the attestations,
-// dist's gosftpd compared with gui-check's, checksums.txt checked and the
-// draft's GUI files compared with GUI_DIR's.
+// after gui-check, the artifacts checked into GUI_DIR before GoReleaser
+// lists and uploads them, and, after GoReleaser and before the
+// attestations, dist's two gosftpd compared with gui-check's,
+// checksums.txt checked and the draft's GUI files compared with GUI_DIR's.
 func TestReleaseGUIFiles(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(jobBlock(t, "release.yml", "release"), "    needs: [generate, gui-linux, gui-check]\n") {
+	if !strings.Contains(jobBlock(t, "release.yml", "release"), "    needs: [generate, gui-linux, gui-macos, gui-check]\n") {
 		t.Error("the release job does not need gui-check")
 	}
 	steps := workflowSteps(t, "release.yml", "release")
+	// The files gui-check checked, by SHA-256: an artifact cannot change
+	// under its id, but the ids come from the GUI jobs.
 	check := stepIndex(steps, func(s string) bool {
-		return strings.Contains(s, `.github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"`)
+		return strings.Contains(s, `.github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui-macos" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"`) &&
+			strings.Contains(s, "FILES_SHA256: ${{ needs.gui-check.outputs.files-sha256 }}") &&
+			strings.Contains(s, `files=$(cd "$RUNNER_TEMP/gui" && sha256sum -- * | sha256sum | cut -d' ' -f1)`) &&
+			strings.Contains(s, `if [ "$files" != "$FILES_SHA256" ]; then`)
 	})
 	goreleaser := stepIndex(steps, func(s string) bool { return strings.Contains(s, "uses: goreleaser/goreleaser-action@") })
 	after := stepIndex(steps, func(s string) bool {
 		return strings.Contains(s, "GOSFTPD_SHA256: ${{ needs.gui-check.outputs.gosftpd-sha256 }}") &&
 			strings.Contains(s, `sha256sum <dist/gosftpd_linux_amd64_v1/gosftpd`) &&
+			strings.Contains(s, "GOSFTPD_DARWIN_SHA256: ${{ needs.gui-check.outputs.gosftpd-darwin-sha256 }}") &&
+			strings.Contains(s, `sha256sum <dist/gosftpd-other_darwin_arm64_v8.0/gosftpd`) &&
 			strings.Contains(s, `release-gui.sh checksums "$RUNNER_TEMP/gui" dist/checksums.txt`) &&
-			strings.Contains(s, `gh release download "$GITHUB_REF_NAME" -p 'gosftpd-gui*'`)
+			strings.Contains(s, `gh release download "$GITHUB_REF_NAME" -p 'gosftpd-gui*' -p 'qtbase-everywhere-src-*'`)
 	})
 	attest := stepIndex(steps, func(s string) bool { return strings.Contains(s, "uses: actions/attest@") })
 	if check < 0 || goreleaser < 0 || after < 0 || attest < 0 || check >= goreleaser || goreleaser >= after || after >= attest {
 		t.Errorf("the release job's GUI steps: check %d, GoReleaser %d, gosftpd, checksums and draft %d, attest %d; want them in that order", check, goreleaser, after, attest)
 	}
-	if stepIndex(steps, func(s string) bool { return strings.Contains(s, "release-gui.sh gosftpd") }) >= 0 {
-		t.Error("the release job parses the GUI packages: gui-check does, without credentials")
+	for _, parser := range []string{"release-gui.sh gosftpd", "7z", "dpkg-deb", "rpm2cpio", "cpio", "hdiutil", "tar "} {
+		if stepIndex(steps, func(s string) bool { return strings.Contains(s, parser) }) >= 0 {
+			t.Errorf("the release job parses the GUI packages (%s): gui-check does, without credentials", parser)
+		}
 	}
 	if goreleaser >= 0 {
 		if got := stepMap(steps[goreleaser], "env")["GUI_DIR"]; got != "${{ runner.temp }}/gui" {
