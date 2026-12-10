@@ -794,9 +794,13 @@ In all four:
   `macos-15-intel` runner, which compiles the arm64 app with the universal
   Qt (Go's cgo passes `-arch arm64` to clang), as this ADR foresaw. An
   Intel Mac cannot run the arm64 app: there `check.sh` checks the
-  signatures, the architectures, what each file loads and gosftpd byte
-  for byte, but does not start the binaries, and the smoke test (below)
-  runs only on an arm64 runner.
+  signatures, the architectures, gosftpd byte for byte, and that each
+  library a file loads outside the system is in the app, where dyld
+  would look for it (`@rpath` through the file's and the GUI's run
+  paths); it does not start the binaries. `gui-macos.yml` builds the app
+  each week on the arm64 `macos-15` runner, where `check.sh` starts both
+  binaries and the smoke test (below) runs: not a required check, since
+  a pull request cannot wait for an arm64 runner.
   - Qt comes from the official universal binaries: the qtbase archive of
     Qt's online repository, which the online installer and aqtinstall
     fetch too, pinned by version and build, checked against the SHA-1
@@ -806,11 +810,13 @@ In all four:
     framework builds ship no pkg-config files (read), so the script writes
     the `Qt6Core`, `Qt6Gui`, `Qt6Widgets` and `Qt6DBus` files that miqt
     needs, as miqt's own macOS build does. It compiles with the newest
-    Xcode 26 of the runner, the SDK Qt 6.12 is built with.
+    Xcode 26 of the runner, the SDK Qt 6.12 is built with: the highest
+    release by version number, not a beta (`.github/scripts/xcode.sh`,
+    which prints the one it took).
   - The minimum macOS is the Qt release's (12 for Qt 6.8, 13 for 6.10;
     read), and at least Go's 12.0: for Qt 6.12.1, QtCore's build version
     says 14.4 (verified in CI), which the app's `LSMinimumSystemVersion`
-    takes. `docs/gui.md` states it.
+    takes. `docs/gui.md` (M5b-08) states it.
   - The compile runs with `GOGC=50` and `-c=1` for `miqt/qt6` (5.6 GiB on
     Linux). It fits the 3-CPU, 7 GB `macos-15` arm64 runner: `miqt/qt6`
     compiled there in about 18 minutes (verified in CI). Had it not, the
@@ -850,8 +856,8 @@ In all four:
     script `make gui-packages` runs;
   - nfpm.
 
-  `TestChecklistPins` is extended to read that script too, and to find
-  aqtinstall's and Qt's versions, the Qt packages' `=VERSION` and nfpm's
+  `TestChecklistPins` is extended to read these scripts too, and to find
+  the macOS Qt version and build, the Qt packages' `=VERSION` and nfpm's
   version. miqt is in `gui/go.mod` and goes through Dependabot.
 
 ### Tests
@@ -881,15 +887,19 @@ In all four:
     M5b-08's "the toolkit's test driver".
 - **The packages** start under Xvfb in four distribution containers
   (above).
-- **macOS, in CI.** The app is built and bundled, and, on an arm64
-  runner (not on the `macos-15-intel` runner that builds it while arm64
-  runners are short), a smoke test:
+- **macOS, in CI.** The app is built, bundled and checked (`check.sh`)
+  on every change, and each week on an arm64 runner (`gui-macos.yml`,
+  since the `macos-15-intel` runner of CI cannot run it) a smoke test:
   - starts it with `--start-sharing` on a state directory prepared with
     gosftpd commands, sharing a folder outside Desktop, Documents and
     Downloads, since a hosted runner cannot answer a privacy prompt;
   - uploads with `sftp` and checks the audit log;
-  - checks that the gosftpd inside the mounted `.dmg` has the sha256 of
-    the gosftpd the job built.
+  - kills the app and checks that no gosftpd is left.
+
+  `check.sh` compares the gosftpd in the mounted `.dmg` byte for byte
+  with the one `build.sh` built as GoReleaser builds it for
+  darwin/arm64, and `goreleaser-check` compares that build
+  (`GOSFTPD_ONLY=1`, on Linux) with GoReleaser's own.
 
   It does not drive the UI or look at the activity view. That needs the
   Accessibility permission for the test runner, which a hosted runner
@@ -957,12 +967,15 @@ release checks added more.
 
 ### Not verified yet
 
-- **Everything on macOS:**
-  - the build, the look, VoiceOver;
-  - `macdeployqt` with the official Qt, the bundling order and the
-    frameworks' size;
-  - the ad-hoc signatures, and whether gosftpd keeps its linker signature
-    and its bytes in the app;
+- **On macOS**, beyond what CI's `check.sh` checks on the Intel runner
+  (the build with the official Qt, `macdeployqt` and the bundling order,
+  the ad-hoc signatures, gosftpd's linker signature and bytes in the app):
+  - the app running on Apple silicon: dyld, the plugins, the smoke test,
+    until `gui-macos.yml` has run on an arm64 runner;
+  - the look, VoiceOver;
+  - the third-party notices of the Qt code the app bundles, and qtbase's
+    source on the release: not written yet, due with the app's place in
+    the release, before v0.6.0;
   - Gatekeeper's Open Anyway, also on a standard (non-administrator)
     account, and whether Gatekeeper blocks `Contents/MacOS/gosftpd`
     separately when the approved app starts it;

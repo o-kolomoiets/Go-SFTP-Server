@@ -6,6 +6,9 @@
 #   out/gui-macos/gosftpd   the gosftpd in the app, as GoReleaser builds it
 #                           for darwin/arm64, for the checks
 #
+# GOSFTPD_ONLY=1 builds only that gosftpd, on any system, and runs no
+# third-party code: CI compares it with GoReleaser's darwin/arm64 binary.
+#
 # It runs on macOS with Xcode 26 (the SDK Qt 6.12 is built with), curl,
 # 7-Zip (7z) and pkgconf, as GitHub's macOS runners have them. An Intel Mac
 # builds the arm64 app too: Go's cgo passes -arch arm64 to clang, and Qt's
@@ -38,11 +41,6 @@ QT_BUILD=202611180803 # the build of QT_VERSION in Qt's online repository
 QT_SHA1=4af6a785e42da26c54ef99d6b0230252b2ee9c16 # Qt's own, in the repository
 QT_SHA256=e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c # of the archive with QT_SHA1
 
-if [ "$(uname -s)" != Darwin ]; then
-	echo "packaging/gui/macos/build.sh runs on macOS" >&2
-	exit 2
-fi
-
 ref=${1:-HEAD}
 root=$(git rev-parse --show-toplevel)
 commit=$(git -C "$root" rev-parse --verify "$ref^{commit}")
@@ -59,14 +57,9 @@ version=${VERSION:-${tag:-$(git -C "$src" describe --tags --always --abbrev=12)}
 # GoReleaser's .CommitDate: the commit time in UTC, RFC 3339.
 commit_date=$(TZ=UTC0 git -C "$src" log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
 epoch=$(git -C "$src" log -1 --format=%ct)
-# The app's version, as macOS takes it: the release's numbers only.
-short=${version#v}
-short=${short%%-*}
-if ! [[ $short =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	echo "packaging/gui/macos/build.sh: $version gives no version X.Y.Z" >&2
-	exit 1
-fi
-for m in . gui tools; do
+modules=". gui tools"
+[ -z "${GOSFTPD_ONLY:-}" ] || modules=. # gosftpd needs only its own
+for m in $modules; do
 	(cd "$src/$m" && go mod download)
 done
 
@@ -77,6 +70,22 @@ mkdir -p "$tmp/bin"
 (cd "$src" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 GOARM64=v8.0 go build -trimpath \
 	-ldflags="-s -w -X github.com/o-kolomoiets/go-sftp-server/internal/version.Version=$version -X github.com/o-kolomoiets/go-sftp-server/internal/version.Commit=$commit -X github.com/o-kolomoiets/go-sftp-server/internal/version.Date=$commit_date" \
 	-o "$tmp/bin/gosftpd" ./cmd/gosftpd)
+if [ -n "${GOSFTPD_ONLY:-}" ]; then
+	rm -rf "$out" && mkdir -p "$out" && cp "$tmp/bin/gosftpd" "$out/gosftpd"
+	exit 0
+fi
+
+if [ "$(uname -s)" != Darwin ]; then
+	echo "packaging/gui/macos/build.sh runs on macOS (but for GOSFTPD_ONLY=1)" >&2
+	exit 2
+fi
+# The app's version, as macOS takes it: the release's numbers only.
+short=${version#v}
+short=${short%%-*}
+if ! [[ $short =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "packaging/gui/macos/build.sh: $version gives no version X.Y.Z" >&2
+	exit 1
+fi
 (cd "$src" && SOURCE_DATE_EPOCH=$epoch make --no-print-directory generate >/dev/null)
 
 echo "== Qt $QT_VERSION"
@@ -100,8 +109,10 @@ qt=$tmp/qt
 for f in lib/QtCore.framework lib/QtGui.framework lib/QtWidgets.framework lib/QtDBus.framework bin/macdeployqt; do
 	[ -e "$qt/$f" ] || { echo "packaging/gui/macos/build.sh: Qt has no $f" >&2; exit 1; }
 done
-# The minimum macOS of Qt's frameworks, which the app takes.
-minos=$(otool -arch arm64 -l "$qt/lib/QtCore.framework/QtCore" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; exit }')
+# The minimum macOS of Qt's frameworks, which the app takes. awk reads to
+# the end: an early exit could fail otool with SIGPIPE, and so the build.
+minos=$(otool -arch arm64 -l "$qt/lib/QtCore.framework/QtCore" |
+	awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
 [[ $minos =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "packaging/gui/macos/build.sh: no minimum macOS in QtCore" >&2; exit 1; }
 echo "Qt's minimum macOS: $minos"
 
@@ -142,7 +153,9 @@ export PKG_CONFIG_PATH=$tmp/pkgconfig MACOSX_DEPLOYMENT_TARGET=$minos
 	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 GOROOT="$(go env GOROOT)" "$licenses" report ./cmd/gosftpd-gui \
 		--ignore github.com/o-kolomoiets/go-sftp-server --template=../packaging/third_party_licenses.tpl \
 		>"$tmp/THIRD_PARTY_LICENSES")
-sed -i '' '1s/^gosftpd is licensed /gosftpd-gui is licensed /' "$tmp/THIRD_PARTY_LICENSES"
+# Not sed -i, whose argument BSD and GNU sed (Homebrew's) read differently.
+sed '1s/^gosftpd is licensed /gosftpd-gui is licensed /' "$tmp/THIRD_PARTY_LICENSES" >"$tmp/THIRD_PARTY_LICENSES.new"
+mv "$tmp/THIRD_PARTY_LICENSES.new" "$tmp/THIRD_PARTY_LICENSES"
 grep -q '^gosftpd-gui is licensed ' "$tmp/THIRD_PARTY_LICENSES"
 { printf '\n%s\nGo standard library and runtime %s\nLicense: BSD-3-Clause\n\n' \
 	================================================================================ "$(go env GOVERSION)" &&
@@ -171,7 +184,9 @@ gui=$app/Contents/MacOS/gosftpd-gui
 otool -l "$gui" | awk '$1 == "path" && $2 != "@executable_path/../Frameworks" { print $2 }' | sort -u |
 	while read -r p; do install_name_tool -delete_rpath "$p" "$gui"; done
 # 2. Thin to arm64, and 3. ad-hoc sign, inside out: the plugins and
-# libraries, then each framework.
+# libraries, then each framework. find runs on its own, so that its
+# failure (no PlugIns) stops the build.
+find "$app/Contents/PlugIns" "$app/Contents/Frameworks" -type f -print0 >"$tmp/qt-files"
 while IFS= read -r -d '' f; do
 	case $(file -b "$f") in
 	*Mach-O*)
@@ -181,7 +196,7 @@ while IFS= read -r -d '' f; do
 		codesign --force --sign - --timestamp=none "$f"
 		;;
 	esac
-done < <(find "$app/Contents/PlugIns" "$app/Contents/Frameworks" -type f -print0)
+done <"$tmp/qt-files"
 for fw in "$app"/Contents/Frameworks/*.framework; do
 	codesign --force --sign - --timestamp=none "$fw"
 done
