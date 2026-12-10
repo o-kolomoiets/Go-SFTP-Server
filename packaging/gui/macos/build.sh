@@ -3,6 +3,9 @@
 # 0013, "Packaging and signing", macOS):
 #
 #   out/gui-macos/gosftpd-gui_VERSION_macos_arm64.dmg
+#   out/gui-macos/qtbase-everywhere-src-QT_VERSION.tar.xz
+#                           the source of the Qt in the app, which the
+#                           release attaches (LGPL-3.0)
 #   out/gui-macos/gosftpd   the gosftpd in the app, as GoReleaser builds it
 #                           for darwin/arm64, for the checks
 #
@@ -10,13 +13,15 @@
 # third-party code: CI compares it with GoReleaser's darwin/arm64 binary.
 #
 # It runs on macOS with Xcode 26 (the SDK Qt 6.12 is built with), curl,
-# 7-Zip (7z) and pkgconf, as GitHub's macOS runners have them. An Intel Mac
+# 7-Zip (7z), pkgconf and python3, as GitHub's macOS runners have them. An Intel Mac
 # builds the arm64 app too: Go's cgo passes -arch arm64 to clang, and Qt's
 # build is universal.
 #
 # - Qt is qtbase of Qt's official prebuilt, universal macOS build, from
 #   Qt's online repository, pinned by version and digest: Qt ships no
 #   pkg-config files for it, so the ones miqt needs are written here.
+#   qtbase's source, pinned by digest too, gives the notices of the
+#   third-party code in Qt (qt-notices.py), and the release attaches it.
 # - gosftpd-gui is compiled for arm64 against it, for the minimum macOS
 #   that Qt's frameworks were built for.
 # - macdeployqt copies the frameworks and plugins into the app; lipo thins
@@ -40,6 +45,7 @@ QT_VERSION=6.12.1
 QT_BUILD=202611180803 # the build of QT_VERSION in Qt's online repository
 QT_SHA1=4af6a785e42da26c54ef99d6b0230252b2ee9c16 # Qt's own, in the repository
 QT_SHA256=e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c # of the archive with QT_SHA1
+QT_SRC_SHA256=cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53 # of qtbase-everywhere-src-QT_VERSION.tar.xz, as Qt publishes it
 
 ref=${1:-HEAD}
 root=$(git rev-parse --show-toplevel)
@@ -95,15 +101,21 @@ curl -fsSL --retry 3 -o "$tmp/qtbase.7z" \
 	"https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_$q/qt6_$q/qt.qt6.$q.clang_64/$QT_VERSION-0-$QT_BUILD$archive"
 echo "$QT_SHA1  $tmp/qtbase.7z" | shasum -a 1 -c --status ||
 	{ echo "packaging/gui/macos/build.sh: $archive is not Qt's (SHA-1)" >&2; exit 1; }
-sha256=$(shasum -a 256 "$tmp/qtbase.7z" | cut -d' ' -f1)
+# pinned FILE NAME VALUE: FILE's SHA-256 is VALUE, the pin NAME. An empty
+# pin prints the digest, and the build goes on to fail at its end.
 unpinned=
-if [ -z "$QT_SHA256" ]; then
-	echo "packaging/gui/macos/build.sh: QT_SHA256 is not set; $archive has SHA-256 $sha256" >&2
-	unpinned=1
-elif [ "$sha256" != "$QT_SHA256" ]; then
-	echo "packaging/gui/macos/build.sh: $archive has SHA-256 $sha256, not $QT_SHA256" >&2
-	exit 1
-fi
+pinned() {
+	local sha256
+	sha256=$(shasum -a 256 "$1" | cut -d' ' -f1)
+	if [ -z "$3" ]; then
+		echo "packaging/gui/macos/build.sh: $2 is not set; ${1##*/} has SHA-256 $sha256" >&2
+		unpinned="$unpinned $2"
+	elif [ "$sha256" != "$3" ]; then
+		echo "packaging/gui/macos/build.sh: ${1##*/} has SHA-256 $sha256, not $3 ($2)" >&2
+		exit 1
+	fi
+}
+pinned "$tmp/qtbase.7z" QT_SHA256 "$QT_SHA256"
 qt=$tmp/qt
 7z x -y -o"$qt" "$tmp/qtbase.7z" >/dev/null
 for f in lib/QtCore.framework lib/QtGui.framework lib/QtWidgets.framework lib/QtDBus.framework bin/macdeployqt; do
@@ -115,6 +127,19 @@ minos=$(otool -arch arm64 -l "$qt/lib/QtCore.framework/QtCore" |
 	awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
 [[ $minos =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "packaging/gui/macos/build.sh: no minimum macOS in QtCore" >&2; exit 1; }
 echo "Qt's minimum macOS: $minos"
+
+echo "== qtbase $QT_VERSION's source"
+source=qtbase-everywhere-src-$QT_VERSION.tar.xz
+# Qt moves a release from official_releases to archive once a newer one
+# replaces it.
+for d in official_releases archive; do
+	curl -fsSL --retry 3 -o "$tmp/$source" "https://download.qt.io/$d/qt/${QT_VERSION%.*}/$QT_VERSION/submodules/$source" && break
+done
+[ -s "$tmp/$source" ] || { echo "packaging/gui/macos/build.sh: cannot download $source" >&2; exit 1; }
+pinned "$tmp/$source" QT_SRC_SHA256 "$QT_SRC_SHA256"
+mkdir "$tmp/qtsrc"
+tar -xJf "$tmp/$source" -C "$tmp/qtsrc"
+python3 -I "$src/packaging/gui/macos/qt-notices.py" "$tmp/qtsrc/qtbase-everywhere-src-$QT_VERSION" >"$tmp/THIRD_PARTY_LICENSES.qt"
 
 # The pkg-config files that miqt's cgo directives ask for, as miqt's own
 # macOS build writes them: frameworks, not libraries.
@@ -209,6 +234,7 @@ sed "s/@QT_VERSION@/$QT_VERSION/g" "$src/packaging/gui/macos/NOTICE" >"$res/NOTI
 cp "$src/packaging/gui/licenses/LGPL-3.0" "$src/packaging/gui/licenses/GPL-3.0" "$src/LICENSE" "$res/"
 cp "$tmp/THIRD_PARTY_LICENSES" "$res/THIRD_PARTY_LICENSES"
 cp "$src/out/THIRD_PARTY_LICENSES" "$res/THIRD_PARTY_LICENSES.gosftpd"
+cp "$tmp/THIRD_PARTY_LICENSES.qt" "$res/THIRD_PARTY_LICENSES.qt"
 # 5. The app, without --deep: gosftpd is sealed, not signed again.
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"
@@ -219,9 +245,10 @@ ln -s /Applications "$tmp/dmg/Applications"
 rm -rf "$out" && mkdir -p "$out"
 dmg=$out/gosftpd-gui_${version#v}_macos_arm64.dmg
 hdiutil create -quiet -volname gosftpd -srcfolder "$tmp/dmg" -fs HFS+ -format UDZO -o "$dmg"
+cp "$tmp/$source" "$out/$source"
 cp "$tmp/bin/gosftpd" "$out/gosftpd"
-(cd "$out" && shasum -a 256 -- *.dmg | tee SHA256SUMS)
+(cd "$out" && shasum -a 256 -- *.dmg "$source" | tee SHA256SUMS)
 if [ -n "$unpinned" ]; then
-	echo "packaging/gui/macos/build.sh: built, but QT_SHA256 is not set" >&2
+	echo "packaging/gui/macos/build.sh: built, but these pins are not set:$unpinned" >&2
 	exit 1
 fi

@@ -20,8 +20,10 @@ release that carries this app, and Qt publishes it at
 https://download.qt.io/official_releases/qt/. Qt is a trademark of The
 Qt Company Ltd.
 
-THIRD_PARTY_LICENSES lists the Go modules in gosftpd-gui, among them
-miqt (MIT), the Qt binding; THIRD_PARTY_LICENSES.gosftpd those in
+THIRD_PARTY_LICENSES.qt gives the notices of the third-party code in
+Qt (PCRE2, HarfBuzz, libpng, libjpeg-turbo and others), from qtbase's
+source. THIRD_PARTY_LICENSES lists the Go modules in gosftpd-gui, among
+them miqt (MIT), the Qt binding; THIRD_PARTY_LICENSES.gosftpd those in
 gosftpd.
 
 Source: https://github.com/o-kolomoiets/go-sftp-server

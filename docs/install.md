@@ -796,3 +796,19 @@ Each of the 4 packages must print `OK`; their SBOMs are not reproducible.
 The gosftpd each package carries is the release's Linux amd64 binary, byte
 for byte, which the release workflow checks before the release is
 published.
+
+The release also carries the macOS app, `gosftpd-gui_VERSION_macos_arm64.dmg`,
+with its SBOM, and qtbase's source of the Qt version the app bundles
+(`qtbase-everywhere-src-QT.tar.xz`, LGPL-3.0). `make gui-macos` builds the
+app on a Mac with Xcode 26, but the `.dmg` cannot be compared: `hdiutil`
+writes times and random identifiers into it. What you can compare is the
+gosftpd in the app, which is the release's macOS arm64 binary, byte for
+byte, as the release workflow checks before the release is published. On
+a Mac, in the directory with the verified `checksums.txt`:
+
+```sh
+tar xzf "gosftpd_${V}_darwin_arm64.tar.gz" gosftpd
+mkdir dmg && hdiutil attach -readonly -nobrowse -mountpoint dmg "gosftpd-gui_${V}_macos_arm64.dmg"
+cmp gosftpd dmg/gosftpd-gui.app/Contents/MacOS/gosftpd && echo OK
+hdiutil detach dmg
+```

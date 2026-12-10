@@ -821,7 +821,7 @@ jobs:
         run: |
           build=true
           if [ -n "$BASE" ] && ! git diff --name-only "$BASE" HEAD |
-            grep -qE '^(gui/|packaging/(gui/|third_party_licenses\.tpl$)|test/packages/(gui\.sh|[^/]+\.Dockerfile)$|internal/version/|\.github/(workflows/ci\.yml|scripts/release-gui\.sh)$|Makefile$|(tools/)?go\.(mod|sum)$)'; then
+            grep -qE '^(gui/|packaging/(gui/|third_party_licenses\.tpl$)|test/packages/(gui\.sh|[^/]+\.Dockerfile)$|internal/version/|\.github/(workflows/ci\.yml|scripts/(release-gui|xcode)\.sh)$|Makefile$|(tools/)?go\.(mod|sum)$)'; then
             build=false
           fi
           echo "build=$build" >>"$GITHUB_OUTPUT"
@@ -882,12 +882,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The Go of the builds, for gosftpd built here as gui-check builds it.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          check-latest: true
-          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gui-packages-*
@@ -900,25 +894,6 @@ jobs:
           sums "$a" | tee "$RUNNER_TEMP/a.sums"
           sums "$b" | diff -u "$RUNNER_TEMP/a.sums" -
           test "$(wc -l <"$RUNNER_TEMP/a.sums")" -eq 4
-      # release.yml's checks of the gui-linux artifact, on this one, as
-      # gui-check and the release job run them: its files and their names;
-      # gosftpd built with GOSFTPD_ONLY (which goreleaser-check compares
-      # with GoReleaser's build) against the one each package installs,
-      # with this runner image's tools (a wrong binary must fail); and the
-      # check of checksums.txt.
-      - name: The release's checks of the GUI files
-        run: |
-          s=.github/scripts/release-gui.sh checked=$RUNNER_TEMP/gui-checked
-          version=$(git describe --tags --always --abbrev=12)
-          $s check "$RUNNER_TEMP/gui/gui-packages-a" "$checked" "$version"
-          VERSION=$version GOSFTPD_ONLY=1 packaging/gui/build.sh
-          $s gosftpd "$checked" out/gui/gosftpd
-          if $s gosftpd "$checked" /usr/bin/true >/dev/null 2>&1; then
-            echo "::error::release-gui.sh gosftpd passed another binary"
-            exit 1
-          fi
-          (cd "$checked" && sha256sum -- *) >"$RUNNER_TEMP/checksums.txt"
-          $s checksums "$checked" "$RUNNER_TEMP/checksums.txt"
       - name: Install each package on a fresh system of its kind
         env:
           CI: "true"
@@ -967,6 +942,11 @@ jobs:
           go-version: stable
           check-latest: true
           cache: false
+      # The SBOM as release.yml's gui-macos job writes it.
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.55.0
       - name: Xcode 26
         run: .github/scripts/xcode.sh
       - name: make gui-macos
@@ -974,20 +954,81 @@ jobs:
       # On this Intel Mac check.sh does not run the binaries, and the smoke
       # test cannot run: the weekly gui-macos.yml does both on an arm64
       # runner (ADR 0013, "macOS, in CI").
-      - name: The app in the .dmg
-        run: packaging/gui/macos/check.sh out/gui-macos/*.dmg out/gui-macos/gosftpd "$(git describe --tags --always --abbrev=12)"
+      - name: The app in the .dmg, and its SBOM
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          version=$(git describe --tags --always --abbrev=12)
+          packaging/gui/macos/check.sh out/gui-macos/*.dmg out/gui-macos/gosftpd "$version"
+          packaging/gui/sboms.sh out/gui-macos "$version"
+      # What the release takes, as its gui-macos job uploads it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-macos
-          path: out/gui-macos/*.dmg
+          path: |
+            out/gui-macos/*.dmg
+            out/gui-macos/*.dmg.sbom.json
+            out/gui-macos/qtbase-everywhere-src-*.tar.xz
           if-no-files-found: error
           retention-days: 7
+
+  # release.yml's checks of the GUI's files, on this run's (ADR 0013), as
+  # its gui-check and release jobs run them: the files of both artifacts
+  # and their names; gosftpd built with GOSFTPD_ONLY (which
+  # goreleaser-check compares with GoReleaser's builds) against the one
+  # each package installs and the app carries, with this runner image's
+  # tools (dpkg-deb, rpm2cpio, cpio, tar, zstd and 7-Zip; a wrong binary
+  # must fail); qtbase's source against its pin; and the check of
+  # checksums.txt.
+  gui-release-checks:
+    needs: [gui-changes, gui-packages-build, gui-macos]
+    if: needs.gui-changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The Go of the builds, for gosftpd built here as gui-check builds it.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gui-packages-a
+          path: ${{ runner.temp }}/gui-files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gui-macos
+          path: ${{ runner.temp }}/gui-files
+      - name: The release's checks of the GUI files
+        run: |
+          s=.github/scripts/release-gui.sh checked=$RUNNER_TEMP/gui-checked
+          version=$(git describe --tags --always --abbrev=12)
+          7z | head -n 2
+          $s check "$RUNNER_TEMP/gui-files" "$checked" "$version"
+          VERSION=$version GOSFTPD_ONLY=1 packaging/gui/build.sh
+          VERSION=$version GOSFTPD_ONLY=1 packaging/gui/macos/build.sh
+          $s gosftpd "$checked" out/gui/gosftpd out/gui-macos/gosftpd
+          if $s gosftpd "$checked" /usr/bin/true out/gui-macos/gosftpd >/dev/null 2>&1; then
+            echo "::error::release-gui.sh gosftpd passed another Linux binary"
+            exit 1
+          fi
+          if $s gosftpd "$checked" out/gui/gosftpd /usr/bin/true >/dev/null 2>&1; then
+            echo "::error::release-gui.sh gosftpd passed another macOS binary"
+            exit 1
+          fi
+          $s source "$checked"
+          (cd "$checked" && sha256sum -- *) >"$RUNNER_TEMP/checksums.txt"
+          $s checksums "$checked" "$RUNNER_TEMP/checksums.txt"
 
   # The only required status check: matrix jobs report as "test (…)",
   # so branch protection cannot require them by a stable name.
   ci-ok:
     if: always()
-    needs: [lint, test, min-go, interop, systemd, coverage, ssh-audit, fuzz-smoke, goreleaser-check, reproducible, docker, packages, vuln, gui, gui-changes, gui-packages-build, gui-packages, gui-macos]
+    needs: [lint, test, min-go, interop, systemd, coverage, ssh-audit, fuzz-smoke, goreleaser-check, reproducible, docker, packages, vuln, gui, gui-changes, gui-packages-build, gui-packages, gui-macos, gui-release-checks]
     runs-on: ubuntu-24.04
     permissions:
       actions: read # the jobs of this run

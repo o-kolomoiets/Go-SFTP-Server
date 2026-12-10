@@ -132,21 +132,20 @@ jobs:
           overwrite: true # Re-run all jobs uploads it again
           retention-days: 7
 
-  # Takes gosftpd out of each GUI package, as the package installs it, and
-  # compares it with gosftpd built here as GoReleaser builds it, byte for
-  # byte (ADR 0013). It parses the packages, which gui-linux wrote, with
-  # dpkg-deb, rpm2cpio, cpio, tar and zstd: never in the release job, which
-  # holds the signing identity, and before GoReleaser signs or uploads
-  # anything. The release job compares dist's binary with this one's
-  # SHA-256. It runs no third-party code: build.sh with GOSFTPD_ONLY builds
-  # gosftpd alone, from a clean clone, after go mod download.
-  gui-check:
-    needs: [generate, gui-linux]
-    runs-on: ubuntu-24.04
+  # The GUI's macOS app in a .dmg, built as make gui-macos builds it, its
+  # SBOM and qtbase's source (ADR 0013), under the rules of gui-linux. On
+  # the macos-15-intel runner, as in CI: GitHub's arm64 macOS runners are
+  # short, and an Intel Mac builds the arm64 app. check.sh checks the app
+  # here, but for running it; gui-check and the release job check what this
+  # job uploads.
+  gui-macos:
+    needs: generate
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     permissions:
       contents: read
     outputs:
-      gosftpd-sha256: ${{ steps.gosftpd.outputs.sha256 }}
+      artifact-id: ${{ steps.gui.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,22 +164,91 @@ jobs:
         env:
           GO_VERSION: ${{ needs.generate.outputs.go-version }}
         run: test "$(go env GOVERSION)" = "go$GO_VERSION"
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.55.0
+      - name: Xcode 26
+        run: .github/scripts/xcode.sh
+      # The tag as the version, as for the Linux packages.
+      - name: make gui-macos, the app's checks, and the SBOM
+        env:
+          VERSION: ${{ github.ref_name }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          make gui-macos
+          packaging/gui/macos/check.sh out/gui-macos/*.dmg out/gui-macos/gosftpd "$VERSION"
+          packaging/gui/sboms.sh out/gui-macos "$VERSION"
+      - id: gui
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-macos
+          path: |
+            out/gui-macos/*.dmg
+            out/gui-macos/*.dmg.sbom.json
+            out/gui-macos/qtbase-everywhere-src-*.tar.xz
+          if-no-files-found: error
+          overwrite: true # Re-run all jobs uploads it again
+          retention-days: 7
+
+  # Takes gosftpd out of each GUI package, as the package installs it, and
+  # out of the app in the .dmg, and compares each with gosftpd built here
+  # as GoReleaser builds it for that target, byte for byte (ADR 0013); and
+  # checks qtbase's source against its pin. It parses the packages and the
+  # .dmg, which gui-linux and gui-macos wrote, with dpkg-deb, rpm2cpio,
+  # cpio, tar, zstd and 7-Zip: never in the release job, which holds the
+  # signing identity, and before GoReleaser signs or uploads anything. The
+  # release job compares dist's binaries with these ones' SHA-256. It runs
+  # no third-party code: the build scripts with GOSFTPD_ONLY build gosftpd
+  # alone, from a clean clone, after go mod download.
+  gui-check:
+    needs: [generate, gui-linux, gui-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      gosftpd-sha256: ${{ steps.gosftpd.outputs.sha256 }}
+      gosftpd-darwin-sha256: ${{ steps.gosftpd.outputs.darwin-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-guard.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.generate.outputs.go-version }}
+          check-latest: false
+          cache: false
+      - name: Go is generate's
+        env:
+          GO_VERSION: ${{ needs.generate.outputs.go-version }}
+        run: test "$(go env GOVERSION)" = "go$GO_VERSION"
+      # Both artifacts into one directory: their names differ, and the
+      # check holds the directory to the exact list.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }}
-          path: ${{ runner.temp }}/gui-linux
+          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }},${{ needs.gui-macos.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/gui-files
       - id: gosftpd
-        name: The GUI's packages carry gosftpd as GoReleaser builds it
+        name: The GUI's packages and app carry gosftpd as GoReleaser builds it
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
+          .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-files" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
           GOSFTPD_ONLY=1 packaging/gui/build.sh
-          .github/scripts/release-gui.sh gosftpd "$RUNNER_TEMP/gui" out/gui/gosftpd
+          GOSFTPD_ONLY=1 packaging/gui/macos/build.sh
+          .github/scripts/release-gui.sh gosftpd "$RUNNER_TEMP/gui" out/gui/gosftpd out/gui-macos/gosftpd
+          .github/scripts/release-gui.sh source "$RUNNER_TEMP/gui"
           echo "sha256=$(sha256sum <out/gui/gosftpd | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+          echo "darwin-sha256=$(sha256sum <out/gui-macos/gosftpd | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
 
   release:
-    needs: [generate, gui-linux, gui-check]
+    needs: [generate, gui-linux, gui-macos, gui-check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write # the draft release and its assets
@@ -223,17 +291,18 @@ jobs:
           changed="$(git status --porcelain)"
           if [ -n "$changed" ]; then echo "::error::the tree is not clean"; echo "$changed"; exit 1; fi
           .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
-      # The GUI's packages and SBOMs that gui-check checked (by the
-      # artifact's id), checked against the exact list of the tag, in a new
-      # directory that GoReleaser lists in checksums.txt and uploads
-      # (GUI_DIR, .goreleaser.yaml's extra_files). Their names only: the
-      # packages are never parsed here.
+      # The GUI's packages, app, SBOMs and qtbase's source that gui-check
+      # checked (by the artifacts' ids), checked against the exact list of
+      # the tag, in a new directory that GoReleaser lists in checksums.txt
+      # and uploads (GUI_DIR, .goreleaser.yaml's extra_files). Their names
+      # only: the packages and the .dmg are never parsed here.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }}
-          path: ${{ runner.temp }}/gui-linux
+          artifact-ids: ${{ needs.gui-linux.outputs.artifact-id }},${{ needs.gui-macos.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/gui-files
       - name: The GUI's files
-        run: .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-linux" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
+        run: .github/scripts/release-gui.sh check "$RUNNER_TEMP/gui-files" "$RUNNER_TEMP/gui" "$GITHUB_REF_NAME"
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.4
@@ -270,19 +339,23 @@ jobs:
           built="$(jq -r .tag dist/metadata.json)"
           if [ "$built" != "$GITHUB_REF_NAME" ]; then echo "::error::GoReleaser built $built, not $GITHUB_REF_NAME"; exit 1; fi
       # Also before the attestations: dist's Linux amd64 gosftpd is the one
-      # gui-check found in each GUI package, checksums.txt lists every GUI
-      # file (an extra_files glob that matches nothing passes), and the
-      # draft holds exactly these GUI files.
-      - name: The GUI's packages carry dist's gosftpd, and checksums.txt and the draft list them
+      # gui-check found in each GUI package, and dist's darwin/arm64 one the
+      # one in the app; checksums.txt lists every GUI file (an extra_files
+      # glob that matches nothing passes), and the draft holds exactly these
+      # GUI files.
+      - name: The GUI's packages and app carry dist's gosftpd, and checksums.txt and the draft list them
         env:
           GOSFTPD_SHA256: ${{ needs.gui-check.outputs.gosftpd-sha256 }}
+          GOSFTPD_DARWIN_SHA256: ${{ needs.gui-check.outputs.gosftpd-darwin-sha256 }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           dist=$(sha256sum <dist/gosftpd_linux_amd64_v1/gosftpd | cut -d' ' -f1)
           if [ "$dist" != "$GOSFTPD_SHA256" ]; then echo "::error::dist's gosftpd is $dist, the GUI packages' $GOSFTPD_SHA256"; exit 1; fi
+          dist=$(sha256sum <dist/gosftpd-other_darwin_arm64_v8.0/gosftpd | cut -d' ' -f1)
+          if [ "$dist" != "$GOSFTPD_DARWIN_SHA256" ]; then echo "::error::dist's darwin/arm64 gosftpd is $dist, the app's $GOSFTPD_DARWIN_SHA256"; exit 1; fi
           .github/scripts/release-gui.sh checksums "$RUNNER_TEMP/gui" dist/checksums.txt
-          gh release download "$GITHUB_REF_NAME" -p 'gosftpd-gui*' -D "$RUNNER_TEMP/draft-gui"
+          gh release download "$GITHUB_REF_NAME" -p 'gosftpd-gui*' -p 'qtbase-everywhere-src-*' -D "$RUNNER_TEMP/draft-gui"
           diff <(cd "$RUNNER_TEMP/gui" && sha256sum -- *) <(cd "$RUNNER_TEMP/draft-gui" && sha256sum -- *)
       # SLSA build provenance, in two steps: the action takes one subject
       # input. No storage records: they need push-to-registry and an

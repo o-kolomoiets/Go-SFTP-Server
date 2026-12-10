@@ -10,7 +10,8 @@
 # - gosftpd-gui --version and gosftpd version print VERSION, so dyld finds
 #   every framework the GUI links (on an Apple silicon Mac only: an Intel
 #   Mac, which can build the app, cannot run it);
-# - Info.plist's version and minimum macOS, the icon and the notices.
+# - Info.plist's version and minimum macOS, the icon and the notices, Qt's
+#   third-party code among them.
 #
 # usage: packaging/gui/macos/check.sh DMG GOSFTPD VERSION
 set -euo pipefail
@@ -126,9 +127,12 @@ short=${short%%-*}
 minos=$(plutil -extract LSMinimumSystemVersion raw "$plist")
 echo "the app's minimum macOS: $minos"
 [ -s "$app/Contents/Resources/gosftpd-gui.icns" ] || fail "no icon"
-for f in NOTICE LGPL-3.0 GPL-3.0 LICENSE THIRD_PARTY_LICENSES THIRD_PARTY_LICENSES.gosftpd; do
+for f in NOTICE LGPL-3.0 GPL-3.0 LICENSE THIRD_PARTY_LICENSES THIRD_PARTY_LICENSES.gosftpd THIRD_PARTY_LICENSES.qt; do
 	[ -s "$app/Contents/Resources/$f" ] || fail "Contents/Resources/$f is missing or empty"
 done
 grep -q 'github.com/mappu/miqt' "$app/Contents/Resources/THIRD_PARTY_LICENSES" || fail "THIRD_PARTY_LICENSES does not name miqt"
+for lib in PCRE2 HarfBuzz-NG LibPNG LibJPEG-turbo; do
+	grep -q "^$lib " "$app/Contents/Resources/THIRD_PARTY_LICENSES.qt" || fail "THIRD_PARTY_LICENSES.qt does not name $lib"
+done
 ! grep -q '@QT_VERSION@' "$app/Contents/Resources/NOTICE" || fail "the NOTICE does not name Qt's version"
 echo "ok: $(basename "$dmg")"

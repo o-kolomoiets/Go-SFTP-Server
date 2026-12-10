@@ -615,8 +615,19 @@ In all four:
     qtbase's `qt_attribution.json`.
     - Only qtbase is installed on the build machine, so every bundled
       framework and plugin comes from qtbase.
-    - The release attaches qtbase's source archive for the bundled
-      version (GPLv3 §6(d), which LGPLv3 builds on).
+    - The build fetches qtbase's source release of the bundled version
+      (`qtbase-everywhere-src-VERSION.tar.xz` from download.qt.io, pinned
+      by SHA-256) and writes `THIRD_PARTY_LICENSES.qt` from its
+      `qt_attribution.json` files (`packaging/gui/macos/qt-notices.py`):
+      each entry of the QtCore, QtGui, QtWidgets and QtDBus modules with
+      its name, version, copyright and license texts, but for the entries
+      the macOS build never compiles (Windows', Android's and X11's code,
+      Direct3D, OpenGL headers), which the script names and fails on
+      when Qt drops one. `check.sh` checks that PCRE2, HarfBuzz, libpng
+      and libjpeg-turbo are in it.
+    - The release attaches that source archive (GPLv3 §6(d), which
+      LGPLv3 builds on); `release-gui.sh source` checks it against the
+      pin.
     - A person may replace the frameworks in the app; on macOS that needs
       an ad-hoc signature afterwards.
   - The project stays Apache-2.0 (D1), which may be combined with LGPLv3
@@ -651,9 +662,11 @@ In all four:
   (`check-latest: false`) and check `go env GOVERSION` against it, so
   every gosftpd in a release is built with one Go. That holds also when
   the `release` job is re-run alone.
-- **The GUI jobs** in `release.yml` (the Linux one is `gui-linux`)
-  follow the rules of `generate` (ADR 0012):
-  - the release guard runs first;
+- **The GUI jobs** in `release.yml`, `gui-linux` and `gui-macos` (on the
+  `macos-15-intel` runner, as in CI), follow the rules of `generate` (ADR 0012):
+  - the release guard runs first (on macOS too, so
+    `.github/scripts/release-tags.sh` orders tags with awk and `sort -n`,
+    not GNU's `sort -V`);
   - `contents: read`, no `id-token`;
   - setup-go with `cache: false`, and no Actions cache restored. A
     poisoned cache must not be compiled into binaries the release signs,
@@ -669,16 +682,17 @@ In all four:
   - the packages or the app (below);
   - an SBOM of each GUI binary with syft (the version `release.yml`
     pins). The SBOM names the Go modules; Qt is named in the notices,
-    not in the SBOM. On Linux it is an SBOM of each package, written from
-    the files the package installs (`packaging/gui/sboms.sh`): it names
-    the modules of gosftpd-gui and of the gosftpd it carries.
+    not in the SBOM. It is an SBOM of each package, written from the
+    files the package installs, and of the `.dmg`, written from a copy of
+    the app in it (`packaging/gui/sboms.sh`): it names the modules of
+    gosftpd-gui and of the gosftpd it carries.
 
-  It uploads them as an artifact.
+  It uploads them as an artifact, `gui-macos` with qtbase's source.
 - **The `release` job checks the GUI artifacts**, with
-  `.github/scripts/release-gui.sh` (`check`, `gosftpd` and `checksums`
-  for the Linux packages), and so does a job between them, `gui-check`.
-  CI's `gui-packages` job runs the same checks on its own build, with the
-  runner image's tools.
+  `.github/scripts/release-gui.sh` (`check`, `gosftpd`, `source` and
+  `checksums`), and so does a job between them, `gui-check`. CI's
+  `gui-release-checks` job runs the same checks on its own build of the
+  packages and the app, with the runner image's tools.
   - Every job downloads an artifact by the id its job gave as an output
     (`artifact-ids`), never by name, `generate`'s `out` included. A job
     with the hosted runner's sudo can read the run's artifact token and
@@ -694,22 +708,25 @@ In all four:
     it, byte for byte, with gosftpd built there as GoReleaser builds it
     (`packaging/gui/build.sh` with `GOSFTPD_ONLY`, which runs no
     third-party code; `goreleaser-check` compares the two builds in CI).
-    It uses tools of the runner image: `dpkg-deb --fsys-tarfile` for the
+    gosftpd in the `.dmg` is compared with the darwin/arm64 build
+    (`packaging/gui/macos/build.sh` with `GOSFTPD_ONLY`, which runs on
+    Linux too), the others with the linux/amd64 one. It uses tools of
+    the runner image: `dpkg-deb --fsys-tarfile` for the
     deb, `tar` for the Arch package, `rpm2cpio` and `cpio` for the rpm,
     and 7-Zip for the `.dmg`. They parse files that a GUI job wrote, so
     they never run in the `release` job, which holds the signing identity;
     and they run before GoReleaser signs or uploads anything, so a
     mismatch stops the run before the draft exists. A loose copy in the
     artifact would prove nothing about the packaged one, since the GUI job
-    writes both. It gives the SHA-256 of its gosftpd as an output.
-  - After GoReleaser the `release` job compares that SHA-256 with the same
-    target's binary in `dist/`.
+    writes both. It gives the SHA-256 of both builds as outputs.
+  - After GoReleaser the `release` job compares those SHA-256s with the
+    same targets' binaries in `dist/`.
   - GoReleaser lists the GUI files and their SBOMs with
     `checksum.extra_files` and uploads them with `release.extra_files`.
     A glob that matches nothing passes silently, so a release step fails
     unless `checksums.txt` names every expected GUI file, and unless the
     draft holds exactly these files (`gh release download` of
-    `gosftpd-gui*`, compared by SHA-256).
+    `gosftpd-gui*` and `qtbase-everywhere-src-*`, compared by SHA-256).
   - The existing attestation step covers them through `checksums.txt`.
   - Not checked, by design: gosftpd-gui itself, the packages' other files
     and the SBOMs come from the GUI job as it wrote them.
@@ -835,7 +852,7 @@ In all four:
        seals gosftpd without re-signing it, so it keeps the signature the
        Go linker gave it and its bytes;
     6. `hdiutil` makes the `.dmg` (`-fs HFS+ -format UDZO`, which can be
-       read on Linux). It is not reproducible, and docs/security.md says
+       read on Linux). It is not reproducible, and docs/install.md says
        so.
   - It is ad-hoc signed and not notarized: there is no Apple Developer ID
     (Q2). macOS therefore blocks the first start of a downloaded copy.
@@ -851,7 +868,8 @@ In all four:
   - A Windows code-signing certificate (D22) is decided with Windows.
 - **Pins.** These join the release checklist's table of versions
   Dependabot does not update:
-  - the macOS Qt version and build, and the qtbase archive's digest;
+  - the macOS Qt version and build, and the digests of the qtbase
+    archive and of qtbase's source release;
   - the Linux build images and their Qt packages' versions, in the
     script `make gui-packages` runs;
   - nfpm.
@@ -973,9 +991,9 @@ release checks added more.
   - the app running on Apple silicon: dyld, the plugins, the smoke test,
     until `gui-macos.yml` has run on an arm64 runner;
   - the look, VoiceOver;
-  - the third-party notices of the Qt code the app bundles, and qtbase's
-    source on the release: not written yet, due with the app's place in
-    the release, before v0.6.0;
+  - the release jobs `gui-macos`, `gui-check` and `release` with the
+    app: CI's equivalents run on every change, the release's first on
+    the next tag (an `-rc` tag first);
   - Gatekeeper's Open Anyway, also on a standard (non-administrator)
     account, and whether Gatekeeper blocks `Contents/MacOS/gosftpd`
     separately when the approved app starts it;
