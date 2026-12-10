@@ -109,6 +109,14 @@ process and changes the configuration only through its commands
   and qtbase's source of the bundled version, in `checksums.txt`; the
   release workflow checks that the gosftpd in the app is the release's
   own, byte for byte.
+- [docs/gui.md](docs/gui.md), the desktop app's guide: installing it on
+  Linux and macOS (with the one-time Open Anyway step), sharing a folder,
+  people and folders, the activity view, stopping, where the app keeps
+  its files and the gosftpd command behind each action, and
+  troubleshooting. The README's first screen and the quickstart point to
+  it.
+- In `gosftpd-gui`, the window's scrolling page has an accessible name,
+  "Share a folder", since it takes the keyboard focus for scrolling.
 
 ### Changed
 

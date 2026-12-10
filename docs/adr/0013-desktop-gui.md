@@ -804,16 +804,20 @@ In all four:
       compares the gosftpd it builds with GoReleaser's on every change.
       docs/install.md is to document it with the release. So the release,
       the CI check and a person's rebuild all run the same command.
-  - CI starts each package's GUI under Xvfb in the debian-12, debian-13,
-    el9 and arch containers of `test/packages` and checks the
-    accessibility tree.
+  - CI starts each package's GUI under Xvfb, as an ordinary user, in the
+    debian-12, debian-13, Fedora, el9 and arch containers and on the
+    Ubuntu 24.04 runner (`test/packages/gui.sh`): it must still run after
+    5 seconds, with no error from Qt's platform plugin or its own start.
+    The accessibility tree is the end-to-end test's (below), on the
+    Ubuntu runner.
   - Not in v0.6.0:
     - an AppImage, which would bundle Qt (about 22 MB, 58 MB with ICU)
       and its LGPL source duties;
     - a Flatpak, where the folder picker returns document-portal paths
       and gosftpd's Landlock inside bubblewrap is untested.
-  - Installing a downloaded package without a terminal (Ubuntu's App
-    Center, GNOME Software) is shown in `docs/gui.md`.
+  - `docs/gui.md` says that a desktop's software center may install a
+    downloaded package; it names none, since none was tried (Not
+    verified yet).
 - **macOS.** `gosftpd-gui.app` for Apple silicon (arm64), in a `.dmg`.
   The first CI build ran on the `macos-15` arm64 runner; then GitHub's
   arm64 macOS runners, `macos-15` and `macos-26`, left the job unstarted
@@ -867,7 +871,8 @@ In all four:
   - It is ad-hoc signed and not notarized: there is no Apple Developer ID
     (Q2). macOS therefore blocks the first start of a downloaded copy.
     The person allows it once in System Settings, Privacy & Security,
-    Open Anyway (read). `docs/gui.md` shows the steps with screenshots.
+    Open Anyway (read). `docs/gui.md` lists the steps; their screenshots
+    need a Mac, and are taken in the DoD run by hand (M5b-09).
   - Intel Macs are not built for v0.6.0.
 - **Windows.** After M3b.
   - The supervisor's process handling (process groups, signals) is
@@ -902,19 +907,27 @@ In all four:
   - no second `serve` while a previous one still runs;
   - the version check;
   - the environment it passes on.
-- **End to end on Linux, in CI.** Xvfb, a D-Bus session and the AT-SPI
-  bus, as in the prototypes.
-  - The test finds the controls by their accessible names ("Folder",
-    "User name", "Start sharing"), fills them and presses them.
-  - It uploads with OpenSSH `sftp`, waits for the row in "Latest
-    uploads" and reads it from the tree.
+- **End to end on Linux, in CI** (`test/gui/e2e.py`, in the `gui` job).
+  Xvfb, a D-Bus session of its own and the AT-SPI bus, as in the
+  prototypes; the GUI, built with `-race` from the commit, runs with a
+  home directory of its own and the commit's gosftpd.
+  - The test finds the controls by their role and accessible name, fills
+    them and presses them: "Add folder…" and the folder dialog's
+    "Choose", "Name", "Public key", "Port", "Start sharing".
+  - It reads "Host" and "Port" from the connection details, uploads with
+    OpenSSH `sftp` (`StrictHostKeyChecking=yes` against the "known_hosts
+    line" the GUI shows) and waits for the file in the "Latest transfers
+    and changes" table.
   - On each screen, idle and while sharing, it also walks the whole
-    tree. It fails on any focusable control, button or field whose name
-    is empty or ends with a colon.
+    tree. It fails on any control or focusable object whose name is
+    empty or ends with a colon, and on fewer than 10 controls.
+  - It kills the GUI and fails if its gosftpd still runs 30 seconds
+    later.
   - So the test fails when any control loses its name. It replaces
-    M5b-08's "the toolkit's test driver".
-- **The packages** start under Xvfb in four distribution containers
-  (above).
+    M5b-08's "the toolkit's test driver". With `--screenshots` it takes
+    the screenshots of `docs/gui.md` instead.
+- **The packages** start under Xvfb in five distribution containers and
+  on the runner (above).
 - **macOS, in CI.** The app is built, bundled and checked (`check.sh`)
   on every change, and each week on an arm64 runner (`gui-macos.yml`,
   since the `macos-15-intel` runner of CI cannot run it) a smoke test:
