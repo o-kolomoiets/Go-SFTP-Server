@@ -722,7 +722,7 @@ flowchart LR
 
 **Goal.** A stable product with frozen contracts, published benchmarks and a launch.
 
-- [ ] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there.
+- [x] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there. Tests keep it true: `TestCLISurface` pins every command and flag in a golden file, and the document is checked against the commands, the environment variables, the SFTP extensions and the image.
 - [ ] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
 - [x] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`; the floors in `test/coverage.sh` keep the four packages there.
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are recorded in `docs/interop.md`.
@@ -1575,7 +1575,7 @@ Notes on the unit file (ADR 0011; `systemd-analyze security` scores it 1.2 on sy
 
 ### 9.6 Versioning and changelog
 
-- **SemVer.** While the config schema is stabilizing, versions are `0.y.z`. In 0.x, a minor version may break the config, but only with a **BREAKING:** marker in the CHANGELOG and a migration note. 1.0 ships when the CLI, config, audit log and metrics are frozen in `docs/compatibility.md` (M6).
+- **SemVer.** While the config schema is stabilizing, versions are `0.y.z`. In 0.x, a minor version may break the config, but only with a **BREAKING:** marker in the CHANGELOG and a migration note. 1.0 ships when the CLI, config, audit log and metrics are frozen in `docs/compatibility.md` (M6), which from then on holds the deprecation and support policies below.
 - **Conventional Commits 1.0** (`feat:`, `fix:`, `feat(security):`, `docs:`, `ci:`, `chore(deps):`), in English (D19). Squash merge; the PR title is checked by the `pr-title` job (§9.1).
 - **`CHANGELOG.md`** in the Keep a Changelog 1.1.0 format with the sections Added, Changed, Deprecated, Removed, Fixed, Security; incompatible changes are marked with the **BREAKING:** prefix. Every PR updates the Unreleased section.
 - **Patch policy:** a patch release ships within 7 days if `govulncheck -mode=binary` on the latest release finds a reachable vulnerability (in x/crypto, `pkg/sftp` or the Go stdlib). Release binaries are stripped, so binary mode always reports GO-2026-5932 (x/crypto/openpgp, no fix), a known false positive (`docs/DEPENDENCIES.md`); a finding counts as reachable only when a source scan of the tag (`go tool -modfile=tools/go.mod govulncheck ./...`) reports it as called. Otherwise the fix goes into the next scheduled release, but a release with updated dependencies and toolchain ships at least once a month. During 0.x, only the latest minor is supported.

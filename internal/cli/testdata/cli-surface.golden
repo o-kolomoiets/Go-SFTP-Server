@@ -1,0 +1,131 @@
+gosftpd
+  usage: gosftpd [USER:PASS[:e][:UID[:GID[:DIR[,DIR]...]]]...] [flags]
+  --allow-root bool
+  --audit-output string
+  --host-key stringArray
+  --listen string
+  --log-format string
+  --log-level string
+  --on-conflict string
+  --read-only bool
+  --state-dir string
+  --users-conf string
+gosftpd config
+  usage: gosftpd config
+gosftpd config example
+  usage: gosftpd config example [flags]
+  --full bool
+gosftpd config show
+  usage: gosftpd config show [flags]
+  --config string
+  --json bool
+gosftpd config validate
+  usage: gosftpd config validate [flags]
+  --check-fs bool
+  --config string
+gosftpd healthcheck
+  usage: gosftpd healthcheck [--address HOST:PORT | --url URL] [flags]
+  --address string
+  --config string
+  --ready bool
+  --timeout duration
+  --url string
+gosftpd hostkey
+  usage: gosftpd hostkey
+gosftpd hostkey generate
+  usage: gosftpd hostkey generate [flags]
+  --out string
+  --type string
+gosftpd hostkey rotate
+  usage: gosftpd hostkey rotate [flags]
+  --abort bool
+  --config string
+  --finish bool
+  --host-key string
+  --known-hosts string
+  --retire bool
+  --rollback bool
+  --state-dir string
+  --type string
+gosftpd hostkey show
+  usage: gosftpd hostkey show [flags]
+  --config string
+  --host-key string
+  --known-hosts string
+  --state-dir string
+gosftpd init
+  usage: gosftpd init [flags]
+  --audit-output string
+  --authorized-keys string
+  --dir stringArray
+  --disconnect-removed-users bool
+  --force bool
+  --listen stringArray
+  --no-create bool
+  --no-user bool
+  --on-conflict string
+  --out string
+  --password-logins bool
+  --read-only stringArray
+  --state-dir string
+  --user string
+gosftpd serve
+  usage: gosftpd serve [--config FILE | --dir [NAME=]PATH... | --ephemeral | --users-conf FILE] [flags]
+  --allow-root bool
+  --audit-output string
+  --authorized-keys string
+  --config string
+  --dir stringArray
+  --ephemeral bool
+  --host-key stringArray
+  --listen string
+  --log-format string
+  --log-level string
+  --on-conflict string
+  --print-details bool
+  --read-only bool
+  --state-dir string
+  --stop-on-stdin-eof bool
+  --user string
+  --users-conf string
+gosftpd user
+  usage: gosftpd user
+gosftpd user add
+  usage: gosftpd user add NAME --key FILE|KEY|--password-hash HASH|--password-stdin --access MOUNT=PERMISSIONS... [flags]
+  --access stringArray
+  --allow-from stringArray
+  --config string
+  --expires string
+  --force bool
+  --host string
+  --key stringArray
+  --password-hash string
+  --password-stdin bool
+  --principal stringArray
+  --write bool
+gosftpd user disable
+  usage: gosftpd user disable NAME [flags]
+  --config string
+gosftpd user enable
+  usage: gosftpd user enable NAME [flags]
+  --config string
+gosftpd user hash-password
+  usage: gosftpd user hash-password [--stdin] [flags]
+  --stdin bool
+gosftpd user list
+  usage: gosftpd user list [flags]
+  --config string
+  --json bool
+gosftpd user remove
+  usage: gosftpd user remove NAME [flags]
+  --config string
+gosftpd user set
+  usage: gosftpd user set NAME --access MOUNT=PERMISSIONS...|--no-access|--password-stdin [flags]
+  --access stringArray
+  --config string
+  --force bool
+  --no-access bool
+  --password-stdin bool
+gosftpd version
+  usage: gosftpd version [flags]
+  --json bool

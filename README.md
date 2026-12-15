@@ -602,6 +602,7 @@ These pages describe `main`. For the v0.5.0 release, read them
 - [Client compatibility](docs/interop.md): what is tested, per client, and known quirks
 - [Metrics and health checks](docs/metrics.md) and [hooks](docs/hooks.md)
 - [Operations](docs/operations.md): reload, stop, log rotation, backups, upgrades, remounted disks
+- [Compatibility](docs/compatibility.md): what a version number promises, deprecation and support
 - [Recipes](docs/recipes/): [retention](docs/recipes/retention.md) and [volume encryption](docs/recipes/volume-encryption.md)
 - [Design decisions](docs/adr/), the [changelog](CHANGELOG.md) and the [release checklist](docs/release-checklist.md)
 
