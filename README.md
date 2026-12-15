@@ -394,6 +394,10 @@ A security tool should show its work. This is what runs in CI today:
   fresh build: escapes, overwrites, resume, permissions, `kill -9` in the
   middle of an upload. The run for v0.5.0 passed more than 180 checks.
   [Details per client.](docs/interop.md)
+- **Checked against its own checklist.** [A self-assessment](docs/security/self-assessment.md)
+  traces every item of the security checklist to the code that enforces it
+  and the test that would notice if it stopped; what it found is fixed or
+  listed there.
 - **Crypto checked by ssh-audit.** ssh-audit 3.9.0 reports 0 failures on the
   default policy. Its 2 warnings are for the classic curve25519 key exchange
   (no post-quantum protection), which stays on for clients without ML-KEM.

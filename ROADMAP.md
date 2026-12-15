@@ -728,9 +728,11 @@ flowchart LR
 - [x] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
 - [ ] Close the gaps the first measurement found (`docs/benchmarks.md`, 2026-12-15: W1 at 42–83% of OpenSSH, W2 at 3.85 times its CPU time): the scan of a user's own uploads, listings that keep every entry, fewer system calls per SSH packet and fewer allocations per request, and whether `limits@openssh.com` is worth its code for uploads (ADR 0004); then measure again, also on a GitHub-hosted runner.
 - [x] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`; the floors in `test/coverage.sh` keep the four packages there.
-- [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are recorded in `docs/interop.md`.
+- [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are in `docs/interop.md`; their results for the release candidate are recorded there.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
-- [ ] Self-assessment against the §7.2 checklist. If possible, request an external security review.
+- [x] Self-assessment against the §7.2 checklist: `docs/security/self-assessment.md` traces each item to the code and a test (`test/docs` checks that the tests and files it names exist); the four bugs it found are fixed.
+- [ ] Close the open findings of `docs/security/self-assessment.md`: `min_free_space` during an upload, the slots before login, bans of IPv6 clients, a floor for RSA host keys, a log line for `landlock = "off"`, a signed `digests.txt`, and tests for the checks no test would miss.
+- [ ] If possible, request an external security review.
 - [ ] `v1.0.0-rc.1`, at least 4 weeks for feedback, then `v1.0.0`.
 - [x] `docs/architecture.md`, `docs/development.md`; tests check their package table, make targets and CI jobs against the code.
 - [ ] Launch: Show HN, r/selfhosted, a PR to awesome-selfhosted, the comparison articles from §1.3; by then the README and `docs/` are in English (D19).
@@ -1130,6 +1132,8 @@ output = "stdout"
 | Elevation | Shell, exec, forwarding | Only the `sftp` subsystem is accepted; everything else gets `Reply(false)` / `Reject` |
 
 ### 7.2 Security checklist
+
+Checked against the code in `docs/security/self-assessment.md` (M6).
 
 **P0 (before v0.1.0-alpha / v0.2.0)**
 - [ ] `x/crypto` ≥ v0.56.0 (we use v0.57.0) as a direct dependency; `pkg/sftp` v1.13.12; `go 1.26.9`; govulncheck clean.

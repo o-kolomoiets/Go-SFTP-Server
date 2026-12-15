@@ -20,6 +20,11 @@ Incompatible changes are prefixed with **BREAKING:**.
   `internal-sftp` (large files, many small files, a large listing, 32
   clients at once) and says where gosftpd spends its time; `make bench`
   runs the comparison (`test/bench`).
+- [docs/security/self-assessment.md](docs/security/self-assessment.md)
+  checks every item of the security checklist against the code: where it
+  is enforced, which test notices if it stops, and what is still open.
+- Manual checklists for FileZilla and Cyberduck in
+  [docs/interop.md](docs/interop.md), next to WinSCP's.
 - [docs/architecture.md](docs/architecture.md) explains how the code is
   organized and how a connection and a request pass through it;
   [docs/development.md](docs/development.md) how to build and test it, and

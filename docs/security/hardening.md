@@ -13,6 +13,8 @@ described in [configuration.md](../configuration.md).
       `/etc/systemd/system`.
 - [ ] Served directories are written only by gosftpd: no other local users,
       no bind mounts or hard links inside them.
+- [ ] On Linux, `sysctl fs.protected_hardlinks` and `fs.protected_symlinks`
+      are `1`.
 - [ ] `config validate --check-fs` passes, without warnings you have not
       understood.
 - [ ] Public-key login only, or passwords with argon2id hashes of one cost.
@@ -100,8 +102,16 @@ gosftpd.
 
 - Put served data on its own filesystem, and set `require_mountpoint = true`
   so that gosftpd does not start on the root disk when it is not mounted.
-- Keep `min_free_space` (1 GiB by default); with the audit log on the same
-  filesystem it also keeps room for the log.
+- Keep `min_free_space` (1 GiB by default). It refuses to open files for
+  writing on a nearly full filesystem, but an upload already open can still
+  fill it: keep the audit log on another filesystem, or set `max_file_size`.
+- Keep `fs.protected_hardlinks = 1` and `fs.protected_symlinks = 1` (most
+  distributions set both through systemd's `50-default.conf`; check with
+  `sysctl`). The first stops a local user from linking a file they do not
+  own, such as `/etc/gosftpd/config.toml` or a host key, into a served
+  directory, where any user who may read there could download it; the
+  second, from planting symlinks that others follow in shared sticky
+  directories such as `/tmp`.
 - Set `max_file_size` on mounts that accept uploads from partners.
 - Use `on_conflict = "rename"` (the default) or `"reject"` for drop-boxes,
   `"version"` for folders that are synced, and `"overwrite"` only for users
