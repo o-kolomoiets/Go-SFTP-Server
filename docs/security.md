@@ -119,7 +119,8 @@ unavailable.
   past the end are refused; `min_free_space` (1 GiB by default) refuses to
   open files for writing on a nearly full filesystem, and refuses further
   writes of the uploads open there once it is (checked after each MiB the
-  uploads on a filesystem write, then before every write while it is low).
+  uploads on a filesystem write, at once for a write that grows a file by a
+  MiB or more, then before every write while it is low).
 
 ## Limits of the protection
 

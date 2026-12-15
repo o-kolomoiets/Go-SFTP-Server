@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -914,6 +915,208 @@ func TestMinFreeSpaceCutsAtRefusal(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(share, "old.bin")); err != nil || !bytes.Equal(got, old) {
 		t.Errorf("an overwrite in place refused for space changed the old file: %d bytes, %v", len(got), err)
+	}
+}
+
+// A growth of a MiB or more (a sparse write, a truncation) is checked at
+// once, against min_free_space plus the growth: the file needs that room
+// in the end. It refuses the upload without making the filesystem low for
+// the others.
+func TestMinFreeSpaceGrowth(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	d, err := os.Open(share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	avail, ok := freeSpace(statfs(d))
+	d.Close()
+	if !ok {
+		t.Fatal("statfs failed")
+	}
+	// Past the free space even from the end of the first write, with room
+	// for what the tests running alongside free meanwhile.
+	past := avail + 256<<20
+	h, err := s.OpenWrite("sparse.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	if _, err := h.WriteAt([]byte("x"), 2*freeCheckBytes); err != nil {
+		t.Errorf("a byte 2 MiB in, with room for the gap: %v", err)
+	}
+	if _, err := h.WriteAt([]byte("x"), past); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a byte past the free space: %v, want ErrNoSpace", err)
+	}
+	if h.space.low.Load() {
+		t.Error("a growth that does not fit made the filesystem low")
+	}
+
+	h2, err := s.OpenWrite("grown.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close(false)
+	if err := h2.truncate(past); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("growing a file past the free space: %v, want ErrNoSpace", err)
+	}
+	if fi, err := os.Stat(filepath.Join(share, "grown.bin")); err != nil || fi.Size() != 0 {
+		t.Errorf("the refused truncation changed the file: %v, %v", fi, err)
+	}
+}
+
+// A write ending at the largest offset is checked for itself: its growth
+// does not overflow the count the uploads on the filesystem share, which
+// would end the checks until a restart.
+func TestMinFreeSpaceHugeOffset(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("far.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	if _, err := h.WriteAt([]byte("x"), math.MaxInt64-1); err == nil {
+		t.Error("a byte at the largest offset was written")
+	}
+	if c := h.space.unchecked.Load(); c < 0 || c >= freeCheckBytes {
+		t.Errorf("the shared count is %d after the write", c)
+	}
+	h2, err := s.OpenWrite("next.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close(false)
+	h2.minFree = math.MaxInt64
+	chunk := make([]byte, freeCheckBytes/2)
+	_, err = h2.WriteAt(chunk, 0)
+	if err == nil {
+		_, err = h2.WriteAt(chunk, int64(len(chunk)))
+	}
+	if !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a MiB written after it was not checked: %v", err)
+	}
+}
+
+// Uploads writing at the same time on a filesystem that fills up: together
+// they get through about a MiB, and the checks a few writes racing a check
+// slip past, never a MiB each; then all of them are refused.
+func TestMinFreeSpaceConcurrent(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	const n, chunk = 4, 64 << 10
+	hs := make([]*WriteHandle, n)
+	for i := range hs {
+		h, err := s.OpenWrite(fmt.Sprintf("f%d.bin", i), put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close(false)
+		h.minFree = math.MaxInt64 // full from the start
+		hs[i] = h
+	}
+	var wg sync.WaitGroup
+	for _, h := range hs {
+		wg.Go(func() {
+			p := make([]byte, chunk)
+			for off := int64(0); ; off += chunk {
+				if _, err := h.WriteAt(p, off); err != nil {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	var total int64
+	for _, h := range hs {
+		total += h.Written()
+		if !h.Refused() {
+			t.Error("an upload was not refused")
+		}
+	}
+	if limit := int64(2*freeCheckBytes + n*chunk); total > limit {
+		t.Errorf("%d bytes written once the filesystem was full, want at most %d", total, limit)
+	}
+}
+
+// A write that finds enough room again ends the checking of every write,
+// for the other uploads on the filesystem too.
+func TestMinFreeSpaceRecovers(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	h.space.low.Store(true)
+	if _, err := h.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatalf("a byte with room on the filesystem: %v", err)
+	}
+	if h.space.low.Load() {
+		t.Error("a write that found room left the filesystem low")
+	}
+}
+
+// A resume refused for min_free_space at the size the file had is cut back
+// to that size, dropping only what landed above it.
+func TestMinFreeSpaceResumeCut(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	const k = 1 << 10
+	old := bytes.Repeat([]byte("o"), 512*k)
+	if err := os.WriteFile(filepath.Join(share, "part.bin"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.OpenWrite("part.bin", reput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt(bytes.Repeat([]byte("c"), 32*k), 768*k); err != nil {
+		t.Fatal(err)
+	}
+	h.minFree = math.MaxInt64
+	h.space.low.Store(true)
+	if _, err := h.WriteAt([]byte("n"), 512*k); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("the resumed write while low: %v, want ErrNoSpace", err)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(share, "part.bin")); err != nil || !bytes.Equal(got, old) {
+		t.Errorf("kept %d bytes, want the 512 KiB the resume started from: %v", len(got), err)
+	}
+}
+
+// The file an upload opened is checked too, on its own filesystem: a
+// symlink or a bind mount can put it elsewhere than its directory, which
+// the check before the open looks at.
+func TestMinFreeSpaceChecksOpenedFile(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("new.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	fi, err := os.Stat(filepath.Join(share, "new.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.space != s.t.space(device(fi), 1) {
+		t.Error("the upload does not count on the filesystem of its file")
+	}
+	if err := s.watchSpace(h, math.MaxInt64); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("an opened file on a full filesystem: %v, want ErrNoSpace", err)
+	}
+	if !s.t.space(device(fi), math.MaxInt64).low.Load() {
+		t.Error("the refusal did not make the filesystem low")
 	}
 }
 

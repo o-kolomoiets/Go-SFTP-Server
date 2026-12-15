@@ -329,8 +329,7 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	case v.m.readOnly, v.perm&(PermWrite|PermOverwrite) == 0, inVersions(v.opts(), rel):
 		return nil, ErrDenied
 	}
-	sp, err := s.checkFree(v, rel)
-	if err != nil {
+	if err := s.checkFree(v, rel); err != nil {
 		return nil, err
 	}
 
@@ -347,12 +346,15 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	if err != nil {
 		return nil, err
 	}
+	if limit := v.opts().MinFreeSpace; limit > 0 && StatFSSupported {
+		if err := s.watchSpace(h, limit); err != nil {
+			_ = h.Close(true) // removes a file this upload created
+			return nil, err
+		}
+	}
 	s.clearArrived(v, requested)
 	s.clearArrived(v, h.rel)
 	h.maxSize = v.opts().MaxFileSize
-	if sp != nil {
-		h.watchSpace(sp, v.opts().MinFreeSpace)
-	}
 	name := h.rel
 	if h.target != "" {
 		name = h.target // the name is given when the upload is closed

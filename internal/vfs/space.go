@@ -45,56 +45,73 @@ func (r *registry) space(dev uint64, limit int64) *space {
 	return sp
 }
 
-// checkFree refuses a new upload to rel while the filesystem of its
-// directory has less free space than min_free_space, and returns the state
-// its writes check against (nil: no checks, as on platforms without statfs).
-// The directory, not the mount's root: a directory inside a mount can be
-// another filesystem.
-func (s *Session) checkFree(v *view, rel string) (*space, error) {
+// checkFree refuses a new upload to rel, before its file is opened, while
+// the filesystem of its directory has less free space than min_free_space:
+// a refused upload then creates or truncates nothing. watchSpace checks
+// the opened file again, so a directory that cannot be opened here is not
+// refused.
+func (s *Session) checkFree(v *view, rel string) error {
 	limit := v.opts().MinFreeSpace
 	if limit <= 0 || !StatFSSupported {
-		return nil, nil
+		return nil
 	}
 	d, err := openDir(v.root, filepath.Dir(rel))
 	if err != nil {
-		return nil, nil // opening the file fails too
+		return nil // opening the file fails too, or watchSpace refuses it
 	}
 	defer d.Close()
-	st, err := statfs(d)
-	if lowOnSpace(st, err, limit) {
-		return nil, ErrNoSpace
+	if avail, ok := freeSpace(statfs(d)); ok && avail < limit {
+		return ErrNoSpace
 	}
-	fi, err := d.Stat()
+	return nil
+}
+
+// freeSpace returns the bytes statfs found free for unprivileged users; ok
+// is false for a filesystem that cannot tell (an error, or no blocks at
+// all, as FUSE filesystems without statfs), which is never refused.
+func freeSpace(st *StatFS, err error) (avail int64, ok bool) {
+	if err != nil || st.Blocks == 0 {
+		return 0, false
+	}
+	b := st.BlocksAvail * st.FragmentSize
+	if b > math.MaxInt64 {
+		return math.MaxInt64, true
+	}
+	return int64(b), true
+}
+
+// watchSpace makes the writes of the upload h opened check min_free_space
+// on the filesystem of its file, which is where its bytes go (a symlink or
+// a bind mount can put it elsewhere than its directory), and refuses it
+// while that filesystem is low. It fails closed: an upload whose file
+// cannot be looked at is refused. The file's size now is what the upload
+// did not write.
+func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
+	fi, err := h.f.Stat()
 	if err != nil {
-		return nil, nil
+		return osError(err)
 	}
 	sp := s.t.space(device(fi), limit)
-	sp.low.Store(false) // this check found enough
-	return sp, nil
-}
-
-// lowOnSpace reports whether statfs found less free space than limit. A
-// filesystem that cannot report its free space (an error, or no blocks at
-// all, as FUSE filesystems without statfs) is not refused.
-func lowOnSpace(st *StatFS, err error, limit int64) bool {
-	return limit > 0 && err == nil && st.Blocks > 0 && st.BlocksAvail*st.FragmentSize < uint64(limit)
-}
-
-// watchSpace makes h's writes check min_free_space on sp. The file's size
-// now is what the upload did not write.
-func (h *WriteHandle) watchSpace(sp *space, limit int64) {
-	h.space, h.minFree = sp, limit
-	h.spaceOff.Store(math.MaxInt64)
-	if fi, err := h.f.Stat(); err == nil {
-		h.openSize = fi.Size()
+	if avail, ok := freeSpace(statfs(h.f)); ok {
+		if avail < limit {
+			sp.low.Store(true)
+			return ErrNoSpace
+		}
+		sp.low.Store(false)
 	}
-	h.end.Store(h.openSize)
+	h.space, h.minFree, h.openSize = sp, limit, fi.Size()
+	h.spaceOff.Store(math.MaxInt64)
+	h.end.Store(fi.Size())
+	return nil
 }
 
 // checkSpace is called before a write of n bytes at off, or a truncation to
-// off+n (n = 0): it counts the bytes the file may grow by, at least n (a
-// file system without sparse files fills a gap with blocks), and checks the
-// free space when it is due. Once refused, an upload stays refused.
+// off+n (n = 0). The file may grow by more than n: a filesystem without
+// sparse files fills a gap with blocks, and the gap must be written later
+// anyway. A growth of a MiB or more is checked at once, against
+// min_free_space plus the growth; a smaller one is added to what the
+// uploads on the filesystem wrote since its last check, which checks once
+// that reaches a MiB. Once refused, an upload stays refused.
 func (h *WriteHandle) checkSpace(off, n int64) error {
 	if h.noSpace.Load() {
 		return ErrNoSpace
@@ -111,22 +128,46 @@ func (h *WriteHandle) checkSpace(off, n int64) error {
 	}
 	sp := h.space
 	due := sp.low.Load()
-	if !due && grow > 0 {
-		if c := sp.unchecked.Add(grow); c >= freeCheckBytes {
-			sp.unchecked.Add(-c)
-			due = true
+	need := h.minFree
+	switch {
+	case grow >= freeCheckBytes:
+		due = true
+		need = satAdd(need, grow)
+	case grow > 0 && !due:
+		sp.unchecked.Add(grow)
+		for c := sp.unchecked.Load(); c >= freeCheckBytes; c = sp.unchecked.Load() {
+			if sp.unchecked.CompareAndSwap(c, 0) {
+				due = true
+				break
+			}
 		}
 	}
 	if !due {
 		return nil
 	}
-	if st, err := statfs(h.f); lowOnSpace(st, err, h.minFree) {
+	avail, ok := freeSpace(statfs(h.f))
+	if !ok {
+		return nil // cannot tell: the last check stands
+	}
+	if avail < h.minFree {
 		sp.low.Store(true)
 		h.noSpace.Store(true)
 		return ErrNoSpace
 	}
 	sp.low.Store(false)
+	if avail < need {
+		h.noSpace.Store(true)
+		return ErrNoSpace
+	}
 	return nil
+}
+
+// satAdd adds two non-negative int64s, up to math.MaxInt64.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // refusedAt records a write at off refused for min_free_space.

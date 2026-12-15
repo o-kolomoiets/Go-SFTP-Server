@@ -197,13 +197,15 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   uploads already open could fill the filesystem, and with the audit log on
   it and `on_error = "fail-closed"` stop service for everyone. It is now
   checked again after each MiB the uploads on a filesystem write together,
-  and before every write there once a check found too little; the uploads
+  at once for a write or truncation that grows a file by a MiB or more
+  (against the limit plus the growth), and before every write there once a
+  check found too little; the uploads
   that find too little have their further writes refused ("not enough free
   space on the server", one `fs.denied`). An upload through a temporary
   file is discarded; a file written in place is cut where the first refused
   write began, so a resume leaves no gap. The check at open now looks at
-  the file's directory, which can be another filesystem than the mount's
-  root.
+  the file's directory, and then at the opened file, which can be on
+  another filesystem than the mount's root.
 - **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
   keys already did; gosftpd refuses to start with a smaller one. See
   Upgrading.

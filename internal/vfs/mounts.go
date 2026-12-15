@@ -174,8 +174,9 @@ type MountOptions struct {
 
 	// MaxFileSize refuses writes past this size; 0 means no limit.
 	MaxFileSize int64
-	// MinFreeSpace refuses opening a file for writing while the mount's
-	// filesystem has less free space; 0 turns the check off.
+	// MinFreeSpace refuses opening a file for writing, and further writes
+	// of an upload, while the filesystem it is written to has less free
+	// space (see space.go); 0 turns the check off.
 	MinFreeSpace int64
 	// AtomicUploads writes uploads to a hidden temporary file and gives it
 	// its name only when the upload is closed; resume is not possible.
