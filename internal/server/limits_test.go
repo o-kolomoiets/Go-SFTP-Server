@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -169,6 +170,33 @@ func TestConnectionLimits(t *testing.T) {
 	waitForMsg(t, func() bool { return strings.Contains(e.auditLog.String(), `"reason":"max_connections_per_ip"`) },
 		func() string { return "no conn.reject event:\n" + e.auditLog.String() })
 	checkSchema(t, auditLines(t, e.auditLog.String()))
+}
+
+// A login frees its slot of max_preauth_connections: with one slot, a
+// second client logs in while the first stays connected.
+func TestPreauthSlotFreedAtLogin(t *testing.T) {
+	t.Parallel()
+
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) {
+		c.MaxPreauthConnections = 1
+	}})
+	first, err := e.dial(t, e.userKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	// The client's handshake ends a moment before the server's, which
+	// frees the slot.
+	waitFor(t, func() bool {
+		e.srv.limits.mu.Lock()
+		defer e.srv.limits.mu.Unlock()
+		return e.srv.limits.preauth == 0
+	})
+	second, err := e.dial(t, e.userKey)
+	if err != nil {
+		t.Fatalf("a login while another client is logged in: %v", err)
+	}
+	second.Close()
 }
 
 func TestBans(t *testing.T) {
@@ -588,6 +616,55 @@ func TestPinnedUser(t *testing.T) {
 	}{{"alice", true}, {"alice", true}, {"bob", false}, {"", false}, {"alice", true}} {
 		if got := p.same(tt.name); got != tt.want {
 			t.Errorf("call %d: same(%q) = %v, want %v", i, tt.name, got, tt.want)
+		}
+	}
+}
+
+// allCategories are every audit category but server, which is always on.
+var allCategories = []string{
+	audit.CategoryConn, audit.CategoryAuth, audit.CategorySession, audit.CategoryTransfer,
+	audit.CategoryModify, audit.CategoryDenied, audit.CategoryList, audit.CategoryStat,
+}
+
+// A password, right or wrong, reaches neither log, also at debug level and
+// with every audit category.
+func TestPasswordsNotLogged(t *testing.T) {
+	t.Parallel()
+
+	const right, wrong = "right-Pa55word-7f3a", "wrong-Pa55word-91c2"
+	h, err := auth.HashPassword([]byte(right))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, _ := auth.ParsePasswordHash(h)
+	opLog := &syncBuffer{}
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, categories: allCategories, tweak: func(c *Config) {
+		c.Auth = auth.NewUsers([]auth.User{{Name: "bob", Password: ph}})
+		c.Methods = []string{auth.MethodPassword}
+		c.Log = slog.New(slog.NewJSONHandler(opLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}})
+	for _, pw := range []string{wrong, right} {
+		c, err := ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
+			User: "bob", Auth: []ssh.AuthMethod{ssh.Password(pw)},
+			HostKeyCallback: ssh.FixedHostKey(e.hostKey), Timeout: 10 * time.Second,
+		})
+		if (err == nil) != (pw == right) {
+			t.Fatalf("login with %q: %v", pw, err)
+		}
+		if c != nil {
+			c.Close()
+		}
+	}
+	waitForMsg(t, func() bool { return strings.Contains(e.auditLog.String(), `"conn.close"`) },
+		func() string { return "no conn.close event:\n" + e.auditLog.String() })
+	for name, log := range map[string]string{"audit": e.auditLog.String(), "operational": opLog.String()} {
+		if log == "" {
+			t.Errorf("the %s log is empty", name)
+		}
+		for _, pw := range []string{right, wrong} {
+			if strings.Contains(log, pw) {
+				t.Errorf("the %s log holds the password %q:\n%s", name, pw, log)
+			}
 		}
 	}
 }

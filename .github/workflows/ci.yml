@@ -88,6 +88,11 @@ jobs:
       - name: go test
         if: runner.os == 'Windows'
         run: go test -shuffle=on -count=1 ./...
+      # The race detector slows hashing unevenly, so the -race runs skip
+      # this test; Windows runs it in go test above.
+      - name: password timing without -race
+        if: runner.os == 'Linux'
+        run: go test -count=1 -run '^TestPasswordTiming$' ./internal/auth/
       - name: sandboxed tests without cgo (the release path)
         if: runner.os == 'Linux'
         # Release binaries are built with CGO_ENABLED=0: Landlock and the
@@ -273,6 +278,7 @@ jobs:
           - { pkg: ./internal/server, fn: FuzzHostKeyProof }
           - { pkg: ./internal/server, fn: FuzzProxyHeader }
           - { pkg: ./internal/sftpd, fn: FuzzRequestServer }
+          - { dir: gui, pkg: ./internal/app, fn: FuzzFolderName }
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -283,6 +289,8 @@ jobs:
           go-version: stable
           check-latest: true
       - name: Fuzz for 60 seconds
+        # The GUI is a module of its own.
+        working-directory: ${{ matrix.dir || '.' }}
         env:
           PKG: ${{ matrix.pkg }}
           FN: ${{ matrix.fn }}

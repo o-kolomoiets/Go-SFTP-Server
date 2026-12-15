@@ -28,6 +28,7 @@ jobs:
           - { pkg: ./internal/server, fn: FuzzHostKeyProof }
           - { pkg: ./internal/server, fn: FuzzProxyHeader }
           - { pkg: ./internal/sftpd, fn: FuzzRequestServer }
+          - { dir: gui, pkg: ./internal/app, fn: FuzzFolderName }
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -41,6 +42,8 @@ jobs:
           go-version: stable
           check-latest: true
       - name: Fuzz for 10 minutes
+        # The GUI is a module of its own.
+        working-directory: ${{ matrix.dir || '.' }}
         env:
           PKG: ${{ matrix.pkg }}
           FN: ${{ matrix.fn }}

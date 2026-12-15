@@ -163,10 +163,11 @@ process and changes the configuration only through its commands
   `cert_invalid`), although x/crypto no longer verifies the signature of
   such a certificate itself.
 
-- Dependencies: `golang.org/x/crypto` v0.60.0 and `github.com/pkg/sftp`
-  v1.13.13. Nothing changes for gosftpd's clients: x/crypto v0.60 changes
-  its own client, which calls its host key check on a re-key only when
-  the host key changed.
+- Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
+  `golang.org/x/term` v0.49.0 and `github.com/pkg/sftp` v1.13.13. Nothing
+  changes for gosftpd's clients: x/crypto v0.60 changes its own client,
+  which calls its host key check on a re-key only when the host key
+  changed.
 
 - CI's coverage floors for `internal/vfs`, `internal/config` and
   `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for

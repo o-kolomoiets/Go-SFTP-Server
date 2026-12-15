@@ -464,3 +464,47 @@ func TestCheckPasswordReason(t *testing.T) {
 		t.Errorf("wrong password = %v; want a failure without a reason", err)
 	}
 }
+
+// CheckPassword verifies only with a hashing slot: with every slot taken,
+// a login waits, so password attempts cannot take more memory and CPU than
+// the slots allow.
+func TestCheckPasswordTakesASlot(t *testing.T) {
+	t.Parallel()
+
+	var calls, dummyCalls atomic.Int32
+	h := slowHash{cls: "x", pw: "right", calls: &calls}
+	a := NewUsers([]User{{Name: "alice", Password: h}})
+	a.pad.classes = []PasswordHash{slowHash{cls: "x", calls: &dummyCalls}}
+	conn := fakeConn{user: "alice"}
+	if _, _, err := a.CheckPassword(conn, []byte("right")); err != nil { // measures the padding once
+		t.Fatal(err)
+	}
+	calls.Store(0)
+
+	slots := cap(a.hashing.slots)
+	for range slots {
+		a.hashing.slots <- struct{}{}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := a.CheckPassword(conn, []byte("right"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("verified with every slot taken (err %v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("%d verifications with every slot taken", n)
+	}
+	a.release(slots)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("after the slots were freed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting after the slots were freed")
+	}
+}
