@@ -294,6 +294,7 @@ then counts restored files as new.
 Read the [CHANGELOG](../CHANGELOG.md) of every version since yours first:
 the introduction of each version, which names the changes that need
 attention, its Upgrading section and the entries marked **BREAKING:**.
+What a version may change is in [compatibility.md](compatibility.md).
 Coming from the Quickstart or the interim unit of v0.3, take the steps in
 [install.md](install.md#upgrade-from-the-quickstart-or-the-interim-unit)
 too.

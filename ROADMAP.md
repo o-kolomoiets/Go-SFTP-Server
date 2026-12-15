@@ -691,11 +691,11 @@ flowchart LR
   - a macOS `.app` for Apple silicon in a `.dmg`, ad-hoc signed and not notarized (D22): `make gui-macos`, built in CI on the `macos-15-intel` runner and checked there by `check.sh`; the release workflow's `gui-macos` job builds it with its SBOM, `gui-check` compares its gosftpd with gosftpd built for darwin/arm64 as GoReleaser builds it, and the release attaches qtbase's source;
   - all in `checksums.txt`, signed with cosign, with SBOMs of the binaries and build provenance;
   - Windows only after M3b.
-- [ ] Tests (ADR 0013):
+- [x] Tests (ADR 0013):
   - [x] the CLI additions and the supervisor by unit tests;
   - [x] an end-to-end run on Linux in CI that drives the GUI through its accessibility tree: share a folder, upload with OpenSSH `sftp`, see it in the activity view (`test/gui/e2e.py`, in the `gui` job; it also fails on a control without a name and on a gosftpd left by a killed GUI);
   - [x] the packages started under Xvfb in the debian-12, debian-13, Fedora, el9 and arch containers and on the Ubuntu 24.04 runner (`test/packages/gui.sh`);
-  - [ ] a smoke test of the macOS app in CI: written (`gui-macos.yml`, weekly on an arm64 runner), not yet run, since GitHub's arm64 macOS runners have left it unstarted.
+  - [x] a smoke test of the macOS app in CI: `gui-macos.yml`, weekly on an arm64 runner, not a required check (GitHub's arm64 macOS runners often leave a job unstarted); first passed on 2026-12-14, on macOS 15.8.
 - [ ] Documentation:
   - [x] `docs/gui.md` with screenshots of the Linux window (taken by `e2e.py --screenshots`), the README's first screen, `docs/quickstart.md`;
   - [ ] the screenshots of macOS's one-time Open Anyway step, which need a Mac (the steps are written).
@@ -722,9 +722,9 @@ flowchart LR
 
 **Goal.** A stable product with frozen contracts, published benchmarks and a launch.
 
-- [ ] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there.
+- [x] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there. Tests keep it true: `TestCLISurface` pins every command and flag in a golden file, and the document is checked against the commands, the environment variables, the SFTP extensions and the image.
 - [ ] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
-- [ ] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`.
+- [x] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`; the floors in `test/coverage.sh` keep the four packages there.
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are recorded in `docs/interop.md`.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
 - [ ] Self-assessment against the §7.2 checklist. If possible, request an external security review.
@@ -1345,7 +1345,7 @@ Upstream does not fuzz the server side of `pkg/sftp`: OSS-Fuzz and CIFuzz run on
 | v0.2.0 | ≥ 60% | ≥ 80% | ≥ 70% |
 | v1.0.0 | ≥ 80% | ≥ 90% | ≥ 90% |
 
-Unit test coverage is merged with e2e coverage in binary format: `mkdir -p coverage/unit coverage/e2e`; `go test -cover -coverpkg=./... ./... -args -test.gocoverdir=$PWD/coverage/unit`; the binary for interop is built with `go build -cover` and run with `GOCOVERDIR=$PWD/coverage/e2e`; then `go tool covdata textfmt -i=coverage/unit,coverage/e2e -o cover.out` and `go tool cover -func=cover.out`. A text `-coverprofile` cannot be merged with `GOCOVERDIR` data. The summary is published to `$GITHUB_STEP_SUMMARY`. Merge is blocked only if the coverage of security packages drops below the threshold; fluctuations in the overall percentage do not block merge. `test/coverage.sh` holds the current floors: `internal/vfs`, `config`, `sftpd`, `hooks` (M4, ADR 0010), `sandbox` (M4, ADR 0011) and `atmoz` (M5, ADR 0012) ≥ 85%, `internal/auth` ≥ 90%.
+Unit test coverage is merged with e2e coverage in binary format: `mkdir -p coverage/unit coverage/e2e`; `go test -cover -coverpkg=./... ./... -args -test.gocoverdir=$PWD/coverage/unit`; the binary for interop is built with `go build -cover` and run with `GOCOVERDIR=$PWD/coverage/e2e`; then `go tool covdata textfmt -i=coverage/unit,coverage/e2e -o cover.out` and `go tool cover -func=cover.out`. A text `-coverprofile` cannot be merged with `GOCOVERDIR` data. The summary is published to `$GITHUB_STEP_SUMMARY`. Merge is blocked only if the coverage of security packages drops below the threshold; fluctuations in the overall percentage do not block merge. `test/coverage.sh` holds the current floors: `internal/vfs`, `auth`, `config` and `sftpd` ≥ 90% (the v1.0 target, from M6), `hooks` (M4, ADR 0010), `sandbox` (M4, ADR 0011) and `atmoz` (M5, ADR 0012) ≥ 85%.
 
 ### 8.6 Benchmarks
 
@@ -1575,7 +1575,7 @@ Notes on the unit file (ADR 0011; `systemd-analyze security` scores it 1.2 on sy
 
 ### 9.6 Versioning and changelog
 
-- **SemVer.** While the config schema is stabilizing, versions are `0.y.z`. In 0.x, a minor version may break the config, but only with a **BREAKING:** marker in the CHANGELOG and a migration note. 1.0 ships when the CLI, config, audit log and metrics are frozen in `docs/compatibility.md` (M6).
+- **SemVer.** While the config schema is stabilizing, versions are `0.y.z`. In 0.x, a minor version may break the config, but only with a **BREAKING:** marker in the CHANGELOG and a migration note. 1.0 ships when the CLI, config, audit log and metrics are frozen in `docs/compatibility.md` (M6), which from then on holds the deprecation and support policies below.
 - **Conventional Commits 1.0** (`feat:`, `fix:`, `feat(security):`, `docs:`, `ci:`, `chore(deps):`), in English (D19). Squash merge; the PR title is checked by the `pr-title` job (§9.1).
 - **`CHANGELOG.md`** in the Keep a Changelog 1.1.0 format with the sections Added, Changed, Deprecated, Removed, Fixed, Security; incompatible changes are marked with the **BREAKING:** prefix. Every PR updates the Unreleased section.
 - **Patch policy:** a patch release ships within 7 days if `govulncheck -mode=binary` on the latest release finds a reachable vulnerability (in x/crypto, `pkg/sftp` or the Go stdlib). Release binaries are stripped, so binary mode always reports GO-2026-5932 (x/crypto/openpgp, no fix), a known false positive (`docs/DEPENDENCIES.md`); a finding counts as reachable only when a source scan of the tag (`go tool -modfile=tools/go.mod govulncheck ./...`) reports it as called. Otherwise the fix goes into the next scheduled release, but a release with updated dependencies and toolchain ships at least once a month. During 0.x, only the latest minor is supported.

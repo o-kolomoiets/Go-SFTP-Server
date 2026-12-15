@@ -3,7 +3,8 @@
 ## Supported versions
 
 gosftpd has no stable release yet. While the project is in 0.x, only the
-latest minor release receives security fixes.
+latest minor release receives security fixes. From 1.0, the policy in
+[docs/compatibility.md](docs/compatibility.md#support) applies.
 
 ## Verifying releases
 

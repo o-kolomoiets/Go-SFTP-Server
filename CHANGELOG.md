@@ -10,6 +10,13 @@ Incompatible changes are prefixed with **BREAKING:**.
 
 ### Added
 
+- [docs/compatibility.md](docs/compatibility.md) says what the version
+  number promises from 1.0: which interfaces are stable (the command line,
+  exit codes, JSON output, environment variables, configuration schema 1,
+  audit schema 1, metrics, hooks, the SFTP extensions, file names in the
+  mounts, the state directory, the container image and the packages), how
+  a name is deprecated, and which versions get fixes.
+
 For the coming desktop GUI, `gosftpd-gui`, which runs gosftpd as a child
 process and changes the configuration only through its commands
 ([ADR 0013](docs/adr/0013-desktop-gui.md)):
@@ -147,6 +154,10 @@ process and changes the configuration only through its commands
   v1.13.13. Nothing changes for gosftpd's clients: x/crypto v0.60 changes
   its own client, which calls its host key check on a re-key only when
   the host key changed.
+
+- CI's coverage floors for `internal/vfs`, `internal/config` and
+  `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
+  `internal/auth`.
 
 ## [0.5.0] - 2026-11-03
 

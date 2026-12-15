@@ -833,7 +833,11 @@ In all four:
   paths); it does not start the binaries. `gui-macos.yml` builds the app
   each week on the arm64 `macos-15` runner, where `check.sh` starts both
   binaries and the smoke test (below) runs: not a required check, since
-  a pull request cannot wait for an arm64 runner.
+  a pull request cannot wait for an arm64 runner. It got one on its
+  weekly run of 2026-12-14, after two runs dispatched by hand on
+  2026-12-10 were cancelled unstarted: on macOS 15.8 on arm64 the app
+  from `main` started, both binaries gave their versions and the smoke
+  test passed (verified in CI).
   - Qt comes from the official universal binaries: the qtbase archive of
     Qt's online repository, which the online installer and aqtinstall
     fetch too, pinned by version and build, checked against the SHA-1
@@ -1017,9 +1021,9 @@ release checks added more.
 - **On macOS**, beyond what CI's `check.sh` checks on the Intel runner
   (the build with the official Qt, `macdeployqt` and the bundling order,
   the ad-hoc signatures, gosftpd's linker signature and bytes in the app):
-  - the app running on Apple silicon: dyld, the plugins, the smoke test,
-    until `gui-macos.yml` has run on an arm64 runner;
-  - the look, VoiceOver;
+  - the app on macOS 14, its minimum: CI's arm64 runner has macOS 15;
+  - the app's window on Apple silicon: the smoke test starts it with
+    `--start-sharing` and never looks at it, so the look and VoiceOver;
   - the release jobs `gui-macos`, `gui-check` and `release` with the
     app: CI's equivalents run on every change, the release's first on
     the next tag (an `-rc` tag first);
