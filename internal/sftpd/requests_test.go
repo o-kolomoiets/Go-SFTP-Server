@@ -128,6 +128,10 @@ func TestSetstat(t *testing.T) {
 	t.Parallel()
 
 	share := shareWith(t, "f.txt", "hello")
+	before, err := os.Stat(filepath.Join(share, "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	o := vfs.DefaultMountOptions()
 	o.MinFreeSpace = 0
 	got := roundTrips(t, share, o, audit.Discard(),
@@ -142,8 +146,8 @@ func TestSetstat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Size() != 5 || fi.Mode().Perm() != 0o644 {
-		t.Fatalf("f.txt: size %d, mode %v; want 5 and -rw-r--r--", fi.Size(), fi.Mode().Perm())
+	if fi.Size() != 5 || fi.Mode() != before.Mode() {
+		t.Fatalf("f.txt: size %d, mode %v; want 5 and %v, as before", fi.Size(), fi.Mode(), before.Mode())
 	}
 }
 
