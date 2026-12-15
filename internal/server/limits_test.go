@@ -185,6 +185,13 @@ func TestPreauthSlotFreedAtLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer first.Close()
+	// The client's handshake ends a moment before the server's, which
+	// frees the slot.
+	waitFor(t, func() bool {
+		e.srv.limits.mu.Lock()
+		defer e.srv.limits.mu.Unlock()
+		return e.srv.limits.preauth == 0
+	})
 	second, err := e.dial(t, e.userKey)
 	if err != nil {
 		t.Fatalf("a login while another client is logged in: %v", err)
