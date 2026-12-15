@@ -148,6 +148,10 @@ process and changes the configuration only through its commands
   its own client, which calls its host key check on a re-key only when
   the host key changed.
 
+- CI's coverage floors for `internal/vfs`, `internal/config` and
+  `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
+  `internal/auth`.
+
 ## [0.5.0] - 2026-11-03
 
 Distribution: a container image, deb, rpm and Arch packages, FreeBSD

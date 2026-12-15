@@ -8,10 +8,10 @@
 set -euo pipefail
 
 declare -A FLOOR=(
-	[internal/vfs]=85
+	[internal/vfs]=90
 	[internal/auth]=90
-	[internal/config]=85
-	[internal/sftpd]=85
+	[internal/config]=90
+	[internal/sftpd]=90
 	[internal/hooks]=85
 	[internal/sandbox]=85
 	[internal/atmoz]=85
