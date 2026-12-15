@@ -15,7 +15,7 @@ import (
 // The type is enforced by unlinkat itself: os.Root.Remove tries both, so a
 // file swapped in for a directory between a check and the call would go.
 func removeEntry(root *os.Root, rel string, dir bool) error {
-	parent, err := root.Open(parentOf(rel))
+	parent, err := openDir(root, parentOf(rel))
 	if err != nil {
 		return err
 	}

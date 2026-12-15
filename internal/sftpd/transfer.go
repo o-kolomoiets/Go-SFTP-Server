@@ -50,7 +50,7 @@ func (r *reader) Close() error {
 	var err error
 	r.once.Do(func() {
 		fi, _ := r.f.Stat() // the file read, for hooks
-		err = r.f.Close()
+		err = r.h.closeError("fs.download", r.path, r.f.Close())
 		r.h.release()
 		r.mu.Lock()
 		result := "ok"

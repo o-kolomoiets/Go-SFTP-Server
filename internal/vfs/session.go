@@ -338,7 +338,7 @@ func (s *Session) ReadDir(vp string) (Lister, error) {
 	if !v.perm.Has(PermList) {
 		return nil, ErrDenied
 	}
-	f, err := v.root.Open(rel)
+	f, err := openDir(v.root, rel)
 	if err != nil {
 		return nil, osError(err)
 	}

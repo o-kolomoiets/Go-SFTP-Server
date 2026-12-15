@@ -15,12 +15,12 @@ import (
 // Both parent directories are opened through the root, and the final
 // components are single names, so the kernel never resolves a path outside it.
 func renameNoReplace(root *os.Root, src, dst string) error {
-	srcDir, err := root.Open(parentOf(src))
+	srcDir, err := openDir(root, parentOf(src))
 	if err != nil {
 		return err
 	}
 	defer srcDir.Close()
-	dstDir, err := root.Open(parentOf(dst))
+	dstDir, err := openDir(root, parentOf(dst))
 	if err != nil {
 		return err
 	}

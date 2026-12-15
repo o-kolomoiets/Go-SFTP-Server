@@ -92,6 +92,18 @@ func (h *Handler) acquire() bool {
 
 func (h *Handler) release() { h.open.Add(-1) }
 
+// closeError maps the error of closing a download or a listing for the
+// client: the error of an os.Root file names its host path, and pkg/sftp
+// sends the text of an error it does not know as it is.
+func (h *Handler) closeError(op, path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	h.log.Debug("closing failed", "op", op, "path", path, "err", err)
+	_, st := toStatus(err)
+	return st
+}
+
 // fail ends a failed operation: it maps err for the client, logs the
 // original, audits a denial and counts the operation.
 func (h *Handler) fail(op, path string, err error) error {
@@ -262,7 +274,7 @@ func (h *Handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		}
 		h.event("fs.list", r.Filepath, slog.String("path", r.Filepath), slog.String("result", "ok"))
 		h.metrics.Operation("fs.list", "ok")
-		return &lister{Lister: l, h: h}, nil
+		return &lister{Lister: l, h: h, path: r.Filepath}, nil
 	case "Stat":
 		return h.stat(r.Filepath, h.s.Stat)
 	default: // Readlink: links are never exposed
@@ -345,6 +357,7 @@ func (l statLister) ListAt(ls []os.FileInfo, offset int64) (int, error) {
 type lister struct {
 	vfs.Lister
 	h    *Handler
+	path string
 	mu   sync.Mutex
 	once sync.Once
 }
@@ -367,7 +380,7 @@ func (l *lister) Close() error {
 	var err error
 	l.once.Do(func() {
 		l.mu.Lock()
-		err = l.Lister.Close()
+		err = l.h.closeError("fs.list", l.path, l.Lister.Close())
 		l.mu.Unlock()
 		l.h.release()
 	})

@@ -167,6 +167,27 @@ process and changes the configuration only through its commands
   `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
   `internal/auth`.
 
+### Security
+
+Found by the self-assessment against the security checklist (ROADMAP §7.2).
+
+- A FIFO in a mount, where a request named a directory (a listing of it, or
+  a rename, removal or upload into it), blocked the session until someone
+  wrote to the FIFO; the connection kept its slot and a stop waited for it.
+  Such requests now fail at once ("not a directory"). Clients cannot create
+  FIFOs; a local user of the host who can write to a served directory can.
+- Closing a download or a listing that failed (an I/O error on a network
+  filesystem) sent the client the error's text, which names the host path;
+  it now gets "operation failed", as for other errors.
+- With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
+  client took while it was written went through the conflict policy at
+  close: it replaced that file under `overwrite`, or landed under another
+  name. It now fails with "file already exists" and leaves the other file
+  alone.
+- The cleanup of temporary upload files left by a crash removed those of
+  uploads still open, if they had written nothing for 24 hours; such an
+  upload then failed when it was closed.
+
 ## [0.5.0] - 2026-11-03
 
 Distribution: a container image, deb, rpm and Arch packages, FreeBSD

@@ -191,6 +191,49 @@ func TestAtomicResumeRefused(t *testing.T) {
 
 // The conflict policy applies when the upload is published: another file
 // may have appeared under the name in the meantime.
+// An exclusive create through a temporary file fails at Close when the
+// name was taken meanwhile, whatever the policy: EXCL never replaces a file
+// nor lands under another name.
+func TestAtomicExclAtPublish(t *testing.T) {
+	t.Parallel()
+
+	for _, policy := range []ConflictPolicy{ConflictReject, ConflictOverwrite, ConflictRename, ConflictVersion} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+
+			s, share := shareFixture(t, func(o *MountOptions) {
+				o.AtomicUploads = true
+				o.OnConflict = policy
+			})
+			excl := put
+			excl.Excl = true
+			h, err := s.OpenWrite("new.txt", excl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte("upload"), 0); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(share, "new.txt"), "other")
+			if err := h.Close(false); !errors.Is(err, ErrExists) {
+				t.Fatalf("Close: %v, want ErrExists", err)
+			}
+			if got := readFile(t, filepath.Join(share, "new.txt")); got != "other" {
+				t.Errorf("new.txt = %q, want the other client's file", got)
+			}
+			entries, err := os.ReadDir(share)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if e.Name() != "new.txt" && e.Name() != "a.txt" {
+					t.Errorf("left in the mount: %s", e.Name())
+				}
+			}
+		})
+	}
+}
+
 func TestAtomicConflictAtPublish(t *testing.T) {
 	t.Parallel()
 
@@ -690,6 +733,38 @@ func TestMinFreeSpace(t *testing.T) {
 	s, _ = shareFixture(t, func(o *MountOptions) { o.MinFreeSpace = 0 })
 	if _, err := upload(t, s, "new.txt", put, "x"); err != nil {
 		t.Errorf("min_free_space = 0: %v", err)
+	}
+}
+
+// An upload that has not written for longer than TempMaxAge keeps its
+// temporary file: the janitor removes only what no open upload writes.
+func TestCleanTempKeepsOpenUploads(t *testing.T) {
+	t.Parallel()
+
+	s, share := shareFixture(t, func(o *MountOptions) { o.AtomicUploads = true })
+	h, err := s.OpenWrite("new.txt", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("upload"), 0); err != nil {
+		t.Fatal(err)
+	}
+	tmp := tempFiles(t, share)
+	if len(tmp) != 1 {
+		t.Fatalf("temporary files: %q", tmp)
+	}
+	old := time.Now().Add(-TempMaxAge - time.Hour)
+	if err := os.Chtimes(filepath.Join(share, tmp[0]), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.t.CleanTemp(); n != 0 {
+		t.Errorf("CleanTemp removed %d files of an open upload", n)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := readFile(t, filepath.Join(share, "new.txt")); got != "upload" {
+		t.Errorf("new.txt = %q, want the upload", got)
 	}
 }
 

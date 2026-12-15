@@ -7,10 +7,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -259,5 +261,51 @@ func TestGateLongAndCutPackets(t *testing.T) {
 	g = NewGate(rwc{Reader: bytes.NewReader(cut[:len(cut)-3]), Writer: io.Discard})
 	if _, err := io.ReadAll(g); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("a packet cut short: %v, want an unexpected EOF", err)
+	}
+}
+
+// failingLister fails to close with the error of an os.Root file, which
+// names the host path.
+type failingLister struct{ vfs.Lister }
+
+func (failingLister) Close() error {
+	return &fs.PathError{Op: "close", Path: "/srv/secret/dir", Err: syscall.EIO}
+}
+
+// Closing a download or a listing can fail (EIO on a network filesystem);
+// the client gets a status without the host path, not the error's text.
+func TestCloseErrorsHideHostPaths(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	tbl, err := vfs.Open([]vfs.MountSpec{{Name: "share", Path: dir, Options: vfs.DefaultMountOptions()}}, vfs.Options{Flatten: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tbl.Close()
+	s, errs := tbl.Session("alice", tbl.FullAccess())
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	defer s.Close()
+	h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), nil, 8)
+
+	f, err := os.Create(filepath.Join(dir, "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close() // closing it again fails with "close <host path>: file already closed"
+	h.open.Add(2)
+	r := &reader{h: h, f: f, path: "/f", start: time.Now()}
+	l := &lister{Lister: failingLister{}, h: h, path: "/d"}
+	for name, err := range map[string]error{"download": r.Close(), "listing": l.Close()} {
+		if err == nil {
+			t.Errorf("%s: closing did not fail", name)
+			continue
+		}
+		var st status
+		if !errors.As(err, &st) || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "/srv/secret") {
+			t.Errorf("%s: close error %q (%T), want a status without the host path", name, err, err)
+		}
 	}
 }
