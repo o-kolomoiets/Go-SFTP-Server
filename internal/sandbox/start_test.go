@@ -251,7 +251,7 @@ func TestStartOff(t *testing.T) {
 		}
 		got := log.String()
 		if err != nil || res.Status != want || res.Ruleset != nil || len(k.calls) != 0 ||
-			linux && !strings.HasSuffix(got, wantLog) || !linux && got != "" {
+			linux && (!strings.HasSuffix(got, wantLog) || strings.Count(got, "\n") != 1) || !linux && got != "" {
 			t.Errorf("Linux %v: %+v, %v, calls %v, log %q", linux, res, err, k.calls, got)
 		}
 	}

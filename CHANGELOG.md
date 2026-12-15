@@ -194,16 +194,31 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   uploads still open, if they had written nothing for 24 hours; such an
   upload then failed when it was closed.
 - `min_free_space` was checked only when a file was opened for writing, so
-  one upload already open could fill the filesystem, and with the audit log
-  on it and `on_error = "fail-closed"` stop service for everyone. It is now
-  checked again after each MiB an upload writes; once the free space is
-  below it, the upload's further writes are refused ("not enough free space
-  on the server", one `fs.denied`), and an upload through a temporary file
-  is discarded.
-- An RSA host key needs at least 2048 bits, as user and CA keys already
-  did; gosftpd refuses to start with a smaller one.
+  uploads already open could fill the filesystem, and with the audit log on
+  it and `on_error = "fail-closed"` stop service for everyone. It is now
+  checked again after each MiB the uploads on a filesystem write together,
+  and before every write there once a check found too little; the uploads
+  that find too little have their further writes refused ("not enough free
+  space on the server", one `fs.denied`). An upload through a temporary
+  file is discarded; a file written in place is cut where the first refused
+  write began, so a resume leaves no gap. The check at open now looks at
+  the file's directory, which can be another filesystem than the mount's
+  root.
+- **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
+  keys already did; gosftpd refuses to start with a smaller one. See
+  Upgrading.
 - With `server.landlock = "off"` the operational log says
   `landlock: not applied`, not only `server.start` in the audit log.
+
+### Upgrading
+
+- An RSA host key of fewer than 2048 bits stops the new version from
+  starting, and its `gosftpd hostkey rotate` cannot load it either. Rotate
+  to a new key with the version you run now (`gosftpd hostkey rotate`, see
+  [configuration.md](docs/configuration.md#host-keys)) before upgrading, so clients
+  learn the new key first. `ssh-keygen` has made 3072-bit RSA keys by
+  default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
+  affected.
 
 ## [0.5.0] - 2026-11-03
 

@@ -328,31 +328,6 @@ func pruneVersions(root *os.Root, dir, ext string, o VersionsOptions, now time.T
 	}
 }
 
-// checkFree refuses a new write while the mount's filesystem has less free
-// space than min_free_space. Platforms without statfs skip the check.
-func checkFree(v *view) error {
-	limit := v.opts().MinFreeSpace
-	if limit <= 0 || !StatFSSupported {
-		return nil
-	}
-	d, err := v.root.Open(".")
-	if err != nil {
-		return osError(err)
-	}
-	defer d.Close()
-	if st, err := statfs(d); lowOnSpace(st, err, limit) {
-		return ErrNoSpace
-	}
-	return nil
-}
-
-// lowOnSpace reports whether statfs found less free space than limit. A
-// filesystem that cannot report its free space (an error, or no blocks at
-// all, as FUSE filesystems without statfs) is not refused.
-func lowOnSpace(st *StatFS, err error, limit int64) bool {
-	return limit > 0 && err == nil && st.Blocks > 0 && st.BlocksAvail*st.FragmentSize < uint64(limit)
-}
-
 // removeOrphanTemp removes the temporary upload files in dir that no open
 // upload writes (left by a crash), if they are all dir contains. Clients do
 // not see them, so to them the directory is empty.

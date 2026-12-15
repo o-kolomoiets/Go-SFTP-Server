@@ -117,8 +117,9 @@ unavailable.
   leaves nothing.
 - `max_file_size` bounds every write by its end offset, so sparse writes far
   past the end are refused; `min_free_space` (1 GiB by default) refuses to
-  open files for writing on a nearly full filesystem, and stops an upload
-  that brings the free space below it (checked after each MiB written).
+  open files for writing on a nearly full filesystem, and refuses further
+  writes of the uploads open there once it is (checked after each MiB the
+  uploads on a filesystem write, then before every write while it is low).
 
 ## Limits of the protection
 

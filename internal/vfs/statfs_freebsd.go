@@ -3,7 +3,9 @@
 package vfs
 
 import (
+	"io/fs"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -29,4 +31,12 @@ func statfs(d *os.File) (*StatFS, error) {
 		ReadOnly:     st.Flags&unix.MNT_RDONLY != 0,
 		NameMax:      uint64(st.Namemax),
 	}, nil
+}
+
+// device returns the device number of the filesystem holding fi.
+func device(fi fs.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Dev
+	}
+	return 0
 }

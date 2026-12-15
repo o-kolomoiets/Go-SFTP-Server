@@ -83,7 +83,7 @@ file named.
 | … principal is the user | Met differently (ADR 0007): the user's name by default, other principals by configuration; none or an empty one refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestCertificateZeroConfig` |
 | … `force-command` refused | Met differently (ADR 0007): accepted only as `internal-sftp` or `sftp-server`, which change nothing; every other critical option refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestSFTPOnlyCommand` |
 | `max_file_size` | Met: by the end offset of every write and truncation | `internal/vfs/write.go` | `TestMaxFileSize` |
-| `min_free_space` | Met, **fixed**: checked when a file is opened for writing and again after each MiB an upload writes (it was checked only at open) | `internal/vfs/write.go`, `internal/vfs/publish.go` | `TestMinFreeSpace`, `TestMinFreeSpaceWhileWriting` |
+| `min_free_space` | Met, **fixed**: checked when a file is opened for writing, on the filesystem of its directory, and again while the uploads there write: after each MiB they write together, before every write once a check found too little (it was checked only at open, on the mount's root) | `internal/vfs/space.go`, `internal/vfs/write.go` | `TestMinFreeSpace`, `TestMinFreeSpaceWhileWriting`, `TestMinFreeSpaceShared`, `TestMinFreeSpaceSparse`, `TestMinFreeSpaceCutsAtRefusal` |
 | Atomic uploads | Met | `internal/vfs/publish.go` | `TestAtomicUpload`, `TestAtomicUploadAborted`, `TestAtomicResumeRefused` |
 | Janitor | Met, **fixed**: it removed the temporary file of an upload still open after 24 hours without a write | `internal/vfs/publish.go` | `TestCleanTemp`, `TestCleanTempKeepsOpenUploads` |
 | Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the GUI); `TestFuzzMatrices` checks that both workflows list every target |
@@ -134,7 +134,8 @@ Fixed since, in M6:
 1. **`min_free_space` did not stop an upload already open** (medium). One
    user could fill the filesystem; with the audit log on it and
    `on_error = "fail-closed"`, that stopped service for everyone. It is
-   now checked again after each MiB an upload writes.
+   now checked again while uploads write; all of them together take about
+   a MiB below the limit.
 2. **Host keys had no minimum RSA size** (low); they now need 2048 bits,
    as user and CA keys.
 3. **`landlock = "off"` wrote no line to the operational log** (low); only

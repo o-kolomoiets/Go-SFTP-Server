@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -736,21 +737,38 @@ func TestMinFreeSpace(t *testing.T) {
 	}
 }
 
+// freeSpaceFixture is shareFixture with min_free_space = 1, which the
+// tests raise on open handles to play a filesystem that fills up. It skips
+// where statfs reports no free space to compare.
+func freeSpaceFixture(t *testing.T, mod func(*MountOptions)) (*Session, string) {
+	t.Helper()
+	if !StatFSSupported {
+		t.Skip("no statfs on this platform")
+	}
+	s, share := shareFixture(t, func(o *MountOptions) {
+		o.MinFreeSpace = 1
+		mod(o)
+	})
+	d, err := os.Open(share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if st, err := statfs(d); err != nil || st.Blocks == 0 {
+		t.Skipf("statfs reports no size here: %v, %v", st, err)
+	}
+	return s, share
+}
+
 // min_free_space is checked again while an upload writes: once the
 // filesystem is below it, every further write of the upload is refused, and
 // an atomic upload is not published.
 func TestMinFreeSpaceWhileWriting(t *testing.T) {
 	t.Parallel()
 
-	if !StatFSSupported {
-		t.Skip("no statfs on this platform")
-	}
 	half := make([]byte, freeCheckBytes/2)
 	for _, atomic := range []bool{false, true} {
-		s, share := shareFixture(t, func(o *MountOptions) {
-			o.MinFreeSpace = 1 // there is a byte free when the upload opens
-			o.AtomicUploads = atomic
-		})
+		s, share := freeSpaceFixture(t, func(o *MountOptions) { o.AtomicUploads = atomic })
 		h, err := s.OpenWrite("big.bin", put)
 		if err != nil {
 			t.Fatal(err)
@@ -780,16 +798,122 @@ func TestMinFreeSpaceWhileWriting(t *testing.T) {
 			t.Errorf("the file of an upload refused for min_free_space: %v, %v", fi, err)
 		}
 	}
+}
 
-	// Without min_free_space, nothing is checked.
-	s, _ := shareFixture(t, func(o *MountOptions) { o.MinFreeSpace = 0 })
-	h, err := s.OpenWrite("big.bin", put)
+// The uploads on one filesystem share the count of bytes written since the
+// last check, and a check that finds too little makes every write there
+// check: many uploads together take about a MiB below the limit, not a MiB
+// each.
+func TestMinFreeSpaceShared(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	chunk := make([]byte, freeCheckBytes*6/10)
+	var hs []*WriteHandle
+	for _, name := range []string{"a.bin", "b.bin", "c.bin"} {
+		h, err := s.OpenWrite(name, put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close(false)
+		hs = append(hs, h)
+	}
+	if _, err := hs[0].WriteAt(chunk, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hs {
+		h.minFree = math.MaxInt64
+	}
+	// 1.2 MiB written by two uploads: the second one's write is checked.
+	if _, err := hs[1].WriteAt(chunk, 0); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("the write that passed a MiB on the filesystem: %v, want ErrNoSpace", err)
+	}
+	// Now every write there is checked, also a small one of another upload.
+	if _, err := hs[2].WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a byte while the filesystem is low: %v, want ErrNoSpace", err)
+	}
+	// So is a truncation that grows a file.
+	if err := hs[0].truncate(int64(len(chunk)) + 1); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("growing a file while the filesystem is low: %v, want ErrNoSpace", err)
+	}
+	// A check that finds enough again ends it, for new uploads too.
+	h, err := s.OpenWrite("d.bin", put)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer h.Close(false)
-	if h.minFree != 0 {
-		t.Errorf("min_free_space = 0: minFree = %d", h.minFree)
+	if _, err := h.WriteAt([]byte("x"), 0); err != nil {
+		t.Errorf("a byte once there is room again: %v", err)
+	}
+}
+
+// A sparse write counts the gap it leaves: on a filesystem without sparse
+// files, the gap takes blocks too.
+func TestMinFreeSpaceSparse(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("sparse.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	h.minFree = math.MaxInt64
+	if _, err := h.WriteAt([]byte("x"), 1<<30); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("one byte a GiB past the end: %v, want ErrNoSpace", err)
+	}
+}
+
+// Writes run at the same time on one handle: one above the refused one can
+// land first. The kept file is cut where the first refused write began, so
+// a resume from its size leaves no gap.
+func TestMinFreeSpaceCutsAtRefusal(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(o *MountOptions) { o.OnConflict = ConflictOverwrite })
+	h, err := s.OpenWrite("big.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const k = 1 << 10
+	if _, err := h.WriteAt(bytes.Repeat([]byte("a"), 512*k), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt(bytes.Repeat([]byte("c"), 32*k), 768*k); err != nil {
+		t.Fatal(err)
+	}
+	h.minFree = math.MaxInt64
+	if _, err := h.WriteAt(bytes.Repeat([]byte("b"), 256*k), 512*k); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("the write that passed a MiB: %v, want ErrNoSpace", err)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(share, "big.bin"))
+	if err != nil || !bytes.Equal(got, bytes.Repeat([]byte("a"), 512*k)) {
+		t.Errorf("kept %d bytes, want the 512 KiB before the refused write: %v", len(got), err)
+	}
+
+	// An overwrite in place cuts only what it wrote: the old file ran past
+	// the refused write.
+	old := bytes.Repeat([]byte("o"), 2*freeCheckBytes)
+	if err := os.WriteFile(filepath.Join(share, "old.bin"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err = s.OpenWrite("old.bin", OpenFlags{Write: true, Creat: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.minFree = math.MaxInt64
+	h.space.low.Store(true)
+	if _, err := h.WriteAt([]byte("n"), 0); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("an overwrite while low: %v, want ErrNoSpace", err)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(share, "old.bin")); err != nil || !bytes.Equal(got, old) {
+		t.Errorf("an overwrite in place refused for space changed the old file: %d bytes, %v", len(got), err)
 	}
 }
 

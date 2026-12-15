@@ -429,6 +429,9 @@ type registry struct {
 
 	dmu  sync.Mutex      // guards dir.refs and dirs
 	dirs map[string]*dir // open directories by path, for sharing
+
+	smu    sync.Mutex
+	spaces map[spaceKey]*space // see space.go
 }
 
 // Open validates specs and opens an os.Root for every mount. The caller
