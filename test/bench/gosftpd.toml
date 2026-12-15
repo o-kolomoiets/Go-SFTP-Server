@@ -1,0 +1,21 @@
+# gosftpd for the benchmarks (test/bench): the defaults, but for one limit.
+config_version = 1
+
+[server]
+listen = [":2022"]
+host_keys = ["/var/lib/gosftpd/ssh_host_ed25519_key"]
+host_key_auto_generate = true
+
+[limits]
+# W4 opens 32 connections from one address; the default is 16.
+max_connections_per_ip = 64
+
+[mounts.data]
+path = "/srv/data"
+
+[users.bench]
+authorized_keys_file = "/keys/id_ed25519.pub"
+access = { data = "full" }
+
+[audit]
+output = "stdout"

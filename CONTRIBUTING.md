@@ -6,22 +6,13 @@ before proposing larger changes, and open an issue first to discuss them.
 
 ## Development setup
 
-- Go 1.26.9 or newer.
-- [golangci-lint](https://golangci-lint.run/welcome/install/) v2.14 as a
-  binary (its docs advise against `go install`).
-- Other tools (govulncheck, staticcheck, gotestsum, actionlint,
-  go-licenses) live in `tools/go.mod` and run via
-  `go tool -modfile=tools/go.mod <tool>`.
-
-| Command         | What it does                                   |
-|-----------------|------------------------------------------------|
-| `make test`     | unit tests with `-race`                        |
-| `make lint`     | gofmt, go vet, golangci-lint, actionlint       |
-| `make fmt`      | apply gofumpt and goimports                    |
-| `make vuln`     | govulncheck                                    |
-| `make build`    | build `bin/gosftpd`                            |
-| `make tidy`     | `go mod tidy` for both modules                 |
-| `make generate` | man pages, completions, licenses into `out/`   |
+You need Go 1.26.9 or newer and
+[golangci-lint](https://golangci-lint.run/welcome/install/) v2.14 as a
+binary (its docs advise against `go install`); `make lint test` is what a
+pull request needs to pass locally. [docs/development.md](docs/development.md)
+has the rest: the tools, every make target, the tests and what CI runs.
+[docs/architecture.md](docs/architecture.md) explains how the code is
+organized.
 
 ## Pull requests
 

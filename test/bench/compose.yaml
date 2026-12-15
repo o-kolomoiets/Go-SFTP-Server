@@ -1,0 +1,48 @@
+# The benchmarks of ROADMAP §8.6; test/bench/run.sh drives them and sets
+# BENCH_WORK (the client key) and BENCH_BIN (the gosftpd binary). Both
+# servers and the client get 2 CPUs; the files the servers write and the
+# client reads stay in memory (tmpfs), so that a disk does not set the pace.
+name: gosftpd-bench
+
+x-limits: &limits
+  cpus: 2
+  mem_limit: 4g
+
+services:
+  openssh:
+    <<: *limits
+    build: { context: ., target: openssh }
+    volumes: ["${BENCH_WORK:?}/keys:/keys:ro"]
+    tmpfs: ["/srv/sftp/data:uid=1000,gid=1000,mode=0755,size=3g"]
+
+  gosftpd:
+    <<: *limits
+    build:
+      context: .
+      target: gosftpd
+      additional_contexts: { bin: "${BENCH_BIN:?}" }
+    volumes: ["${BENCH_WORK:?}/keys:/keys:ro"]
+    tmpfs:
+      - /srv/data:uid=1000,gid=1000,mode=0755,size=3g
+      - /var/lib/gosftpd:uid=1000,gid=1000,mode=0700,size=1m
+
+  client:
+    <<: *limits
+    build: { context: ., target: client }
+    volumes: ["${BENCH_WORK:?}/keys:/keys:ro"]
+    tmpfs: ["/work:size=3g"]
+    depends_on: [openssh, gosftpd]
+
+  openssh-memory:
+    build: { context: ., target: memory }
+    command: [bench-memory, run, "sshd*"]
+    pid: service:openssh
+    cap_add: [SYS_PTRACE]
+    depends_on: [openssh]
+
+  gosftpd-memory:
+    build: { context: ., target: memory }
+    command: [bench-memory, run, gosftpd]
+    pid: service:gosftpd
+    cap_add: [SYS_PTRACE]
+    depends_on: [gosftpd]

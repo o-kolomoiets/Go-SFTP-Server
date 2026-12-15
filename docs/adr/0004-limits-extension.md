@@ -55,3 +55,16 @@ downloads, which are the case the extension would change by default.
 - A larger `maxTxPacket` raises the memory a session can hold in flight
   (one buffer per outstanding read); that bound has to be part of the
   decision.
+
+## Revisited with the benchmarks (2026-12-15)
+
+The benchmarks of ROADMAP §8.6 ([benchmarks.md](../benchmarks.md)) measured
+both servers in containers with 2 CPUs each. OpenSSH with `sftp`'s defaults,
+where it answers the extension, was not faster than with `-B 32768 -R 64`.
+gosftpd's downloads were not faster with `-B 261120 -R 64` than with
+`-B 32768 -R 64`; its uploads with `aes128-gcm@openssh.com` were, by 65% (to
+83% of OpenSSH), and with `chacha20-poly1305@openssh.com` not. So the
+extension might help some uploads with `sftp`'s defaults, while most of the
+gap to OpenSSH is in the cost per SSH packet and per request. The decision
+stands for now; whether that gain for uploads is worth protocol code of our
+own is weighed in M6-09 (TASKS.md), after the cheaper fixes.

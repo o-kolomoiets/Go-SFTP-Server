@@ -1,0 +1,41 @@
+name: Bench
+
+# The benchmarks against OpenSSH's internal-sftp (test/bench/run.sh,
+# docs/benchmarks.md) on a GitHub-hosted runner, on demand: a run takes
+# about half an hour. The results are the run's artifact; a runner is a
+# shared machine, so docs/benchmarks.md says which numbers come from where.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs of each measurement
+        default: "5"
+      workloads:
+        description: Workloads, of w1 w2 w3 w4
+        default: w1 w2 w3 w4
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Benchmarks
+        env:
+          RUNS: ${{ inputs.runs }}
+          WORKLOADS: ${{ inputs.workloads }}
+        run: test/bench/run.sh out/bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench
+          path: out/bench

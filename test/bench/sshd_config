@@ -1,0 +1,20 @@
+# OpenSSH for the benchmarks (test/bench): the sshd_config of ROADMAP §8.6,
+# internal-sftp in a chroot, otherwise OpenSSH's defaults.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/ssh/bench_authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM no
+# W4 opens 32 connections at once; the default 10:30:100 drops some.
+MaxStartups 100
+Subsystem sftp internal-sftp
+
+Match User bench
+	ChrootDirectory /srv/sftp
+	# gosftpd shows a user with one mount its contents at /; the runs use
+	# paths relative to the start directory, the same files on both.
+	ForceCommand internal-sftp -d /data
+	AllowTcpForwarding no
+	X11Forwarding no

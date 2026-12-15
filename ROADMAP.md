@@ -186,6 +186,8 @@ Below are facts about the behavior of `x/crypto` v0.57.0, `pkg/sftp` v1.13.11, t
 
 ## 4. Target architecture
 
+The architecture as built is in [`docs/architecture.md`](docs/architecture.md) (M6); this section is the plan it started from.
+
 ### 4.1 Request flow
 
 ```mermaid
@@ -543,7 +545,7 @@ flowchart LR
 - [ ] **Fuzzing:** at least 5 targets (§8.3), `fuzz.yml` every night, crashes are committed as regression seeds.
 - [ ] **Timeout tests** via `testing/synctest` on `net.Pipe` with `testutil.AsyncConn` (M1). **Load test:** 1000 TCP connections without a handshake from a single IP.
 - [ ] **Coverage:** unit and e2e coverage is merged in binary format via `go tool covdata` (commands in §8.5); security packages have minimum thresholds (a step in the `test` job, §9.1). CI gains a `fuzz-smoke` job: 60 s per fuzz target in PRs (§8.3).
-- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`.
+- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`. ADR 0004 records it; the benchmarks of M6 show a gain only for uploads with `aes128-gcm`, weighed in the M6 performance item.
 - [ ] **ssh-audit** in CI against the `modern` profile with an ed25519 host key. **OpenSSF Scorecard** workflow (`ossf/scorecard-action` v2.4.4); actions are pinned by SHA.
 - [ ] **WinSCP:** a manual checklist in `docs/interop.md` (server on Linux, client on Windows); automation comes in M3b.
 - [ ] Refuse to run as uid 0 without `--allow-root` (exit 2 with a hint).
@@ -723,13 +725,14 @@ flowchart LR
 **Goal.** A stable product with frozen contracts, published benchmarks and a launch.
 
 - [x] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there. Tests keep it true: `TestCLISurface` pins every command and flag in a golden file, and the document is checked against the commands, the environment variables, the SFTP extensions and the image.
-- [ ] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
+- [x] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
+- [ ] Close the gaps the first measurement found (`docs/benchmarks.md`, 2026-12-15: W1 at 42–83% of OpenSSH, W2 at 3.85 times its CPU time): the scan of a user's own uploads, listings that keep every entry, fewer system calls per SSH packet and fewer allocations per request, and whether `limits@openssh.com` is worth its code for uploads (ADR 0004); then measure again, also on a GitHub-hosted runner.
 - [x] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`; the floors in `test/coverage.sh` keep the four packages there.
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are recorded in `docs/interop.md`.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
 - [ ] Self-assessment against the §7.2 checklist. If possible, request an external security review.
 - [ ] `v1.0.0-rc.1`, at least 4 weeks for feedback, then `v1.0.0`.
-- [ ] `docs/architecture.md`, `docs/development.md`.
+- [x] `docs/architecture.md`, `docs/development.md`; tests check their package table, make targets and CI jobs against the code.
 - [ ] Launch: Show HN, r/selfhosted, a PR to awesome-selfhosted, the comparison articles from §1.3; by then the README and `docs/` are in English (D19).
 
 **DoD:** all items above are done, and there are no open issues labeled `security` or `P0`. **Estimate:** 6–10 pd plus calendar time for the RC.
@@ -753,7 +756,7 @@ flowchart LR
 | 13 | Admin HTTP API (loopback or unix socket only, tokens) | uncertain / L | Only if there is real demand |
 | 14 | Releases from `release/1.N` branches (§9.6): `tag.yml` and the release guard accept a patch tag off `main` that is not the highest, and `latest` moves only for the highest stable version | low / S | Deferred by ADR 0012; needed with the first patch to an older minor |
 | 15 | The GUI manages an installed server (package, systemd unit, Docker): finds it, edits `/etc/gosftpd` with elevated rights (polkit, sudo, macOS authorization), validates, reloads, shows its status | medium / L | Moved out of M5b by ADR 0013 (Q4); planned after v0.6.0. If it is planned before 1.0, it leaves this table for a milestone of its own |
-| 16 | A crash exits with 2, as the Go runtime does after a panic, and the packaged unit does not restart on 2 (`RestartPreventExitStatus=2`, meant for configuration errors), so a crashed server stays stopped. Options: `debug.SetTraceback("crash")` with `LimitCORE=0` in the unit (a crash then ends by SIGABRT, which `Restart=on-failure` restarts), or recovering in every goroutine | medium / S | Found by the review of `docs/compatibility.md` |
+| 16 | A crash exits with 2, as the Go runtime does after a panic, and the packaged unit does not restart on 2 (`RestartPreventExitStatus=2`, meant for configuration errors), so a crashed server stays stopped. Only the goroutine of a connection recovers a panic; one in an SFTP session or in `pkg/sftp`'s workers ends the process. Options: `debug.SetTraceback("crash")` with `LimitCORE=0` in the unit (a crash then ends by SIGABRT, which `Restart=on-failure` restarts), or recovering in every goroutine | medium / S | Found by the review of `docs/compatibility.md` |
 
 ---
 

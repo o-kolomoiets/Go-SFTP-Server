@@ -44,10 +44,10 @@ updates:
         update-types: [minor, patch]
 
   # The base image's digest in packaging/docker/Dockerfile and the digests
-  # every FROM of test/packages/*.Dockerfile is pinned by (ADR 0012).
-  # test/docker/ holds scripts, no Dockerfile.
+  # every FROM of test/packages/*.Dockerfile and test/bench/Dockerfile is
+  # pinned by (ADR 0012). test/docker/ holds scripts, no Dockerfile.
   - package-ecosystem: docker
-    directories: [/packaging/docker, /test/packages]
+    directories: [/packaging/docker, /test/packages, /test/bench]
     ignore:
       # debian-12.Dockerfile and el9.Dockerfile test those releases (the
       # packages job's Debian 12 is its only systemd before 253): only
