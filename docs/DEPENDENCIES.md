@@ -8,12 +8,12 @@ A new dependency requires removing another one or revisiting this rule.
 | Module                           | Version  | Purpose                                  | Since |
 |----------------------------------|----------|------------------------------------------|-------|
 | `github.com/spf13/cobra`         | v1.10.2  | CLI                                      | M0    |
-| `golang.org/x/crypto`            | v0.60.0  | `ssh`; later `argon2`, `bcrypt`          | M1    |
+| `golang.org/x/crypto`            | v0.61.0  | `ssh`; later `argon2`, `bcrypt`          | M1    |
 | `github.com/pkg/sftp`            | v1.13.13 | SFTP `RequestServer`                     | M1    |
-| `golang.org/x/sys`               | v0.50.0  | `unix.Renameat2` (atomic no-replace rename); later `unix.Fstatfs` | M1    |
+| `golang.org/x/sys`               | v0.51.0  | `unix.Renameat2` (atomic no-replace rename); later `unix.Fstatfs` | M1    |
 | `github.com/BurntSushi/toml`     | v1.6.0   | configuration                            | M2    |
 | `github.com/spf13/pflag`         | v1.1.0   | flags of `serve` that override the file  | M2    |
-| `golang.org/x/term`              | v0.48.0  | password input without echo              | M3    |
+| `golang.org/x/term`              | v0.49.0  | password input without echo              | M3    |
 | `github.com/pires/go-proxyproto` | v0.16.0  | PROXY protocol v1 and v2 header parser (Apache-2.0); it requires Go 1.26.9 | M4    |
 | `github.com/landlock-lsm/go-landlock` | v0.11.2 | Landlock on Linux ([below](#go-landlock-and-psx)) | M4 |
 
