@@ -18,6 +18,8 @@ is in [architecture.md](architecture.md); how to propose a change is in
   benchmarks); Python 3.
 - For the desktop GUI: cgo and Qt 6's development files (`qt6-base-dev` on
   Debian and Ubuntu, `qt6-qtbase-devel` on Fedora); on macOS, Xcode 26.
+  `make`, `make test` and `make lint` include `gui/`, so they need them too;
+  `go test ./...` and `go build ./cmd/gosftpd` at the top do not.
 
 ## The repository
 
@@ -49,6 +51,7 @@ is in [architecture.md](architecture.md); how to propose a change is in
 | `make gui` | Builds `bin/gosftpd-gui`; its first build takes minutes |
 | `make gui-packages` | The GUI's deb, rpm and Arch packages, built in containers as a release builds them; about half an hour cold |
 | `make gui-macos` | The GUI's macOS app in a `.dmg`, on macOS |
+| `make clean` | Removes `bin/`, `dist/`, `out/` and `coverage/` |
 
 `make` alone runs `lint`, `test` and `build`.
 
@@ -64,8 +67,8 @@ it is not installed. They pass on Linux, macOS and Windows; the tests of
 Golden files are rewritten with `-update`, given after `-args`:
 
 ```sh
-go test ./internal/cli/ -run TestCLISurface -args -update   # the command tree
-go test ./internal/obs/ -args -update                       # the metrics output
+go test ./internal/cli/ -args -update   # the command tree, user add's output
+go test ./internal/obs/ -args -update   # the metrics output
 ```
 
 Read the diff before committing it: `cli-surface.golden` is the command
@@ -98,17 +101,20 @@ failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 |---|---|---|
 | `test/coverage.sh` | The coverage floors of ROADMAP §8.5, from the unit tests and the interop run together | CI |
 | `test/ssh-audit.sh` | The algorithms a server offers, with ssh-audit | CI, or locally with ssh-audit |
-| `test/docker/run.sh`, `test/docker/atmoz.sh` | The container image: the commands of [install.md](install.md), and atmoz/sftp's examples | CI, or locally with Docker |
-| `test/packages/run.sh` | The deb, rpm and Arch packages under systemd: install, reload, upgrade, removal | CI, or locally with Docker |
-| `test/systemd/run.sh` | The packaged unit under the host's systemd: Landlock, reloads, hooks, capabilities | CI only: it changes the system |
+| `test/docker/run.sh`, `test/docker/atmoz.sh` | The container image: the commands of [install.md](install.md), and atmoz/sftp's examples | CI; locally with the image loaded (never pulled), as a user who is not root with passwordless sudo |
+| `test/packages/run.sh` | The deb, rpm and Arch packages under systemd: install, reload, upgrade, removal | CI; it installs into the machine it runs on, so elsewhere only with `GOSFTPD_PACKAGES_TEST=1` on a throwaway machine, or through `test/packages/container.sh` in a privileged container. Both need the packages of a snapshot release |
+| `test/systemd/run.sh` | The packaged unit under the host's systemd: Landlock, reloads, hooks, capabilities | CI; elsewhere only with `GOSFTPD_SYSTEMD_TEST=1` on a throwaway machine, since it changes the system |
 | `test/gui/e2e.py` | The GUI on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
 | `test/bench/run.sh` | The benchmarks | Locally, or the Bench workflow |
 
-The Go tests in `test/docs` keep the documentation true: they run the
-command blocks of [install.md](install.md) through `test/docs/run-block.sh`
-in CI, and check [compatibility.md](compatibility.md), this document and
-[architecture.md](architecture.md) against the code. `test/release` tests
-the scripts the release workflows run.
+The Go tests in `test/docs` check parts of the documentation against the
+code: `test/docs/run-block.sh`, which the image and package tests and the
+release workflows use to run the command blocks of
+[install.md](install.md), and the blocks they name;
+[compatibility.md](compatibility.md); the package table of
+[architecture.md](architecture.md) (names and imports); and in this
+document, the make targets and the CI jobs (names, not descriptions).
+`test/release` tests the scripts the release workflows run.
 
 ## CI
 
@@ -118,7 +124,7 @@ required check.
 | Job | What it checks |
 |---|---|
 | `lint` | gofmt, `go vet`, `go mod tidy`, golangci-lint, actionlint, a FreeBSD cross-build, the systemd files |
-| `test` | The unit tests on Linux (amd64 and arm64), macOS and Windows, with Go 1.26 and 1.27; with the race detector, the sandbox tests without cgo, a reload during a 1 GiB upload |
+| `test` | The unit tests on Linux (amd64 and arm64), macOS (Intel) and Windows, with Go 1.26 and 1.27; with the race detector except on Windows; the sandbox tests without cgo; a reload during a 1 GiB upload |
 | `min-go` | The build with the Go version `go.mod` names, the oldest it allows |
 | `interop` | `test/interop/run.sh`, with OpenSSH 9.6p1 and 10.6p1 |
 | `systemd` | `test/systemd/run.sh` |
@@ -130,13 +136,13 @@ required check.
 | `docker` | The image on amd64 and arm64 (`test/docker`) |
 | `packages` | The packages (`test/packages`) |
 | `vuln` | govulncheck |
-| `gui` | The GUI's module: `go mod tidy`, `go vet`, the tests, the end-to-end test, govulncheck |
-| `gui-changes` | Whether the next two jobs run: when the GUI, its packaging or the workflow changed, and on `main` |
+| `gui` | The GUI's module: `go mod tidy`, `go vet`, golangci-lint, the tests, the end-to-end test, govulncheck |
+| `gui-changes` | Whether the four jobs below run: on `main`, and when a change touches the GUI, its packaging, `internal/version`, the Makefile, `ci.yml`, the GUI's release scripts, or a `go.mod` or `go.sum` of gosftpd or the tools |
 | `gui-packages-build` | The GUI's Linux packages, built twice from two checkouts |
 | `gui-packages` | The two builds give the same packages; each is installed on a fresh system of its kind |
 | `gui-macos` | The macOS app, built and checked |
 | `gui-release-checks` | The release's checks of the GUI's files, on this run's |
-| `ci-ok` | That every job above passed or was skipped as planned |
+| `ci-ok` | That every job above passed or was skipped |
 
 The other workflows:
 
@@ -147,7 +153,7 @@ The other workflows:
 | `scorecard.yml` | Weekly | OpenSSF Scorecard |
 | `bench.yml` | On demand | The benchmarks on a GitHub-hosted runner |
 | `tag.yml` | On demand | Checks a version and tags `main` with it, which starts the release |
-| `release.yml` | On a tag | The release ([release-checklist.md](release-checklist.md)) |
+| `release.yml` | Started by `tag.yml` on the tag | Builds, signs and checks the release, as a draft ([release-checklist.md](release-checklist.md)) |
 | `verify-release.yml` | On a published release | The verification commands of [install.md](install.md) against it |
 
 ## Conventions
@@ -157,7 +163,8 @@ The other workflows:
   (Unreleased) and the log in `TASKS.md`; a decision that others will ask
   about gets an ADR in `docs/adr/`.
 - Each `.go` file starts with `// SPDX-License-Identifier: Apache-2.0`.
-- Commit messages and pull request titles follow Conventional Commits.
+- Pull request titles follow Conventional Commits (`feat:`, `fix:`,
+  `docs:`, `test:` …), as CONTRIBUTING.md asks.
 - A new dependency follows the rules of [DEPENDENCIES.md](DEPENDENCIES.md).
 - Errors that reach a client never name a host path; the audit log names
   only virtual paths.

@@ -24,14 +24,15 @@ it is so is in the [design decisions](adr/), named here by number.
 | `internal/obs` | Metrics and health checks on the admin listener (ADR 0009) | none |
 | `internal/hooks` | Exec hooks and webhooks for file events (ADR 0010) | `obs` |
 | `internal/sandbox` | Landlock on Linux (ADR 0011): the rules from the configuration, applied after start, and the check of a reloaded configuration against them | `auth`, `config`, `hostkey`, `vfs` |
-| `internal/sdnotify` | `sd_notify(3)` to systemd: ready, stopping, more time to stop | none |
+| `internal/sdnotify` | `sd_notify(3)` to systemd: ready, reloading and reloaded, stopping, more time to stop | none |
 | `internal/version` | The version, commit and date the binary was built with | none |
 | `internal/testutil` | Helpers for tests only | none |
 
 `config` imports the packages whose input it builds; none of them imports
 `config` back, except `atmoz` and `sandbox`, which read a whole
-configuration. The table is checked against the code by
-`TestArchitecturePackages` (`test/docs`).
+configuration. `TestArchitecturePackages` (`test/docs`) checks that the
+table lists every package and the imports each one has; the descriptions
+are not checked.
 
 The main dependencies outside the standard library are
 `golang.org/x/crypto/ssh` (the SSH protocol), `github.com/pkg/sftp` v1 (the
@@ -52,8 +53,11 @@ SFTP protocol, ADR 0003), `github.com/BurntSushi/toml`, `github.com/spf13/cobra`
    listener) and the hook dispatcher, still without hooks, and creates the
    `server.Server`.
 5. It binds the SSH listeners and the admin listener.
-6. It applies Landlock, now that everything it opens at start is open and
-   nothing runs yet (ADR 0011); then the hooks start.
+6. The sandbox step (ADR 0011), now that everything it opens at start is
+   open and nothing runs yet: it clears ambient capabilities and applies
+   Landlock. Landlock is not applied while exec hooks are configured, on a
+   kernel with only Landlock ABI 1, or when a rule would be on `/`; the
+   `server.start` event says which. Then the hooks start.
 7. It writes `server.start` and starts the background work: the clean-up of
    old temporary uploads, the watch on host certificates, the reload loop
    and the probe that brings a failing audit log back. Then each listener
@@ -71,10 +75,13 @@ second signal stops at once.
 
 `internal/server/server.go`, per connection:
 
-1. **Accept.** The accept loop admits or refuses without I/O: bans,
+1. **Accept.** The accept loop admits or refuses without I/O: every
+   connection while the audit log is failing (fail-closed), then bans,
    `max_connections`, `max_connections_per_ip` and
-   `max_preauth_connections`. A refused connection is closed before the
-   handshake. An admitted one gets a goroutine.
+   `max_preauth_connections`. For a trusted proxy, the ban and the per-IP
+   limit apply to the client its PROXY header names, once the header is
+   read. A refused connection is closed before the handshake. An admitted
+   one gets a goroutine.
 2. **Handshake.** Under `handshake_timeout`: the PROXY protocol header from
    a trusted proxy, then `ssh.NewServerConn` with the algorithms of
    `crypto_policy` and `auth`'s callbacks. The callbacks only look up; the
@@ -93,37 +100,54 @@ second signal stops at once.
    that reads through `sftpd.Gate`. When the client ends the session, the
    server sends `exit-status` and writes `session.end`.
 
-A panic while serving a connection is recovered and logged; the connection
-closes.
+A panic in the connection's own goroutine (handshake, login, the channel
+loop) is recovered and logged, and the connection closes. Sessions and
+`pkg/sftp`'s workers run in other goroutines, where nothing recovers: a
+panic there ends the process, with exit status 2 (ROADMAP backlog,
+item 16).
 
 ## A request
 
-1. `pkg/sftp` reads and decodes the packet. `sftpd.Gate` sits between it
-   and the channel and holds a request that uses a handle until the OPEN or
-   CLOSE before it is answered: `pkg/sftp` v1 would race on it otherwise.
-2. `sftpd.Handler` passes the request to `vfs.Session` and refuses open
-   handles beyond `max_open_handles`.
-3. `vfs` resolves the virtual path (`/mount/path`) to a mount and the user's
-   permission on it, and does the operation through the mount's `os.Root`,
-   so that no path leaves the mount, symlinks included. Uploads follow the
-   mount's conflict policy, and with `atomic_uploads` go through a
-   temporary file.
+1. `sftpd.Gate` reads each packet from the channel before `pkg/sftp` does.
+   It holds an OPEN or OPENDIR until every earlier request is answered, and
+   a request that uses a handle until the latest OPEN, OPENDIR or CLOSE is
+   answered: `pkg/sftp` v1 would race on them otherwise.
+2. `pkg/sftp` decodes the packet and calls `sftpd.Handler`, which refuses
+   open handles beyond `max_open_handles`, and uploads and file commands
+   while the audit log is failing, and passes the request to `vfs.Session`.
+3. `vfs` resolves the virtual path to a mount and the user's permission on
+   it: `/mount/path`, or `/path` for a user with one mount (`flatten`, on by
+   default). It does the operation through the mount's `os.Root`, so that
+   no path leaves the mount, symlinks included. Uploads follow the mount's
+   conflict policy, and go through a temporary file with `atomic_uploads`
+   and under `on_conflict = "version"`.
 4. `vfs` returns errors of its own; `sftpd` maps them to SFTP status codes
    with fixed messages, which never name a host path.
-5. Each operation writes an audit event, counts in the metrics and hands
-   file events to the hooks, which run them in workers of their own.
+5. The operation writes an audit event when its category is in
+   `audit.events` (listings and stats are not, by default; statvfs and
+   realpath never are), counts in the metrics and hands file events to the
+   hooks, which run them in workers of their own.
 
 ## Reload
 
-SIGHUP runs the reload loop (`internal/cli/reload.go`, ADR 0005). It
-reopens the audit log, then reads and checks the configuration again;
-anything that fails keeps the running configuration. Settings that change
-only at restart are kept and named in the `server.reload` event. The new
+SIGHUP runs the reload loop (`internal/cli/reload.go`, ADR 0005); under
+`--ephemeral` and in atmoz mode it is only logged. The loop tells systemd it
+is reloading, reopens the audit log, then reads and checks the
+configuration again. An invalid configuration keeps the running one; parts
+that cannot be used are handled one by one: host keys that cannot be loaded
+keep the running keys, a mount that cannot be opened becomes unavailable,
+and a broken hook is left out. Settings that change only at restart keep
+their running values and are named in the `server.reload` event. The new
 configuration becomes a new snapshot in `server.Server`: new connections
 and every authentication attempt use it, logged-in connections keep theirs,
 and with `disconnect_revoked` those whose login it would refuse are closed.
-Under Landlock, a reload that would need a path outside the rules applied at
-start fails (`sandbox.Ruleset`).
+
+Under Landlock, the rules applied at start are not computed again
+(`sandbox.Ruleset`); the new configuration is checked against them and
+changed to what can be served: a mount the rules do not cover is left out
+as unavailable, a new `audit.output` keeps the running one, exec hooks are
+left out, and other uncovered keys are named as needing a restart. Only an
+`include` or `auth.revoked_keys_file` outside the rules fails the reload.
 
 ## Security boundaries
 
@@ -132,8 +156,9 @@ start fails (`sandbox.Ruleset`).
 - **Paths** go only through an `os.Root` per mount; names starting with
   `.gosftpd-` are reserved for gosftpd's own files.
 - **The protocol** offers nothing but the `sftp` subsystem.
-- **The process** refuses to run as root unless told, confines itself with
-  Landlock on Linux, and the packaged systemd unit adds its own sandboxing.
+- **The process** refuses to run as root unless told, and on Linux
+  confines itself with Landlock where it can (see step 6 above); the
+  packaged systemd unit adds its own sandboxing.
 
 The threat model and what each measure covers are in
 [security.md](security.md) and [threat-model.md](security/threat-model.md).

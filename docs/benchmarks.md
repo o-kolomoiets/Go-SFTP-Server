@@ -50,9 +50,9 @@ Intel Xeon at 2.10 GHz, 4 vCPUs, 15.7 GiB, Linux 6.18, Docker 29.9 with
 cgroup v1; gosftpd at `206dd67` (v0.5.0 and 122 commits) with Go 1.26.9.
 Raw data: [results.csv](benchmarks/2026-12-15-cloud-vm/results.csv),
 [environment.txt](benchmarks/2026-12-15-cloud-vm/environment.txt). The
-spread between runs of one measurement was up to 31% of its median (from
-the slowest to the fastest run): a shared machine, so a difference under
-about 20% is not a finding.
+spread between runs of one measurement was up to 31% of its median for
+the time and 35% for the memory (from the lowest to the highest run): a
+shared machine, so a difference under about 20% is not a finding.
 
 **W1**, one 1 GiB file (ratios are gosftpd / OpenSSH):
 
@@ -81,16 +81,16 @@ about 20% is not a finding.
 | W4, 32 downloads | 700.6 | 551.4 | 0.79 | 2.28 | 2.90 | 4.25 | 4.40 | 1.04 | 106.3 | 72.6 |
 
 **Memory with no connection** (RSS): OpenSSH 7.6 MiB, gosftpd 11.5 MiB
-after its start and 20.2 MiB one second after the last workload; the Go
+after its start and 20.2 MiB a few seconds after the last workload; the Go
 runtime returns freed memory to the system over the following minutes.
 
 ## Against the targets
 
-| Target (ROADMAP §8.6, §10) | On this machine |
+| Target (ROADMAP §8.6, §11.1) | On this machine |
 |---|---|
 | W1: at least 80% of OpenSSH's throughput in (b) and (c) | Not met: 42–58%, except uploads with `aes128-gcm` in (c), 83% |
 | W2: at most twice OpenSSH's CPU time | Not met: 3.85 times |
-| Idle RSS at most 20 MB | Met after the start (11.5 MiB); 20.2 MiB right after the workloads |
+| Idle RSS at most 20 MB | Met after the start (11.5 MiB, 12.1 MB); not right after the workloads (20.2 MiB, 21.2 MB) |
 
 Where gosftpd is ahead: with 32 clients at once (W4) it uploaded 1.75 times
 as fast as OpenSSH with less than half its CPU time and less memory, as one
@@ -107,9 +107,10 @@ and W2.
   the uploads (one status answer per 32 KiB written) and 25% of the
   downloads. OpenSSH buffers what it sends and writes several packets at
   once.
-- **Allocation.** `pkg/sftp` allocates a new buffer for every READ (9% of the
-  downloads' CPU) and the garbage collector follows; its `WithRSAllocator`
-  option, which reuses the buffers, is marked experimental and not used.
+- **Allocation.** `pkg/sftp` allocates a new buffer for every packet it
+  reads and for the data of every READ (9% of the downloads' CPU), and the
+  garbage collector follows; its `WithRSAllocator` option, which reuses the
+  buffers, is marked experimental and not used.
 - **Handing requests between goroutines.** `pkg/sftp` passes every request
   to a worker goroutine and its answer back; waking goroutines took about
   20% of W2's CPU.
@@ -119,9 +120,10 @@ and W2.
   entry: 12% of W2's CPU. And a directory listing keeps every entry it has
   sent until the client closes it, because `pkg/sftp` asks for entries by
   their offset from the start: W3's 58 MiB.
-- **Larger requests** (`limits@openssh.com`, ADR 0004) help only uploads:
-  gosftpd's uploads were 65% faster in (c) than in (b), its downloads were
-  not; OpenSSH with its defaults (a) was not faster than (b) here.
+- **Larger requests** (`limits@openssh.com`, ADR 0004) helped only uploads
+  with `aes128-gcm`: 65% faster in (c) than in (b), the measurement with the
+  widest spread. With `chacha20-poly1305` they did not, nor did they help
+  downloads; OpenSSH with its defaults (a) was not faster than (b) here.
 
 The work these findings ask for is M6-09 in [TASKS.md](../TASKS.md): it
 changes the server, so it comes after v0.6.0, and the benchmarks run again

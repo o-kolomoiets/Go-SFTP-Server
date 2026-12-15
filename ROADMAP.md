@@ -545,7 +545,7 @@ flowchart LR
 - [ ] **Fuzzing:** at least 5 targets (§8.3), `fuzz.yml` every night, crashes are committed as regression seeds.
 - [ ] **Timeout tests** via `testing/synctest` on `net.Pipe` with `testutil.AsyncConn` (M1). **Load test:** 1000 TCP connections without a handshake from a single IP.
 - [ ] **Coverage:** unit and e2e coverage is merged in binary format via `go tool covdata` (commands in §8.5); security packages have minimum thresholds (a step in the `test` job, §9.1). CI gains a `fuzz-smoke` job: 60 s per fuzz target in PRs (§8.3).
-- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`. ADR 0004 records it; the benchmarks of M6 show a gain for uploads only, weighed in the M6 performance item.
+- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`. ADR 0004 records it; the benchmarks of M6 show a gain only for uploads with `aes128-gcm`, weighed in the M6 performance item.
 - [ ] **ssh-audit** in CI against the `modern` profile with an ed25519 host key. **OpenSSF Scorecard** workflow (`ossf/scorecard-action` v2.4.4); actions are pinned by SHA.
 - [ ] **WinSCP:** a manual checklist in `docs/interop.md` (server on Linux, client on Windows); automation comes in M3b.
 - [ ] Refuse to run as uid 0 without `--allow-root` (exit 2 with a hint).
@@ -756,7 +756,7 @@ flowchart LR
 | 13 | Admin HTTP API (loopback or unix socket only, tokens) | uncertain / L | Only if there is real demand |
 | 14 | Releases from `release/1.N` branches (§9.6): `tag.yml` and the release guard accept a patch tag off `main` that is not the highest, and `latest` moves only for the highest stable version | low / S | Deferred by ADR 0012; needed with the first patch to an older minor |
 | 15 | The GUI manages an installed server (package, systemd unit, Docker): finds it, edits `/etc/gosftpd` with elevated rights (polkit, sudo, macOS authorization), validates, reloads, shows its status | medium / L | Moved out of M5b by ADR 0013 (Q4); planned after v0.6.0. If it is planned before 1.0, it leaves this table for a milestone of its own |
-| 16 | A crash exits with 2, as the Go runtime does after a panic, and the packaged unit does not restart on 2 (`RestartPreventExitStatus=2`, meant for configuration errors), so a crashed server stays stopped. Options: `debug.SetTraceback("crash")` with `LimitCORE=0` in the unit (a crash then ends by SIGABRT, which `Restart=on-failure` restarts), or recovering in every goroutine | medium / S | Found by the review of `docs/compatibility.md` |
+| 16 | A crash exits with 2, as the Go runtime does after a panic, and the packaged unit does not restart on 2 (`RestartPreventExitStatus=2`, meant for configuration errors), so a crashed server stays stopped. Only the goroutine of a connection recovers a panic; one in an SFTP session or in `pkg/sftp`'s workers ends the process. Options: `debug.SetTraceback("crash")` with `LimitCORE=0` in the unit (a crash then ends by SIGABRT, which `Restart=on-failure` restarts), or recovering in every goroutine | medium / S | Found by the review of `docs/compatibility.md` |
 
 ---
 
