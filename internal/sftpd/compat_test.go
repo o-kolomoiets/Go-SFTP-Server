@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,15 +98,18 @@ func TestCompatibilityExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	documented := regexp.MustCompile("`([a-z-]+@openssh\\.com)`").FindAllStringSubmatch(string(b), -1)
+	// The list after "It advertises these extensions:", up to the SSH item.
+	_, list, ok := strings.Cut(string(b), "advertises these extensions:\n")
+	list, _, _ = strings.Cut(list, "\n- **SSH:**")
+	if !ok {
+		t.Fatal("docs/compatibility.md lists no extensions")
+	}
 	var want []string
-	for _, m := range documented {
+	for _, m := range regexp.MustCompile("(?m)^ +- `([^`]+)`").FindAllStringSubmatch(list, -1) {
 		if m[1] == "statvfs@openssh.com" && !vfs.StatFSSupported {
 			continue
 		}
-		if !slices.Contains(want, m[1]) {
-			want = append(want, m[1])
-		}
+		want = append(want, m[1])
 	}
 	got := advertised(t)
 	slices.Sort(got)

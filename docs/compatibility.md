@@ -25,14 +25,20 @@ Only the latest minor release gets fixes.
 
 From 1.0, a minor or patch release does not remove, rename or change the
 meaning of anything this section lists. A **major** release may, after a
-[deprecation](#deprecation). Each subsection names the document that
-describes the interface in full.
+[deprecation](#deprecation). Where another document describes an
+interface in full, its subsection links to it.
+
+A minor release may add to these interfaces. A patch release only fixes,
+apart from the [security exceptions](#security-exceptions).
 
 ### Command line
 
-The commands, their arguments and their flags: names, value types and
-meaning. `gosftpd COMMAND --help` and the man pages that releases ship
-describe each one.
+Stable:
+- the commands and their arguments;
+- their flags: names, value types, defaults and meaning.
+
+`gosftpd COMMAND --help` and the man pages that releases ship describe
+each one.
 
 | Command | Reference |
 |---|---|
@@ -52,16 +58,17 @@ describe each one.
 | `gosftpd hostkey show` | [configuration.md](configuration.md#host-keys) |
 | `gosftpd hostkey rotate` | [configuration.md](configuration.md#rotation) |
 | `gosftpd healthcheck` | [metrics.md](metrics.md#gosftpd-healthcheck) |
-| `gosftpd version` | this document, [below](#output-for-programs) |
+| `gosftpd version` | [Output for programs](#output-for-programs) |
+| `gosftpd help` | `--help` of each command |
 
 Also stable:
-- `gosftpd` with atmoz/sftp user specs as arguments ([Atmoz mode](configuration.md#atmoz-mode)) and the spec grammar `USER:PASS[:e][:UID[:GID[:DIR[,DIR]...]]]`;
-- `gosftpd completion bash|zsh|fish|powershell`;
-- `gosftpd help`.
+- `gosftpd` with atmoz/sftp user specs as arguments ([Atmoz mode](configuration.md#atmoz-mode)), and the spec grammar `USER:PASS[:e][:UID[:GID[:DIR[,DIR]...]]]`;
+- `gosftpd completion bash|zsh|fish|powershell`.
 
 The test `TestCLISurface` keeps every command, its usage line and its
-flags in [`internal/cli/testdata/cli-surface.golden`](../internal/cli/testdata/cli-surface.golden),
-so that no change to the command line goes unnoticed in a review.
+flags, with their types and defaults, in
+[`internal/cli/testdata/cli-surface.golden`](../internal/cli/testdata/cli-surface.golden).
+A change to the command line therefore shows in review.
 
 ### Exit codes
 
@@ -69,10 +76,22 @@ so that no change to the command line goes unnoticed in a review.
 |---|---|
 | 0 | Success. |
 | 1 | A runtime error. |
-| 2 | Invalid usage or configuration. systemd does not restart a service that exits with it (`RestartPreventExitStatus=2`). |
+| 2 | Invalid usage or configuration, or a file system error, such as a mount that cannot be opened. |
 
 `gosftpd healthcheck` exits with 0 or 1 only, a usage error included:
 Docker reserves 2.
+
+A crash also exits with 2, since the Go runtime exits that way after a
+panic. The packaged unit does not restart a service that exits with 2
+(`RestartPreventExitStatus=2`), so after a crash it stays stopped. A fix
+is planned in the ROADMAP's backlog, item 16.
+
+### Signals
+
+| Signal | Effect |
+|---|---|
+| SIGHUP | Reloads the configuration and reopens the audit log file ([Reload](operations.md#reload)). The atmoz and ephemeral modes ignore it. |
+| SIGTERM, SIGINT | Stop: new connections are refused, and open ones may finish within `server.shutdown_timeout` ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)). A second one stops at once. |
 
 ### Output for programs
 
@@ -84,7 +103,8 @@ fields it does not know.
   - `version`;
   - `go_version` (such as `go1.27.1`);
   - `platform` (such as `linux/amd64`);
-  - `commit` and `date`, present in release builds;
+  - `commit` and `date`, present when the build records them, as
+    release builds do;
   - `modified`, present and `true` for a build from a changed tree.
 - [`gosftpd config show --json`](configuration.md#config-show---json).
 - `gosftpd user list --json` ([Commands](configuration.md#commands)).
@@ -93,6 +113,11 @@ fields it does not know.
 - `gosftpd serve --ephemeral`: the line of connection details ([Ephemeral mode](configuration.md#ephemeral-mode)).
 - The TOML block that `gosftpd user add` prints without `--write`: a
   `[users.NAME]` table that the configuration of the same version accepts.
+- `gosftpd user hash-password`: one line, the hash in PHC format.
+- `gosftpd hostkey generate`: one line, the fingerprint and the file.
+- `gosftpd config example`: a configuration whose key placeholder starts
+  with `<paste your public key`, as the [Quickstart](quickstart.md)'s
+  `sed` expects.
 - The audit log; see [Audit log](#audit-log).
 
 Not covered: text meant for people. That is help, the banner, messages
@@ -101,7 +126,7 @@ and warnings, and the operational log on stderr, apart from the `time`,
 
 ### Environment variables
 
-gosftpd reads:
+gosftpd's own variables:
 
 | Variable | Meaning |
 |---|---|
@@ -109,27 +134,49 @@ gosftpd reads:
 | `GOSFTPD_LISTEN` | The listen addresses, comma-separated. |
 | `GOSFTPD_LOG_LEVEL`, `GOSFTPD_LOG_FORMAT` | The operational log. |
 | `SFTP_USERS` | atmoz/sftp user specs ([migrate-from-atmoz.md](migrate-from-atmoz.md)). |
-| `GOSFTPD_ATMOZ_IMAGE` | Set to `1` in the container image: where atmoz mode looks for its files. |
 | `NOTIFY_SOCKET` | systemd's notification socket: gosftpd reports readiness, reloads and stopping (`Type=notify-reload`). |
 
-A hook's program gets `GOSFTPD_EVENT`, `GOSFTPD_USER`, `GOSFTPD_MOUNT`,
-`GOSFTPD_PATH`, `GOSFTPD_HOST_PATH`, `GOSFTPD_CONN_ID`,
-`GOSFTPD_FINAL_PATH` and `GOSFTPD_TARGET_PATH`, as
-[hooks.md](hooks.md#exec) describes.
+A hook's program gets these variables and no others, as
+[hooks.md](hooks.md#exec) describes:
+- `PATH`, gosftpd's own without empty or relative entries;
+- `GOSFTPD_EVENT`, `GOSFTPD_USER`, `GOSFTPD_MOUNT`, `GOSFTPD_PATH`,
+  `GOSFTPD_HOST_PATH` and `GOSFTPD_CONN_ID`;
+- for uploads and renames, `GOSFTPD_FINAL_PATH`;
+- for renames, `GOSFTPD_TARGET_PATH`.
+
+gosftpd also reads, as their usual meaning says:
+- `HOME`, and `XDG_CONFIG_HOME` on Linux: the user config directory, for
+  the configuration and the state directory;
+- `USER`: the default user of `gosftpd init`;
+- `TMPDIR`: where `serve --ephemeral` makes its directory;
+- `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`:
+  webhooks ([hooks.md](hooks.md#webhook));
+- on Windows, `AppData`, `PATHEXT` and `SystemRoot`.
+
+Not covered:
+- `GOSFTPD_ATMOZ_IMAGE`, which the container image sets to mark itself. It
+  may change with the image.
+- `GOCOVERDIR` and `SOURCE_DATE_EPOCH`, which only builds and tests use.
 
 ### Configuration
 
 Configuration schema 1, `config_version = 1`, is stable:
 - every key in [configuration.md](configuration.md), its type, its
   default and its meaning;
-- the search order for the file and the precedence of flags, environment,
-  file and defaults ([Where the file comes from](configuration.md#where-the-file-comes-from));
+- the search order for the file, and the precedence of flags,
+  environment, file and defaults ([Where the file comes from](configuration.md#where-the-file-comes-from));
 - the `include` patterns and the files `user add --write` writes in
   `users.d/`.
+
+Every 1.x version accepts `config_version = 1`.
 
 A minor release may add keys. gosftpd refuses a key it does not know, so
 a configuration that uses a new key needs at least the version that added
 it. An older version is never promised to accept a newer configuration.
+
+A minor release does not change the default of a key that decides what
+happens to files: `on_conflict`, `atomic_uploads`, `umask` and the others
+in [`[defaults]`](configuration.md#defaults).
 
 ### Audit log
 
@@ -148,12 +195,20 @@ retyping a field takes schema 2; see [Deprecation](#deprecation).
 ### Metrics and the admin listener
 
 Stable:
-- the metric names, types and label names in [metrics.md](metrics.md);
-- the endpoints `/healthz`, `/readyz` and `/metrics`, and the status
-  codes [metrics.md](metrics.md) gives for them.
+- the metric names, types and labels in [metrics.md](metrics.md);
+- the endpoints `/healthz`, `/readyz` and `/metrics`, their status codes,
+  and the words `/readyz` answers with ([metrics.md](metrics.md)).
 
-A minor release may add metrics, labels and label values. `/debug/pprof/`
-exists only in a binary built with the `pprof` tag and is not covered.
+A minor release may:
+- add metrics;
+- add label values;
+- add a label, but only to a metric it adds, since a new label on an
+  existing metric breaks queries that match on its labels.
+
+Not covered:
+- the buckets of histograms;
+- `/debug/pprof/`, which exists only in a binary built with the `pprof`
+  tag.
 
 ### Hooks
 
@@ -179,43 +234,50 @@ receiver sees:
 
 ### Files in the mounts
 
-- Temporary upload files are named `.gosftpd-*.part`. Clients can
-  neither see nor use such names, and gosftpd removes those older than a
-  day.
-- Versions (`on_conflict = "version"`) go under `versions.dir`, by default
-  `.versions`, as `<file's path>/<stem>.<UTC time>[-N]<ext>`. The time
-  format is `20060102T150405Z`, so names sort by time.
-- The default `rename_template` is `{stem} ({n}){ext}`.
-- A minor release does not change the default of a key that decides what
-  happens to files: `on_conflict`, `atomic_uploads`, `umask` and the
-  others in [`[defaults]`](configuration.md#defaults).
+- **Reserved names.** A name that starts with `.gosftpd-`, in any case, is
+  reserved: clients can neither see nor use one.
+- **Temporary uploads.** These are `.gosftpd-*.part` files next to their
+  target. gosftpd removes those not changed for a day, in writable mounts,
+  at start and then every six hours.
+- **Versions** (`on_conflict = "version"`). They go under `versions.dir`,
+  by default `.versions`, as `<file's path>/<stem>.<UTC time>[-N]<ext>`.
+  The time has the format `20060102T150405Z`. `-N` tells apart versions
+  made in the same second, and a long stem is shortened.
+- **Rename template.** The default `rename_template` is `{stem} ({n}){ext}`.
 
 ### State directory
 
-The state directory holds only host keys. Bans, stat redirects and uploads
-in progress live in memory; [operations.md](operations.md#backups-and-restore)
-says what a backup needs.
-- The packages and the image keep it at `/var/lib/gosftpd`.
-- Elsewhere it is `<user config dir>/gosftpd`.
+The state directory holds the host keys that gosftpd generates and finds
+by default:
+- **Packages and the image.** The packaged configuration and the image's
+  atmoz mode use `/var/lib/gosftpd`.
+- **Elsewhere.** It is `<user config dir>/gosftpd`, unless `--state-dir`
+  names another. That directory is also the last place gosftpd looks for
+  a configuration file.
 
 Files:
-- `ssh_host_ed25519_key` (0600) and `ssh_host_ed25519_key.pub` (0644);
+- `ssh_host_ed25519_key` (0600) and `ssh_host_ed25519_key.pub` (0644), and
+  `ssh_host_ecdsa_key` or `ssh_host_rsa_key` from `hostkey generate --type`;
 - during a rotation, `KEY.next` and `KEY.old`, each with its `.pub`;
-- a host certificate, `KEY-cert.pub`.
+- host certificates, `KEY-cert.pub`, `KEY.next-cert.pub` and
+  `KEY.old-cert.pub`;
+- `.KEY.tmp-*`, which an interrupted write can leave behind.
 
-A version that changes this layout migrates it at start and says so in
-the CHANGELOG.
+Bans and stat redirects live in memory.
+[operations.md](operations.md#backups-and-restore) says what a backup
+needs. A version that adds a file to this directory or changes its layout
+migrates it at start and says so in the CHANGELOG.
 
 ### Container image
 
-`ghcr.io/o-kolomoiets/gosftpd`, tagged `vX.Y.Z`, with `latest` on the
-highest stable release.
+`ghcr.io/o-kolomoiets/gosftpd`, tagged `vX.Y.Z`. The tag `latest` names
+the highest stable version.
 
 | What | Value |
 |---|---|
 | The binary and entrypoint | `/usr/bin/gosftpd`, command `serve` |
 | The user | `65532:65532` |
-| The ports | `2022` (SFTP), `9090` (the admin listener, when configured) |
+| The ports | `2022` for SFTP; `9090` for the admin listener, which is off until `metrics.listen` is set |
 | The configuration | `/etc/gosftpd/config.toml` |
 | The state directory | `/var/lib/gosftpd` |
 | The data | `/srv/sftp` |
@@ -227,55 +289,73 @@ and [migrate-from-atmoz.md](migrate-from-atmoz.md).
 
 ### Linux packages
 
-The deb, rpm and Arch packages named `gosftpd` install these
+The deb, rpm and Arch packages named `gosftpd` provide these
 ([What goes where](install.md#what-goes-where)):
 - the binary `/usr/bin/gosftpd`;
-- the unit `gosftpd.service`;
+- the unit `gosftpd.service`, and the sysusers and tmpfiles files
+  `gosftpd.conf` under `/usr/lib`;
 - the system user and group `gosftpd`;
 - the configuration `/etc/gosftpd/config.toml` and `/etc/gosftpd/users.d/`;
-- the state directory `/var/lib/gosftpd`;
+- the state directory `/var/lib/gosftpd`, which systemd creates at the
+  first start;
 - the audit log directory `/var/log/gosftpd`;
 - the data directory `/srv/sftp`.
 
-Your drop-ins in `/etc/systemd/system/gosftpd.service.d/` stay yours.
+Files of the same name in `/etc` keep overriding them. The drop-ins you
+add in `/etc/systemd/system/gosftpd.service.d/` stay yours. The package
+manages only `legacy-notify.conf` there, for
+[systemd before 253](install.md#systemd-before-253).
+
+The unit's sandboxing options may change in any release.
 
 ### Releases
 
 These stay as they are, so that the commands in
 [Verify a release](install.md#verify-a-release) keep working:
-- the names of the release files;
-- `checksums.txt` and its signature bundle;
-- the build provenance;
+- the archives `gosftpd_VERSION_OS_ARCH.tar.gz`;
+- `checksums.txt`, which lists every release file, and its signature
+  bundle `checksums.txt.sigstore.json`;
+- the build provenance, `gosftpd_VERSION.intoto.jsonl`;
 - the signing identity.
+
+The names of the packages follow their formats' conventions and are
+listed in `checksums.txt`.
 
 ## Not covered
 
-- The Go packages: all of them are under `internal/`.
-- The desktop GUI, `gosftpd-gui`: its window and its own settings file. It
-  ships with its own gosftpd, so it depends on none of the above across
-  versions.
-- Text meant for people (see [Output for programs](#output-for-programs)),
+- **The Go packages.** All of them are under `internal/`.
+- **The desktop GUI,** `gosftpd-gui`: its window and its own settings
+  file.
+- **Text meant for people** (see [Output for programs](#output-for-programs)),
   performance and resource use.
-- The supported platforms, and the Go version needed to build from source.
-  A minor release may raise the Go version; the CHANGELOG says so.
-- Behaviour that contradicts the documentation: that is a bug, and a fix
-  may change it in a patch release.
+- **Platforms and the Go version.** A release may change the supported
+  platforms or raise the Go version needed to build from source. The
+  CHANGELOG says so.
+- **Bugs.** Behaviour that contradicts the documentation is a bug, and a
+  fix may change it in a patch release.
 
 ## Security exceptions
 
-A minor or patch release may break compatibility to fix a vulnerability
-or to drop what is no longer safe. Its CHANGELOG entry is in the
-**Security** section and marked **BREAKING:**. Such a release may:
-- remove algorithms from a `crypto_policy`;
+To fix a vulnerability, or to drop what is no longer safe, a minor or
+patch release may break compatibility. It may also add what the fix
+needs, such as a value of an audit field or a metric's label. Its
+CHANGELOG entry is in the **Security** section, and a change that breaks
+compatibility is marked **BREAKING:**.
+
+Such a release may:
+- remove algorithms from a `crypto_policy`, or add some;
 - refuse input that was accepted by mistake;
 - lower a default limit.
 
 ## Deprecation
 
-- **Configuration keys and command-line flags.** A key or flag that is
-  renamed or removed still works, with a warning naming its replacement,
-  for at least two minor releases and at least six months. It goes away
-  only in a major release.
+- **Names.** A command, flag, configuration key, environment variable,
+  JSON field, endpoint or path that this document lists keeps working
+  after it is renamed or removed:
+  - with a warning that names its replacement, where gosftpd can give one;
+  - for at least two minor releases and at least six months.
+
+  It goes away only in a major release.
 - **Configuration schema.** A new `config_version` comes with
   `gosftpd config migrate`. It prints the configuration in the new
   version; with `--write` it replaces the file and keeps a `.bak`.
@@ -286,7 +366,8 @@ or to drop what is no longer safe. Its CHANGELOG entry is in the
 - **State directory.** Its changes are migrated automatically at start.
 
 The CHANGELOG lists what is deprecated in its **Deprecated** section, and
-what is gone in **Removed**.
+what is gone in **Removed**. A major release also changes the Go module
+path, so `go install` of version 2 needs `/v2`.
 
 ## Support
 
@@ -296,13 +377,16 @@ what is gone in **Removed**.
   - the minor before it gets critical fixes only, for three months after
     the new one is released.
 
-  Patches ship from `main`. A `release/1.N` branch is made only when an
-  older minor needs one.
+Patches ship from `main` while it holds only fixes since the last
+release. Otherwise a patch, like one for an older minor, comes from a
+`release/1.N` branch. The release tooling can tag only from `main` so
+far. Tagging from a branch is planned in the ROADMAP's backlog, item 14,
+before the first such patch.
 
-A vulnerability in `x/crypto`, `pkg/sftp` or the Go standard library that
-`govulncheck` finds reachable in the latest release gets a patch release
-within seven days. A release with
-updated dependencies and toolchain ships at least once a month. Report
+A patch release with the fix ships within seven days when `govulncheck`
+finds a reachable vulnerability in the latest release, in `x/crypto`,
+`pkg/sftp` or the Go standard library. A release with updated
+dependencies and toolchain ships at least once a month. Report
 vulnerabilities as [SECURITY.md](../SECURITY.md) says.
 
 ## Keeping this document true
@@ -311,11 +395,12 @@ These tests fail when the code and the documents part:
 
 | Test | Checks |
 |---|---|
-| `TestCLISurface` | Every command and flag, against the golden file. |
-| `TestCompatibilityDocCoversCommands` | This document names every command, and no command that does not exist. |
-| `TestCompatibilityEnv` | This document names every environment variable gosftpd reads or sets, and no other. |
+| `TestCLISurface` | Every command and flag, with its type and default, against the golden file. |
+| `TestCompatibilityDocCoversCommands` | This document names every command, and its table names no command that does not exist. |
+| `TestCompatibilityVersionJSON` | This document names every field of `version --json`. |
+| `TestCompatibilityEnv` | This document names every environment variable that the code reads by name or sets for a hook, and every one it names as gosftpd's own is in the code. |
 | `TestCompatibilityExtensions` | The SFTP extensions gosftpd advertises are the ones above. |
-| `TestCompatibilityImage` | The image's user, ports and entrypoint are the ones above. |
+| `TestCompatibilityImage` | The image table: user, ports, entrypoint, command, health check and directories. |
 | `TestConfigurationDocCoversEveryKey` | [configuration.md](configuration.md) describes every configuration key. |
 | `TestAuditDocCoversSchema` | [audit-log.md](audit-log.md) describes every event and field of the audit schema. |
 | `TestMetricsDocumented` | [metrics.md](metrics.md) describes every metric. |

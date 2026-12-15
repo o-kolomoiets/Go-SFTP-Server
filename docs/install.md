@@ -547,8 +547,8 @@ in `/etc/gosftpd/config.toml`. Mount the directory that holds the file, not
 the file itself: a reload (`docker kill -s HUP gosftpd`) then reads a file
 that an editor or `sed -i` replaced.
 
-Each release has the tag `vX.Y.Z`; `latest` names the newest stable
-release. The image is distroless: it holds `/usr/bin/gosftpd`, its
+Each release has the tag `vX.Y.Z`; `latest` names the highest stable
+version. The image is distroless: it holds `/usr/bin/gosftpd`, its
 entrypoint, and no shell, so `docker run IMAGE ARGS` runs `gosftpd ARGS`,
 and `gosftpd serve` when there are none. Without a configuration file
 `serve` exits 2 with a hint that gives the commands below, unless
