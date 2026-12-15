@@ -691,11 +691,11 @@ flowchart LR
   - a macOS `.app` for Apple silicon in a `.dmg`, ad-hoc signed and not notarized (D22): `make gui-macos`, built in CI on the `macos-15-intel` runner and checked there by `check.sh`; the release workflow's `gui-macos` job builds it with its SBOM, `gui-check` compares its gosftpd with gosftpd built for darwin/arm64 as GoReleaser builds it, and the release attaches qtbase's source;
   - all in `checksums.txt`, signed with cosign, with SBOMs of the binaries and build provenance;
   - Windows only after M3b.
-- [ ] Tests (ADR 0013):
+- [x] Tests (ADR 0013):
   - [x] the CLI additions and the supervisor by unit tests;
   - [x] an end-to-end run on Linux in CI that drives the GUI through its accessibility tree: share a folder, upload with OpenSSH `sftp`, see it in the activity view (`test/gui/e2e.py`, in the `gui` job; it also fails on a control without a name and on a gosftpd left by a killed GUI);
   - [x] the packages started under Xvfb in the debian-12, debian-13, Fedora, el9 and arch containers and on the Ubuntu 24.04 runner (`test/packages/gui.sh`);
-  - [ ] a smoke test of the macOS app in CI: written (`gui-macos.yml`, weekly on an arm64 runner), not yet run, since GitHub's arm64 macOS runners have left it unstarted.
+  - [x] a smoke test of the macOS app in CI: `gui-macos.yml`, weekly on an arm64 runner, not a required check (GitHub's arm64 macOS runners often leave a job unstarted); first passed on 2026-12-14, on macOS 15.8.
 - [ ] Documentation:
   - [x] `docs/gui.md` with screenshots of the Linux window (taken by `e2e.py --screenshots`), the README's first screen, `docs/quickstart.md`;
   - [ ] the screenshots of macOS's one-time Open Anyway step, which need a Mac (the steps are written).
