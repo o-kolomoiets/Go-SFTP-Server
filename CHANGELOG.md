@@ -20,6 +20,10 @@ Incompatible changes are prefixed with **BREAKING:**.
   `internal-sftp` (large files, many small files, a large listing, 32
   clients at once) and says where gosftpd spends its time; `make bench`
   runs the comparison (`test/bench`).
+- [docs/architecture.md](docs/architecture.md) explains how the code is
+  organized and how a connection and a request pass through it;
+  [docs/development.md](docs/development.md) how to build and test it, and
+  what CI runs.
 
 For the coming desktop GUI, `gosftpd-gui`, which runs gosftpd as a child
 process and changes the configuration only through its commands

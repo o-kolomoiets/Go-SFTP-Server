@@ -186,6 +186,8 @@ Below are facts about the behavior of `x/crypto` v0.57.0, `pkg/sftp` v1.13.11, t
 
 ## 4. Target architecture
 
+The architecture as built is in [`docs/architecture.md`](docs/architecture.md) (M6); this section is the plan it started from.
+
 ### 4.1 Request flow
 
 ```mermaid
@@ -730,7 +732,7 @@ flowchart LR
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
 - [ ] Self-assessment against the §7.2 checklist. If possible, request an external security review.
 - [ ] `v1.0.0-rc.1`, at least 4 weeks for feedback, then `v1.0.0`.
-- [ ] `docs/architecture.md`, `docs/development.md`.
+- [x] `docs/architecture.md`, `docs/development.md`; tests check their package table, make targets and CI jobs against the code.
 - [ ] Launch: Show HN, r/selfhosted, a PR to awesome-selfhosted, the comparison articles from §1.3; by then the README and `docs/` are in English (D19).
 
 **DoD:** all items above are done, and there are no open issues labeled `security` or `P0`. **Estimate:** 6–10 pd plus calendar time for the RC.

@@ -1,0 +1,163 @@
+# Development
+
+How to build and test gosftpd, and what CI runs. How the code is organized
+is in [architecture.md](architecture.md); how to propose a change is in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## What you need
+
+- Go 1.26.9 or newer (the `go` line of `go.mod`; ROADMAP §4.6).
+- [golangci-lint](https://golangci-lint.run/welcome/install/) v2.14, as a
+  binary.
+- The other tools are in `tools/go.mod`, a module of their own so that they
+  stay out of gosftpd's dependencies: actionlint, go-licenses, govulncheck,
+  gotestsum and staticcheck. Run them with
+  `go tool -modfile=tools/go.mod NAME`.
+- For some tests and scripts: OpenSSH's `sftp`, `scp` and `ssh-keygen`; jq;
+  Docker with Compose (the container image, the packages and the
+  benchmarks); Python 3.
+- For the desktop GUI: cgo and Qt 6's development files (`qt6-base-dev` on
+  Debian and Ubuntu, `qt6-qtbase-devel` on Fedora); on macOS, Xcode 26.
+
+## The repository
+
+| Path | What is there |
+|---|---|
+| `cmd/`, `internal/` | gosftpd ([architecture.md](architecture.md)) |
+| `gui/` | The desktop GUI, a Go module of its own (ADR 0013) |
+| `tools/` | The development tools' module |
+| `test/` | Tests beyond the unit tests: scripts that run real clients, containers and systemd, and Go tests of the documentation and the release scripts |
+| `packaging/` | The container image, the systemd unit, the package scripts, the GUI's packages and macOS app |
+| `docs/` | The documentation and the [design decisions](adr/) |
+| `.github/` | The workflows and the scripts the release runs |
+| `ROADMAP.md`, `TASKS.md` | The plan, and the record of what was done |
+
+## Make targets
+
+| Command | What it does |
+|---|---|
+| `make build` | Builds `bin/gosftpd` |
+| `make test` | Unit tests with the race detector, in random order, of gosftpd and of `gui/` |
+| `make lint` | gofmt, `go vet`, golangci-lint (of both modules) and actionlint |
+| `make fmt` | Formats with gofumpt and goimports, through golangci-lint |
+| `make tidy` | `go mod tidy` in the three modules |
+| `make vuln` | govulncheck on the three modules |
+| `make staticcheck` | staticcheck on its own; golangci-lint runs it too |
+| `make generate` | Man pages, shell completions, `THIRD_PARTY_LICENSES` and the image's empty directories, into `out/`, as a release makes them |
+| `make interop` | Real clients against a fresh build ([below](#interop)) |
+| `make bench` | The benchmarks against OpenSSH ([benchmarks.md](benchmarks.md)) |
+| `make gui` | Builds `bin/gosftpd-gui`; its first build takes minutes |
+| `make gui-packages` | The GUI's deb, rpm and Arch packages, built in containers as a release builds them; about half an hour cold |
+| `make gui-macos` | The GUI's macOS app in a `.dmg`, on macOS |
+
+`make` alone runs `lint`, `test` and `build`.
+
+## Tests
+
+### Unit tests
+
+`go test ./...` runs in a few minutes. The tests start real servers in the
+process, on loopback, and some log in with OpenSSH's `sftp`; those skip when
+it is not installed. They pass on Linux, macOS and Windows; the tests of
+`internal/sandbox` apply Landlock where the kernel has it.
+
+Golden files are rewritten with `-update`, given after `-args`:
+
+```sh
+go test ./internal/cli/ -run TestCLISurface -args -update   # the command tree
+go test ./internal/obs/ -args -update                       # the metrics output
+```
+
+Read the diff before committing it: `cli-surface.golden` is the command
+line that [compatibility.md](compatibility.md) promises.
+
+### Fuzzing
+
+Each fuzz target runs for a minute in CI on every change and for ten
+minutes each night (`fuzz.yml`, ROADMAP §8.3). To run one:
+
+```sh
+go test -run='^$' -fuzz='^FuzzResolve$' -fuzztime=5m ./internal/vfs
+```
+
+An input that fails goes into `testdata/fuzz/NAME/` of its package, with the
+fix, as a regression case.
+
+### Interop
+
+`test/interop/run.sh` (`make interop`) builds gosftpd without cgo, as a
+release does, and runs OpenSSH's `sftp`, `scp` and `ssh` against it: the
+cases are in [interop.md](interop.md). paramiko, rclone, lftp, HAProxy and
+nginx are tested when installed; `REQUIRE_CLIENTS=1` makes a missing one a
+failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
+`KEEP_WORK=1` keeps its files.
+
+### More test scripts
+
+| Script | What it tests | Where it runs |
+|---|---|---|
+| `test/coverage.sh` | The coverage floors of ROADMAP §8.5, from the unit tests and the interop run together | CI |
+| `test/ssh-audit.sh` | The algorithms a server offers, with ssh-audit | CI, or locally with ssh-audit |
+| `test/docker/run.sh`, `test/docker/atmoz.sh` | The container image: the commands of [install.md](install.md), and atmoz/sftp's examples | CI, or locally with Docker |
+| `test/packages/run.sh` | The deb, rpm and Arch packages under systemd: install, reload, upgrade, removal | CI, or locally with Docker |
+| `test/systemd/run.sh` | The packaged unit under the host's systemd: Landlock, reloads, hooks, capabilities | CI only: it changes the system |
+| `test/gui/e2e.py` | The GUI on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
+| `test/bench/run.sh` | The benchmarks | Locally, or the Bench workflow |
+
+The Go tests in `test/docs` keep the documentation true: they run the
+command blocks of [install.md](install.md) through `test/docs/run-block.sh`
+in CI, and check [compatibility.md](compatibility.md), this document and
+[architecture.md](architecture.md) against the code. `test/release` tests
+the scripts the release workflows run.
+
+## CI
+
+`ci.yml` runs on every pull request and on `main`. `ci-ok` is the only
+required check.
+
+| Job | What it checks |
+|---|---|
+| `lint` | gofmt, `go vet`, `go mod tidy`, golangci-lint, actionlint, a FreeBSD cross-build, the systemd files |
+| `test` | The unit tests on Linux (amd64 and arm64), macOS and Windows, with Go 1.26 and 1.27; with the race detector, the sandbox tests without cgo, a reload during a 1 GiB upload |
+| `min-go` | The build with the Go version `go.mod` names, the oldest it allows |
+| `interop` | `test/interop/run.sh`, with OpenSSH 9.6p1 and 10.6p1 |
+| `systemd` | `test/systemd/run.sh` |
+| `coverage` | `test/coverage.sh` |
+| `ssh-audit` | `test/ssh-audit.sh` |
+| `fuzz-smoke` | Each fuzz target for a minute |
+| `goreleaser-check` | A snapshot release: the archives, packages, SBOMs and images it makes, and their size limits |
+| `reproducible` | Two cold builds of the commit give the same files |
+| `docker` | The image on amd64 and arm64 (`test/docker`) |
+| `packages` | The packages (`test/packages`) |
+| `vuln` | govulncheck |
+| `gui` | The GUI's module: `go mod tidy`, `go vet`, the tests, the end-to-end test, govulncheck |
+| `gui-changes` | Whether the next two jobs run: when the GUI, its packaging or the workflow changed, and on `main` |
+| `gui-packages-build` | The GUI's Linux packages, built twice from two checkouts |
+| `gui-packages` | The two builds give the same packages; each is installed on a fresh system of its kind |
+| `gui-macos` | The macOS app, built and checked |
+| `gui-release-checks` | The release's checks of the GUI's files, on this run's |
+| `ci-ok` | That every job above passed or was skipped as planned |
+
+The other workflows:
+
+| Workflow | When | What |
+|---|---|---|
+| `fuzz.yml` | Nightly | Each fuzz target for ten minutes; a failure opens an issue |
+| `gui-macos.yml` | Weekly | The macOS app on an Apple silicon runner, where it can start |
+| `scorecard.yml` | Weekly | OpenSSF Scorecard |
+| `bench.yml` | On demand | The benchmarks on a GitHub-hosted runner |
+| `tag.yml` | On demand | Checks a version and tags `main` with it, which starts the release |
+| `release.yml` | On a tag | The release ([release-checklist.md](release-checklist.md)) |
+| `verify-release.yml` | On a published release | The verification commands of [install.md](install.md) against it |
+
+## Conventions
+
+- Everything is in English (ADR 0006).
+- A change updates the documentation it touches, `CHANGELOG.md`
+  (Unreleased) and the log in `TASKS.md`; a decision that others will ask
+  about gets an ADR in `docs/adr/`.
+- Each `.go` file starts with `// SPDX-License-Identifier: Apache-2.0`.
+- Commit messages and pull request titles follow Conventional Commits.
+- A new dependency follows the rules of [DEPENDENCIES.md](DEPENDENCIES.md).
+- Errors that reach a client never name a host path; the audit log names
+  only virtual paths.
