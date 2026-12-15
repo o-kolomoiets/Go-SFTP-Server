@@ -637,8 +637,10 @@ before the next.
 
 If a host key may be compromised, do not rely on the announcement, since
 whoever holds the key can announce a key of their own. Run `rotate`, `rotate
---finish` and `rotate --retire`, then reload once, so the old key is never
-announced again; send users the new fingerprint by another channel, and the
+--finish` and `rotate --retire`, then restart gosftpd, so the old key is
+never served or announced again (a reload that cannot load the new key, for
+example because of its mode, keeps serving the running keys and only logs a
+warning); send users the new fingerprint by another channel, and the
 old key as a `@revoked` line for `known_hosts` (or OpenSSH's
 `RevokedHostKeys`).
 

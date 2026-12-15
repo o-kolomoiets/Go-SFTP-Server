@@ -158,6 +158,10 @@ func (s *Session) publish(h *WriteHandle) error {
 		return set(h.target, ConflictNone)
 	case !errors.Is(err, fs.ErrExist):
 		return osError(err)
+	case h.excl:
+		// An exclusive create fails whatever the policy, also when the
+		// name was taken while the upload was written.
+		return ErrExists
 	}
 	switch opts.OnConflict {
 	case ConflictReject:
@@ -275,7 +279,7 @@ func (s *Session) saveVersion(v *view, rel string) (string, error) {
 // than MaxAge. Files that do not look like versions are left alone. The
 // stem is not matched: candidate may have shortened it.
 func pruneVersions(root *os.Root, dir, ext string, o VersionsOptions, now time.Time) {
-	f, err := root.Open(dir)
+	f, err := openDir(root, dir)
 	if err != nil {
 		return
 	}
@@ -345,7 +349,7 @@ func checkFree(v *view) error {
 // upload writes (left by a crash), if they are all dir contains. Clients do
 // not see them, so to them the directory is empty.
 func (t *Table) removeOrphanTemp(root *os.Root, dir string) bool {
-	f, err := root.Open(dir)
+	f, err := openDir(root, dir)
 	if err != nil {
 		return false
 	}
@@ -372,8 +376,9 @@ func (t *Table) writingFile(fi os.FileInfo) bool {
 }
 
 // CleanTemp removes temporary upload files older than TempMaxAge from every
-// writable mount (for a home mount, from every user's directory). It
-// returns how many it removed. Directories it cannot read are skipped.
+// writable mount (for a home mount, from every user's directory), except
+// those an open upload still writes. It returns how many it removed.
+// Directories it cannot read are skipped.
 func (t *Table) CleanTemp() int {
 	removed := 0
 	cutoff := time.Now().Add(-TempMaxAge)
@@ -386,7 +391,7 @@ func (t *Table) CleanTemp() int {
 				return nil //nolint:nilerr // skip what cannot be read
 			}
 			fi, err := d.Info()
-			if err != nil || !fi.Mode().IsRegular() || fi.ModTime().After(cutoff) {
+			if err != nil || !fi.Mode().IsRegular() || fi.ModTime().After(cutoff) || t.writingFile(fi) {
 				return nil //nolint:nilerr // skip what cannot be read
 			}
 			if m.root.Remove(filepath.FromSlash(p)) == nil {

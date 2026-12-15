@@ -20,6 +20,11 @@ Incompatible changes are prefixed with **BREAKING:**.
   `internal-sftp` (large files, many small files, a large listing, 32
   clients at once) and says where gosftpd spends its time; `make bench`
   runs the comparison (`test/bench`).
+- [docs/security/self-assessment.md](docs/security/self-assessment.md)
+  checks every item of the security checklist against the code: where it
+  is enforced, which test notices if it stops, and what is still open.
+- Manual checklists for FileZilla and Cyberduck in
+  [docs/interop.md](docs/interop.md), next to WinSCP's.
 - [docs/architecture.md](docs/architecture.md) explains how the code is
   organized and how a connection and a request pass through it;
   [docs/development.md](docs/development.md) how to build and test it, and
@@ -166,6 +171,27 @@ process and changes the configuration only through its commands
 - CI's coverage floors for `internal/vfs`, `internal/config` and
   `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
   `internal/auth`.
+
+### Security
+
+Found by the self-assessment against the security checklist (ROADMAP §7.2).
+
+- A FIFO in a mount, where a request named a directory (a listing of it, or
+  a rename, removal or upload into it), blocked the session until someone
+  wrote to the FIFO; the connection kept its slot and a stop waited for it.
+  Such requests now fail at once ("not a directory"). Clients cannot create
+  FIFOs; a local user of the host who can write to a served directory can.
+- Closing a download or a listing that failed (an I/O error on a network
+  filesystem) sent the client the error's text, which names the host path;
+  it now gets "operation failed", as for other errors.
+- With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
+  client took while it was written went through the conflict policy at
+  close: it replaced that file under `overwrite`, or landed under another
+  name. It now fails with "file already exists" and leaves the other file
+  alone.
+- The cleanup of temporary upload files left by a crash removed those of
+  uploads still open, if they had written nothing for 24 hours; such an
+  upload then failed when it was closed.
 
 ## [0.5.0] - 2026-11-03
 

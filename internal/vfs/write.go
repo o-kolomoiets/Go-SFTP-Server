@@ -51,6 +51,7 @@ type WriteHandle struct {
 	// For an upload through a temporary file (see publish.go): rel is the
 	// temporary file until Close publishes it under target.
 	target    string
+	excl      bool   // the client opened with EXCL: publishing never replaces or renames
 	version   string // where publishing moved the replaced file
 	key       string // the session's writers map key: the virtual path at open
 	requested string // the opened name, if OpenWrite redirected it to this upload
@@ -347,7 +348,11 @@ func (s *Session) openWrite(v *view, rel string, fl OpenFlags) (*WriteHandle, er
 			return nil, ErrDenied
 		}
 		if opts.AtomicUploads {
-			return s.tempHandle(v, rel)
+			h, err := s.tempHandle(v, rel)
+			if err == nil {
+				h.excl = fl.Excl
+			}
+			return h, err
 		}
 		f, err := v.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, opts.filePerm())
 		if err != nil {

@@ -20,8 +20,10 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    tag, and no `fuzz: ... failed` issue is open; if the commit is newer
    than the last nightly run, start the workflow by hand (**Actions → Fuzz
    → Run workflow**) and wait for it.
-2. Optional until WinSCP runs in CI (M3b-02): the manual WinSCP checklist
-   in [interop.md](interop.md#winscp).
+2. The manual client checklists in [interop.md](interop.md): WinSCP,
+   FileZilla and Cyberduck. Optional for a 0.x release; required for
+   `v1.0.0` and its release candidates (ROADMAP M6), with the results
+   recorded in interop.md.
 3. `CHANGELOG.md`: for a release, move the `Unreleased` entries into
    `## [X.Y.Z] - YYYY-MM-DD`, keep an empty `Unreleased`, and update the
    comparison links at the bottom. A pre-release without a section of its

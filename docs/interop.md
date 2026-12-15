@@ -23,8 +23,11 @@ atmoz/sftp README: in a Go test against the server in process, and in the
 `docker` CI job against the image on amd64 and arm64
 (`test/docker/atmoz.sh`, see [migrate-from-atmoz.md](migrate-from-atmoz.md)).
 
-WinSCP, FileZilla and Cyberduck are not tested automatically yet; WinSCP has
-a manual checklist below.
+WinSCP, FileZilla and Cyberduck are not tested automatically yet; each has
+a manual checklist below ([WinSCP](#winscp), [FileZilla](#filezilla),
+[Cyberduck](#cyberduck)). Where a step says "record", the result depends on
+the client's version and settings: write down what happened, so that the
+next run can compare.
 
 ## Notes per client
 
@@ -98,6 +101,58 @@ mount `inbox` and one with `full` on mount `files`.
 | 7 | Cancel a 1 GiB upload halfway, with `atomic_uploads = true` | No file under the final name. WinSCP's Cancel closes the file normally, so gosftpd cannot tell it from a finished upload: a `.filepart` with the part sent may remain, with `result = "ok"`; a `fs.upload` hook that excludes `*.filepart` does not fire. |
 | 8 | Disconnect and reconnect during a large upload with `resume = "append-only"` | WinSCP offers to resume; the result is identical to the source. |
 | 9 | Synchronize a local folder to `files` (Commands → Synchronize) | Runs without errors; a second run finds nothing to do. |
+| 10 | Check the audit log | Every step is there with `user`, `path` and `final_path`. |
+
+### FileZilla
+
+FileZilla speaks SFTP through `fzsftp`, its version of PuTTY's `psftp`. It
+uploads straight to the final name, renames with the classic SFTP RENAME
+(which in gosftpd never replaces a file) and resumes an upload by writing
+from the size of the remote file. Each transfer runs in a connection of its
+own, two at a time by default, well under the default per-address limit of
+16.
+
+Before a release, check it by hand: gosftpd on Linux, FileZilla 3.x (any
+system) with default settings, protocol SFTP, a user with the `upload`
+preset on mount `inbox` and one with `full` on mount `files`.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | First connection | The fingerprint FileZilla shows for the unknown host key matches the one gosftpd printed at start. |
+| 2 | Upload a 5 MiB file as `upload` | The file is complete under its name. |
+| 3 | Upload the same file again as `upload`, choosing "Overwrite" when FileZilla asks | The upload succeeds and lands as `file (1).ext` (`on_conflict = "rename"`, the default); the original is unchanged; after a refresh both are listed. |
+| 4 | Delete, rename, download as `upload` | Refused with "Permission denied" in the message log; the session stays usable. |
+| 5 | As `full`, disconnect during a 1 GiB upload, upload the file again and choose "Resume" | The result is identical to the source (compare checksums). Record whether it continued the file or landed as `file (1).ext`: the latter means FileZilla opened the file with CREAT, which `rename` takes for a new upload. |
+| 6 | As `full`, rename a file onto the name of another | Refused; both files are unchanged. |
+| 7 | As `full`, create a directory, upload a few files into it, delete the directory | All three work; FileZilla removes the files first, then the directory. |
+| 8 | As `full`, upload a folder of 1000 small files | All arrive; no "file is busy" and no refused connection. |
+| 9 | Upload into `files` with `on_conflict = "version"` as `full`, twice, choosing "Overwrite" | The name keeps the new content; the old one is under `.versions/`. |
+| 10 | Check the audit log | Every step is there with `user`, `path` and `final_path`. |
+
+### Cyberduck
+
+Cyberduck (also its command-line version `duck`) resumes an upload by
+writing from an offset into the file opened without CREAT or TRUNC, which
+gosftpd continues under `resume = "append-only"`. It can set the
+modification time of uploaded files and upload through a temporary name;
+both work with the `upload` preset, because `write` allows setting times on
+and renaming files the user has just created.
+
+Before a release, check it by hand: gosftpd on Linux, Cyberduck 9.x on macOS
+or Windows with default settings, protocol SFTP, the same two users as for
+FileZilla.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | First connection | The fingerprint Cyberduck shows for the unknown host key matches the one gosftpd printed at start. |
+| 2 | Upload a 5 MiB file as `upload` | The file is complete under its name. |
+| 3 | Upload the same file again as `upload`, choosing "Overwrite" when Cyberduck asks | The upload succeeds and lands as `file (1).ext`; the original is unchanged; no error, also if Cyberduck checks the size or sets the time afterwards (STAT and SETSTAT of the name answer for the copy for 60 seconds). |
+| 4 | Turn on "Upload with temporary filename" and "Preserve modification date" for uploads (Preferences → Transfers), upload a new file as `upload` | The file is complete under its name with the local modification time; no temporary file is left. |
+| 5 | Delete, rename, download as `upload` | Refused with "Permission denied"; the browser stays usable. |
+| 6 | As `full`, interrupt a 1 GiB upload, start the transfer again and choose "Resume" | The result is identical to the source (compare checksums). |
+| 7 | As `full`, interrupt a 1 GiB download and resume it | The result is identical to the file on the server. |
+| 8 | As `full`, move a file onto the name of another in `files` with `on_conflict = "version"`, confirming the overwrite | The moved content has the name and no error is shown. Record where the old content went: to `.versions/` (a move with `posix-rename@openssh.com`), or removed first (`fs.remove` before `fs.rename` in the audit log). |
+| 9 | Synchronize a local folder to `files` (File → Synchronize, direction Upload) with `on_conflict = "version"`, twice | Runs without errors; the second run finds nothing to do. |
 | 10 | Check the audit log | Every step is there with `user`, `path` and `final_path`. |
 
 ### Load balancers

@@ -2,7 +2,9 @@
 
 What gosftpd protects, how, and where its protection ends. The
 [threat model](security/threat-model.md) maps threats to these controls; the
-[hardening guide](security/hardening.md) says how to deploy them. Report
+[hardening guide](security/hardening.md) says how to deploy them; the
+[self-assessment](security/self-assessment.md) checks them against the code
+and the tests. Report
 vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 
 ## What a client can do
@@ -114,9 +116,10 @@ unavailable.
   file and takes its name only when the client closes it; an aborted one
   leaves nothing.
 - `max_file_size` bounds every write by its end offset, so sparse writes far
-  past the end are refused; `min_free_space` (1 GiB by default) refuses new
-  writes on a nearly full filesystem, which also keeps room for the audit
-  log.
+  past the end are refused; `min_free_space` (1 GiB by default) refuses to
+  open files for writing on a nearly full filesystem. It is checked when a
+  file is opened, not on every write: an upload already open can still fill
+  the filesystem, so where the audit log shares it, set `max_file_size` too.
 
 ## Limits of the protection
 
@@ -124,7 +127,10 @@ unavailable.
 
 - **Bind mounts and other mounts inside a served directory** are followed.
 - **Hard links created on the host** to files outside the mount give access
-  to those files.
+  to those files. On Linux, `fs.protected_hardlinks = 1` (the default where
+  systemd sets it, see `sysctl fs.protected_hardlinks`) stops a local user
+  from linking files they do not own, such as gosftpd's configuration or
+  host keys; keep it on.
 - **Symlinks created by local users**: with `symlinks = "deny"`, paths through
   existing symlinks are refused, but a local user who can create symlinks in
   a served directory may race the check.
@@ -384,8 +390,8 @@ announcement is sent once per connection, only to OpenSSH, and only after
 the login is accepted; proofs sign a string bound to the connection, so
 they cannot be replayed or used as a signing oracle. This does not help
 after a key is compromised: whoever holds the old key can announce a key of
-their own. Then retire the old key at once and distribute the new
-fingerprint by another channel, with a `@revoked` line for the old key (see
+their own. Then retire the old key at once, restart gosftpd, and distribute
+the new fingerprint by another channel, with a `@revoked` line for the old key (see
 [Rotation](configuration.md#rotation)). Host certificates are checked as
 OpenSSH checks them (host type, principals, no critical options, SHA-2 CA
 signature) and offered only while valid.
