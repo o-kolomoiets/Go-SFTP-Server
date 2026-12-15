@@ -12,8 +12,10 @@ Configure it in `[audit]` ([configuration.md](configuration.md#audit)):
 
 ## Stability
 
-The `schema` field is the format version. Within schema 1 fields are only
-added; renaming, removing or retyping a field means schema 2. The test
+The `schema` field is the format version. Within schema 1, events, fields
+and the values of a field that lists them are only added; renaming,
+removing or retyping a field means schema 2. A reader must ignore what it
+does not know ([compatibility.md](compatibility.md#audit-log)). The test
 `TestAuditSchema` checks every line of a session that uses every operation
 against [`internal/server/testdata/audit.schema.json`](../internal/server/testdata/audit.schema.json).
 

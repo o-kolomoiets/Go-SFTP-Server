@@ -1,15 +1,29 @@
 gosftpd
   usage: gosftpd [USER:PASS[:e][:UID[:GID[:DIR[,DIR]...]]]...] [flags]
   --allow-root bool
-  --audit-output string
+  --audit-output string (default stdout)
   --host-key stringArray
-  --listen string
-  --log-format string
-  --log-level string
-  --on-conflict string
+  --listen string (default :2022)
+  --log-format string (default text)
+  --log-level string (default info)
+  --on-conflict string (default overwrite)
   --read-only bool
   --state-dir string
   --users-conf string
+gosftpd completion
+  usage: gosftpd completion
+gosftpd completion bash
+  usage: gosftpd completion bash
+  --no-descriptions bool
+gosftpd completion fish
+  usage: gosftpd completion fish [flags]
+  --no-descriptions bool
+gosftpd completion powershell
+  usage: gosftpd completion powershell [flags]
+  --no-descriptions bool
+gosftpd completion zsh
+  usage: gosftpd completion zsh [flags]
+  --no-descriptions bool
 gosftpd config
   usage: gosftpd config
 gosftpd config example
@@ -28,14 +42,16 @@ gosftpd healthcheck
   --address string
   --config string
   --ready bool
-  --timeout duration
+  --timeout duration (default 5s)
   --url string
+gosftpd help
+  usage: gosftpd help [command]
 gosftpd hostkey
   usage: gosftpd hostkey
 gosftpd hostkey generate
   usage: gosftpd hostkey generate [flags]
   --out string
-  --type string
+  --type string (default ed25519)
 gosftpd hostkey rotate
   usage: gosftpd hostkey rotate [flags]
   --abort bool
@@ -55,7 +71,7 @@ gosftpd hostkey show
   --state-dir string
 gosftpd init
   usage: gosftpd init [flags]
-  --audit-output string
+  --audit-output string (default stdout)
   --authorized-keys string
   --dir stringArray
   --disconnect-removed-users bool
@@ -63,8 +79,8 @@ gosftpd init
   --listen stringArray
   --no-create bool
   --no-user bool
-  --on-conflict string
-  --out string
+  --on-conflict string (default rename)
+  --out string (default gosftpd.toml)
   --password-logins bool
   --read-only stringArray
   --state-dir string
@@ -72,16 +88,16 @@ gosftpd init
 gosftpd serve
   usage: gosftpd serve [--config FILE | --dir [NAME=]PATH... | --ephemeral | --users-conf FILE] [flags]
   --allow-root bool
-  --audit-output string
+  --audit-output string (default stdout)
   --authorized-keys string
   --config string
   --dir stringArray
   --ephemeral bool
   --host-key stringArray
-  --listen string
-  --log-format string
-  --log-level string
-  --on-conflict string
+  --listen string (default :2022)
+  --log-format string (default text)
+  --log-level string (default info)
+  --on-conflict string (default rename)
   --print-details bool
   --read-only bool
   --state-dir string

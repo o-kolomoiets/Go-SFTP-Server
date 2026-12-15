@@ -5,17 +5,25 @@ package cli
 import (
 	"fmt"
 	"os"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/o-kolomoiets/go-sftp-server/internal/version"
 )
 
-// cliSurface lists every command with its usage line and flags: the command
-// line that docs/compatibility.md makes part of the contract.
+// cliSurface lists every command with its usage line and flags, with their
+// types and defaults: the command line that docs/compatibility.md makes part
+// of the contract. It adds the help and completion commands first, which
+// cobra otherwise adds only when it executes a command.
 func cliSurface(root *cobra.Command) (string, []string) {
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
 	var b strings.Builder
 	var paths []string
 	var walk func(*cobra.Command)
@@ -31,7 +39,11 @@ func cliSurface(root *cobra.Command) (string, []string) {
 			if f.Shorthand != "" {
 				s += ", -" + f.Shorthand
 			}
-			flags = append(flags, s+" "+f.Value.Type())
+			s += " " + f.Value.Type()
+			if f.DefValue != "" && f.DefValue != "[]" && f.DefValue != "false" {
+				s += " (default " + f.DefValue + ")"
+			}
+			flags = append(flags, s)
 		})
 		slices.Sort(flags)
 		for _, f := range flags {
@@ -59,7 +71,8 @@ func TestCLISurface(t *testing.T) {
 }
 
 // TestCompatibilityDocCoversCommands checks that docs/compatibility.md names
-// every command, and no command that does not exist.
+// every command, and that its table of commands names no command that does
+// not exist. "gosftpd completion bash|zsh" names both shells.
 func TestCompatibilityDocCoversCommands(t *testing.T) {
 	t.Parallel()
 
@@ -68,22 +81,51 @@ func TestCompatibilityDocCoversCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(b)
+	var named []string
+	for _, m := range regexp.MustCompile("`(gosftpd [a-z][^`]*)`").FindAllStringSubmatch(doc, -1) {
+		words := strings.Fields(m[1])
+		last := len(words) - 1
+		for alt := range strings.SplitSeq(words[last], "|") {
+			named = append(named, strings.Join(append(slices.Clone(words[:last]), alt), " "))
+		}
+	}
 	_, paths := cliSurface(NewRootCommand())
 	for _, p := range paths[1:] {
-		if !strings.Contains(doc, "`"+p+"`") && !strings.Contains(doc, "`"+p+" ") {
+		if !slices.ContainsFunc(named, func(n string) bool { return n == p || strings.HasPrefix(n, p+" ") }) {
 			t.Errorf("docs/compatibility.md does not name %q", p)
 		}
 	}
-	// Each "gosftpd ..." in the commands table must be a command.
 	for line := range strings.SplitSeq(doc, "\n") {
 		rest, ok := strings.CutPrefix(line, "| `gosftpd ")
 		if !ok {
 			continue
 		}
 		name, _, _ := strings.Cut(rest, "`")
-		cell := "gosftpd " + name
-		if !slices.Contains(paths, cell) {
-			t.Errorf("docs/compatibility.md names %q, which is not a command", cell)
+		if cell := "gosftpd " + name; !slices.Contains(paths, cell) {
+			t.Errorf("docs/compatibility.md's table names %q, which is not a command", cell)
+		}
+	}
+}
+
+// TestCompatibilityVersionJSON checks that docs/compatibility.md names every
+// field of `gosftpd version --json`.
+func TestCompatibilityVersionJSON(t *testing.T) {
+	t.Parallel()
+
+	b, err := os.ReadFile("../../docs/compatibility.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(b), "- `gosftpd version --json`")
+	section, _, _ = strings.Cut(section, "\n- ") // up to the next item
+	if !ok {
+		t.Fatal("docs/compatibility.md has no item for gosftpd version --json")
+	}
+	typ := reflect.TypeFor[version.Info]()
+	for f := range typ.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !strings.Contains(section, "`"+name+"`") {
+			t.Errorf("docs/compatibility.md does not name the version --json field %q", name)
 		}
 	}
 }
