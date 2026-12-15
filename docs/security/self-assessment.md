@@ -53,8 +53,8 @@ file named.
 | nil check of `r.Attributes()` | Met | `internal/sftpd/sftpd.go` | `TestSetstat` (attributes cut short) |
 | Identity only through `Permissions` | Met | `internal/server/server.go`, `internal/auth/auth.go` | `TestUserNameChange`, `TestPinnedUser`, `TestNoKeyOracle` |
 | Allowlist of `authorized_keys` options | Met: every option accepted is enforced; `command=` only as `internal-sftp` or `sftp-server` | `internal/auth/authorized_keys.go` | `TestParseAuthorizedKeys`, `FuzzAuthorizedKeys`, `TestPublicKeyExpired` |
-| `MaxAuthTries = 6` | Met: the default, configurable from 1 to 20 | `internal/server/server.go` | `TestMaxAuthTriesKeyOffers` (no test pins the default) |
-| Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
+| `MaxAuthTries = 6` | Met: the default, configurable from 1 to 20 | `internal/server/server.go` | `TestMaxAuthTriesKeyOffers`, `TestSecurityDefaults`, `TestServerDefaultsMatch` |
+| Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestCryptoPoliciesMatchRoadmap`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
 | Host key 0600, refused if more open | Met | `internal/hostkey/hostkey.go` | `TestLoadRejectsOpenPermissions` |
 | RSA signs only with SHA-2 | Met. Host keys have no minimum size; user and CA keys need 2048 bits | `internal/hostkey/hostkey.go` | `TestLoadRSAUsesSHA2`, `TestHostKeyProofRSAAlgorithm` |
 | The conflict policy covers OPEN | Met. Opens that continue a file follow `resume` instead (D6) | `internal/vfs/write.go` | `TestConflictRename`, `TestConflictReject`, `TestConflictOverwrite`, `TestAtomicConflictAtPublish` |
@@ -63,7 +63,7 @@ file named.
 | EXCL always wins over the policy | Met, **fixed**: with `atomic_uploads`, a name taken while the upload was written went through the policy at close (`overwrite` replaced the other file) | `internal/vfs/write.go`, `internal/vfs/publish.go` | `TestExcl`, `TestAtomicExclAtPublish` |
 | `max_open_handles` | Met (per SFTP session) | `internal/sftpd/sftpd.go` | `TestHandleLimit`, `TestTooManyHandles` |
 | JSON escaping in the audit log | Met | `internal/audit/audit.go` | `TestEventFormat` |
-| Secrets are not logged | Met: passwords reach no logger, webhook URLs are logged as scheme and host | `internal/hooks/webhook.go` | `TestWebhookErrorsWithoutToken` (no test checks a login password against the logs) |
+| Secrets are not logged | Met: passwords reach no logger, webhook URLs are logged as scheme and host | `internal/hooks/webhook.go` | `TestWebhookErrorsWithoutToken`, `TestPasswordsNotLogged` |
 | An audit log write error is handled per D20 | Met: fail-closed refuses new connections, uploads and file commands | `internal/audit/audit.go`, `internal/sftpd/sftpd.go` | `TestFailClosed`, `TestFailOpen`, `TestAuditFailClosed`, `TestAuditUnavailable` |
 | CI: govulncheck, staticcheck and gosec, `-race` | Met | `.golangci.yml`, `.github/workflows/ci.yml` | |
 | `SECURITY.md`, private vulnerability reporting | Met (reporting is enabled) | `SECURITY.md` | |
@@ -72,13 +72,13 @@ file named.
 
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
-| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64 | `internal/server/limits.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestProxyAdmission` |
+| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64 | `internal/server/limits.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission` |
 | Ban table bounded by LRU | Met (65 536 sources) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBans`, `TestPasswordFailuresBan` |
 | Idle timeout and keepalive | Met: only SFTP data counts as activity | `internal/server/limits.go` | `TestIdleTimeout`, `TestKeepalive` |
 | Passwords only when enabled | Met: public keys only by default; atmoz specs with passwords and `serve --ephemeral` enable them | `internal/config/config.go` | `TestMethods` |
 | argon2id `m=19456,t=2,p=1` | Met for new hashes; imported hashes up to 64 MiB and bcrypt are accepted | `internal/auth/password.go` | `TestHashPassword`, `TestParsePasswordHash` |
-| Semaphore | Met: one check per `GOMAXPROCS` (no test fails without it) | `internal/auth/auth.go` | |
-| Dummy hash, constant time | Met for attempts one after another | `internal/auth/pad.go`, `internal/auth/password.go` | `TestPasswordPadding`, `TestPasswordClasses`, `TestPasswordTiming` (skipped under `-race`, so in CI only on Windows) |
+| Semaphore | Met: one check per `GOMAXPROCS` | `internal/auth/auth.go` | `TestCheckPasswordTakesASlot` |
+| Dummy hash, constant time | Met for attempts one after another | `internal/auth/pad.go`, `internal/auth/password.go` | `TestPasswordPadding`, `TestPasswordClasses`, `TestPasswordTiming` (skipped under `-race`; CI runs it without `-race` on Linux and Windows) |
 | Certificates: `IsUserAuthority` (GO-2026-5015) | Met differently ([ADR 0007](../adr/0007-user-certificates.md)): `CertChecker.Authenticate` is not used; the CA is checked against the user before the signature | `internal/auth/cert.go` | `TestCertificateChecks`, `FuzzCertificate`, `TestCertificateLogin` |
 | … principal is the user | Met differently (ADR 0007): the user's name by default, other principals by configuration; none or an empty one refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestCertificateZeroConfig` |
 | … `force-command` refused | Met differently (ADR 0007): accepted only as `internal-sftp` or `sftp-server`, which change nothing; every other critical option refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestSFTPOnlyCommand` |
@@ -86,7 +86,7 @@ file named.
 | `min_free_space` | Partly: checked when a file is opened for writing, not on each write; see the findings | `internal/vfs/publish.go` | `TestMinFreeSpace` |
 | Atomic uploads | Met | `internal/vfs/publish.go` | `TestAtomicUpload`, `TestAtomicUploadAborted`, `TestAtomicResumeRefused` |
 | Janitor | Met, **fixed**: it removed the temporary file of an upload still open after 24 hours without a write | `internal/vfs/publish.go` | `TestCleanTemp`, `TestCleanTempKeepsOpenUploads` |
-| Fuzzing of parsers and `resolve()` | Met: 10 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer` |
+| Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the GUI); `TestFuzzMatrices` checks that both workflows list every target |
 | Isolation suite on Windows | Not met (M3b); Windows builds are not released | `.goreleaser.yaml` | |
 | systemd sandbox (§9.4) | Met: the shipped unit has every directive of §9.4 | `packaging/systemd/gosftpd.service` | `TestPackagingAgrees`, `test/systemd/lint.sh`, `test/systemd/run.sh` |
 | `serve` refuses uid 0 without `--allow-root` | Met | `internal/cli/serve.go` | `TestCheckRoot` |
@@ -157,12 +157,10 @@ Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
    leftovers stay.
 9. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
-10. **Checks no test would miss**: the release of a slot before login, the
-    password semaphore, the default of `max_auth_tries`, where the identity
-    of a connection comes from, passwords kept out of the logs, the root
-    refusal of `serve` (tested only as root), the algorithm lists against
-    §7.6, `FuzzFolderName` of the GUI (in no workflow), and
-    `TestPasswordTiming` under `-race`.
+10. **Checks no test would miss** (low): where the identity of a
+    connection comes from (the two sources agree today, so no test can
+    tell them apart), and the root refusal of `serve` (tested only as
+    root). The other checks of this kind found here now have tests.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
 Signed-Releases check is at 6 until two more releases with provenance), the

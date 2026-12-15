@@ -1320,7 +1320,9 @@ Per-version results are kept in `docs/interop.md`, including a "known limitation
 | `FuzzAuthorizedKeys` | `internal/auth` | No panic; the options allowlist is enforced |
 | `FuzzCertificate` | `internal/auth` | Arbitrary bytes offered as a certificate (M4): a login is accepted, or a reason recorded, only when the CA signature verifies; an accepted certificate has an allowed principal, is valid now, carries no refused option, and nothing of its own options but `source-address` reaches `Permissions` |
 | `FuzzHostKeyProof` | `internal/server` | Arbitrary bytes as a `hostkeys-prove-00@openssh.com` request (M4): it is answered only when it lists announced keys, each once, with nothing left over, and the keys proved are exactly those listed, in order |
+| `FuzzProxyHeader` | `internal/server` | Arbitrary bytes from a trusted proxy (M4, ADR 0011): an accepted v1 or v2 header gives TCP addresses and leaves the bytes after it unchanged; from any other peer, the first-bytes check refuses exactly the streams that start with a PROXY signature |
 | `FuzzRequestServer` | `internal/sftpd` | A random stream of SFTP v3 packets via `net.Pipe` into `sftp.NewRequestServer` with real handlers on `t.TempDir()`; server responses are read by a separate goroutine, otherwise writing to `net.Pipe` blocks. Invariants: the sentinel outside the directory is unchanged, no panic, handles ≤ the limit |
+| `FuzzFolderName` | `gui/internal/app` | The name the GUI proposes for a shared folder (M5b) is a mount name gosftpd accepts, not a Windows device name, and differs from a name already taken |
 
 Upstream does not fuzz the server side of `pkg/sftp`: OSS-Fuzz and CIFuzz run only the client target. That is why `FuzzRequestServer` is especially valuable. Seeds come from `f.Add` and the committed `testdata/fuzz/<Target>/`. Every crash found is committed as a seed. In PRs each target runs for 60 s (job `fuzz-smoke`, from M3); nightly, 10 minutes per target.
 
