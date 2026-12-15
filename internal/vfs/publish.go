@@ -93,13 +93,14 @@ func (s *Session) tempHandle(v *view, target string) (*WriteHandle, error) {
 
 // closeTemp finishes an upload written to a temporary file: it publishes
 // the file under its target name, or removes it if the upload was aborted,
-// is incomplete (a write was refused, ErrTooLarge, or failed) or cannot be
-// published.
+// is incomplete (a write was refused, ErrTooLarge or ErrNoSpace, or
+// failed) or cannot be published.
 func (h *WriteHandle) closeTemp(aborted bool) error {
 	s, v := h.s, h.v
 	refused := !aborted && h.refused.Load()
+	noSpace := !aborted && h.noSpace.Load()
 	failed := !aborted && h.failed.Load()
-	aborted = aborted || refused || failed
+	aborted = aborted || refused || noSpace || failed
 	s.t.release(h)
 	tmp := h.rel
 	var err error
@@ -122,6 +123,8 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 		case err != nil:
 		case refused:
 			err = ErrTooLarge
+		case noSpace:
+			err = ErrNoSpace
 		case failed:
 			err = errWriteFailed
 		}
@@ -337,12 +340,17 @@ func checkFree(v *view) error {
 		return osError(err)
 	}
 	defer d.Close()
-	// A filesystem that cannot report its free space (an error, or no
-	// blocks at all, as FUSE filesystems without statfs) is not refused.
-	if st, err := statfs(d); err == nil && st.Blocks > 0 && st.BlocksAvail*st.FragmentSize < uint64(limit) {
+	if st, err := statfs(d); lowOnSpace(st, err, limit) {
 		return ErrNoSpace
 	}
 	return nil
+}
+
+// lowOnSpace reports whether statfs found less free space than limit. A
+// filesystem that cannot report its free space (an error, or no blocks at
+// all, as FUSE filesystems without statfs) is not refused.
+func lowOnSpace(st *StatFS, err error, limit int64) bool {
+	return limit > 0 && err == nil && st.Blocks > 0 && st.BlocksAvail*st.FragmentSize < uint64(limit)
 }
 
 // removeOrphanTemp removes the temporary upload files in dir that no open

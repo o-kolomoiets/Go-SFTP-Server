@@ -736,6 +736,63 @@ func TestMinFreeSpace(t *testing.T) {
 	}
 }
 
+// min_free_space is checked again while an upload writes: once the
+// filesystem is below it, every further write of the upload is refused, and
+// an atomic upload is not published.
+func TestMinFreeSpaceWhileWriting(t *testing.T) {
+	t.Parallel()
+
+	if !StatFSSupported {
+		t.Skip("no statfs on this platform")
+	}
+	half := make([]byte, freeCheckBytes/2)
+	for _, atomic := range []bool{false, true} {
+		s, share := shareFixture(t, func(o *MountOptions) {
+			o.MinFreeSpace = 1 // there is a byte free when the upload opens
+			o.AtomicUploads = atomic
+		})
+		h, err := s.OpenWrite("big.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.WriteAt(half, 0); err != nil {
+			t.Fatalf("atomic %v: %v", atomic, err)
+		}
+		h.minFree = math.MaxInt64 // the filesystem fills up meanwhile
+		if _, err := h.WriteAt(half, int64(len(half))); !errors.Is(err, ErrNoSpace) {
+			t.Errorf("atomic %v: a write past the next check: %v, want ErrNoSpace", atomic, err)
+		}
+		h.minFree = 1 // a refused upload stays refused
+		if _, err := h.WriteAt([]byte("x"), int64(len(half))); !errors.Is(err, ErrNoSpace) {
+			t.Errorf("atomic %v: the next write: %v, want ErrNoSpace", atomic, err)
+		}
+		if !h.Refused() || h.Written() != int64(len(half)) {
+			t.Errorf("atomic %v: Refused() = %v, Written() = %d", atomic, h.Refused(), h.Written())
+		}
+		if err := h.Close(false); atomic != errors.Is(err, ErrNoSpace) {
+			t.Errorf("atomic %v: Close = %v", atomic, err)
+		}
+		fi, err := os.Stat(filepath.Join(share, "big.bin"))
+		switch {
+		case atomic && !errors.Is(err, fs.ErrNotExist):
+			t.Errorf("an atomic upload refused for min_free_space was published: %v", err)
+		case !atomic && (err != nil || fi.Size() != int64(len(half))):
+			t.Errorf("the file of an upload refused for min_free_space: %v, %v", fi, err)
+		}
+	}
+
+	// Without min_free_space, nothing is checked.
+	s, _ := shareFixture(t, func(o *MountOptions) { o.MinFreeSpace = 0 })
+	h, err := s.OpenWrite("big.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	if h.minFree != 0 {
+		t.Errorf("min_free_space = 0: minFree = %d", h.minFree)
+	}
+}
+
 // An upload that has not written for longer than TempMaxAge keeps its
 // temporary file: the janitor removes only what no open upload writes.
 func TestCleanTempKeepsOpenUploads(t *testing.T) {

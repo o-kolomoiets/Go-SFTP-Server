@@ -244,12 +244,15 @@ func TestStartOff(t *testing.T) {
 		c.Server.Landlock = config.LandlockOff
 		var log bytes.Buffer
 		res, err := start(t.Context(), Options{Config: c, Log: slog.New(slog.NewTextHandler(&log, nil))}, k)
-		want := ""
+		want, wantLog := "", ""
 		if linux {
 			want = StatusOff
+			wantLog = `level=INFO msg="landlock: not applied" reason="server.landlock is \"off\""` + "\n"
 		}
-		if err != nil || res.Status != want || res.Ruleset != nil || len(k.calls) != 0 || log.Len() != 0 {
-			t.Errorf("Linux %v: %+v, %v, calls %v, log %q", linux, res, err, k.calls, log.String())
+		got := log.String()
+		if err != nil || res.Status != want || res.Ruleset != nil || len(k.calls) != 0 ||
+			linux && !strings.HasSuffix(got, wantLog) || !linux && got != "" {
+			t.Errorf("Linux %v: %+v, %v, calls %v, log %q", linux, res, err, k.calls, got)
 		}
 	}
 }

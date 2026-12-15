@@ -13,7 +13,7 @@ const StatFSSupported = true
 
 func statfs(d *os.File) (*StatFS, error) {
 	var st unix.Statfs_t
-	if err := unix.Fstatfs(int(d.Fd()), &st); err != nil {
+	if err := fstatfs(d, &st); err != nil {
 		return nil, &os.PathError{Op: "fstatfs", Path: ".", Err: err}
 	}
 	return &StatFS{

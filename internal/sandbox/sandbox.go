@@ -127,6 +127,7 @@ const (
 	reasonABI1       = "ABI 1 only"
 	reasonRoot       = "a rule would be placed on /"
 	reasonNotLinux   = "Landlock exists only on Linux"
+	reasonOff        = `server.landlock is "off"`
 )
 
 // MountDir is a mount's directory as the mount holds it open: for a {user}
@@ -236,6 +237,8 @@ func start(ctx context.Context, o Options, k kernel) (Result, error) {
 		if !k.supported() {
 			return Result{}, nil
 		}
+		// Said in the operational log too, not only in server.start.
+		o.Log.InfoContext(ctx, "landlock: not applied", "reason", reasonOff)
 		return Result{Status: StatusOff}, nil
 	}
 	if !k.supported() {

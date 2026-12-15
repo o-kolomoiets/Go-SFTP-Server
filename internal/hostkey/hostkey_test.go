@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,5 +173,34 @@ func TestKnownHostsLineIPv6(t *testing.T) {
 	}
 	if got := KnownHostsLine("::1", 22, s.PublicKey()); !strings.HasPrefix(got, "::1 ") {
 		t.Errorf("port 22: %q", got)
+	}
+}
+
+// An RSA host key needs as many bits as a user or CA key: 2048.
+func TestLoadRefusesSmallRSA(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	for _, bits := range []int{1024, 2048} {
+		priv, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := ssh.MarshalPrivateKey(priv, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "rsa_key_"+strconv.Itoa(bits))
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = Load(path)
+		if bits < minRSABits {
+			if err == nil || !strings.Contains(err.Error(), path+": RSA key has 1024 bits, at least 2048 are required") {
+				t.Errorf("Load of a %d-bit RSA key: %v", bits, err)
+			}
+		} else if err != nil {
+			t.Errorf("Load of a %d-bit RSA key: %v", bits, err)
+		}
 	}
 }

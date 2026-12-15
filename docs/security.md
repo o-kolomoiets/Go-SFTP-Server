@@ -117,9 +117,8 @@ unavailable.
   leaves nothing.
 - `max_file_size` bounds every write by its end offset, so sparse writes far
   past the end are refused; `min_free_space` (1 GiB by default) refuses to
-  open files for writing on a nearly full filesystem. It is checked when a
-  file is opened, not on every write: an upload already open can still fill
-  the filesystem, so where the audit log shares it, set `max_file_size` too.
+  open files for writing on a nearly full filesystem, and stops an upload
+  that brings the free space below it (checked after each MiB written).
 
 ## Limits of the protection
 
@@ -171,7 +170,8 @@ ruleset cannot be lifted, also not by root.
   hook needs the loader, its libraries and whatever it touches), or a mount
   at `/`.
 - `required` makes each of these reasons an error at start (exit status 2).
-- `off` never applies it.
+- `off` never applies it, and the log says `landlock: not applied` with
+  the reason `server.landlock is "off"`.
 
 Once Landlock can be used, every other failure (a rule that cannot be
 added, a ruleset the kernel refuses, a self-check that can still open `/`)
@@ -406,7 +406,7 @@ encrypt-then-MAC, for old clients; scanners such as ssh-audit flag those (see
 [hardening.md](security/hardening.md#cryptography) for the expected findings;
 CI checks that `modern` has none that fail).
 SHA-1, CBC and DSA are never offered. Host and user RSA keys sign with SHA-2
-only, and user RSA keys need at least 2048 bits; CA keys and certified keys
+only and need at least 2048 bits; CA keys and certified keys
 follow the same rules, and CA signatures with SHA-1 (`ssh-rsa`) are refused.
 `verify-required` in `authorized_keys` or in a certificate is refused,
 because the SSH library does not check the user-verification flag of

@@ -28,8 +28,8 @@ import (
 const DefaultFile = "ssh_host_ed25519_key"
 
 // Load reads a private host key. Like sshd, it refuses key files that are
-// readable or writable by group or others (on Unix). RSA keys are restricted
-// to SHA-2 signatures.
+// readable or writable by group or others (on Unix). RSA keys need at least
+// minRSABits and are restricted to SHA-2 signatures.
 func Load(path string) (ssh.Signer, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -52,7 +52,10 @@ func Load(path string) (ssh.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("host key %s: %w", path, err)
 	}
-	return restrictRSA(signer)
+	if signer, err = restrictRSA(signer); err != nil {
+		return nil, fmt.Errorf("host key %s: %w", path, err)
+	}
+	return signer, nil
 }
 
 // Key types for GenerateType.
@@ -62,8 +65,12 @@ const (
 	TypeRSA     = "rsa"   // 3072 bits
 )
 
-// rsaBits is the size of generated RSA host keys.
-const rsaBits = 3072
+// rsaBits is the size of generated RSA host keys; minRSABits is the
+// smallest one loaded, as for user and CA keys.
+const (
+	rsaBits    = 3072
+	minRSABits = 2048
+)
 
 // Generate creates a new ed25519 host key at path; see GenerateType.
 func Generate(path string) (ssh.Signer, error) { return GenerateType(path, TypeED25519) }
@@ -218,10 +225,22 @@ func KnownHostsLine(host string, port int, key ssh.PublicKey) string {
 	return knownhosts.Line([]string{knownhosts.Normalize(net.JoinHostPort(host, strconv.Itoa(port)))}, key)
 }
 
-// restrictRSA makes RSA host keys sign with SHA-2 only (never ssh-rsa/SHA-1).
+// restrictRSA refuses an RSA host key below minRSABits and makes the others
+// sign with SHA-2 only (never ssh-rsa/SHA-1).
 func restrictRSA(signer ssh.Signer) (ssh.Signer, error) {
 	if signer.PublicKey().Type() != ssh.KeyAlgoRSA {
 		return signer, nil
+	}
+	cpk, ok := signer.PublicKey().(ssh.CryptoPublicKey)
+	if !ok {
+		return nil, errors.New("cannot inspect the RSA host key")
+	}
+	k, ok := cpk.CryptoPublicKey().(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("cannot inspect the RSA host key")
+	}
+	if bits := k.N.BitLen(); bits < minRSABits {
+		return nil, fmt.Errorf("RSA key has %d bits, at least %d are required", bits, minRSABits)
 	}
 	as, ok := signer.(ssh.AlgorithmSigner)
 	if !ok {

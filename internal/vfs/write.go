@@ -48,6 +48,7 @@ type WriteHandle struct {
 	inPlace   bool        // opened an existing file and did not truncate it: a resume, or an overwrite without TRUNC
 	minOffset int64
 	maxSize   int64 // max_file_size; 0: no limit
+	minFree   int64 // min_free_space, checked again while writing; 0: no check
 	// For an upload through a temporary file (see publish.go): rel is the
 	// temporary file until Close publishes it under target.
 	target    string
@@ -56,10 +57,12 @@ type WriteHandle struct {
 	key       string // the session's writers map key: the virtual path at open
 	requested string // the opened name, if OpenWrite redirected it to this upload
 	written   atomic.Int64
-	refused   atomic.Bool // a write or truncation past max_file_size
-	immutable atomic.Bool // a write or truncation refused by the append-only guard
-	failed    atomic.Bool // a write or truncation failed in the file system (ENOSPC, EIO)
-	changed   atomic.Bool // this upload truncated the file
+	refused   atomic.Bool  // a write or truncation past max_file_size
+	noSpace   atomic.Bool  // a write refused for min_free_space
+	unchecked atomic.Int64 // bytes written since the free space was checked
+	immutable atomic.Bool  // a write or truncation refused by the append-only guard
+	failed    atomic.Bool  // a write or truncation failed in the file system (ENOSPC, EIO)
+	changed   atomic.Bool  // this upload truncated the file
 	// noMark: this upload never marks its file as arrived. It opened an
 	// existing file with WRITE|CREAT and neither TRUNC nor APPEND (WinSCP's
 	// resume, which writes from the old size) and went to a new file.
@@ -88,8 +91,11 @@ func (h *WriteHandle) Version() string {
 }
 
 // Refused reports whether a write or truncation was refused, for
-// max_file_size or by the append-only guard: the upload is incomplete.
-func (h *WriteHandle) Refused() bool { return h.refused.Load() || h.immutable.Load() }
+// max_file_size, min_free_space or by the append-only guard: the upload is
+// incomplete.
+func (h *WriteHandle) Refused() bool {
+	return h.refused.Load() || h.noSpace.Load() || h.immutable.Load()
+}
 
 // Failed reports whether a write or truncation failed in the file system
 // (a full disk, an I/O error): the upload is incomplete.
@@ -102,10 +108,17 @@ func (h *WriteHandle) Written() int64 { return h.written.Load() }
 // opened it; ok is false for other uploads.
 func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset, h.guarded }
 
+// freeCheckBytes is how much an upload writes between two checks of
+// min_free_space: one fstatfs per MiB costs nothing next to the writes,
+// and the uploads open at once take at most a MiB each below the limit.
+const freeCheckBytes = 1 << 20
+
 // WriteAt writes at an absolute offset. A resumed upload may not write
 // below the size the file had when it was opened, and no upload past
 // max_file_size (checked on the end of the write, so a sparse file cannot
-// slip past it).
+// slip past it). Once the filesystem has less free space than
+// min_free_space, checked every freeCheckBytes, every further write of the
+// upload is refused.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
@@ -114,6 +127,18 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.maxSize > 0 && (off < 0 || off > h.maxSize-int64(len(p))) {
 		h.refused.Store(true)
 		return 0, ErrTooLarge
+	}
+	if h.minFree > 0 {
+		if h.noSpace.Load() {
+			return 0, ErrNoSpace
+		}
+		if h.unchecked.Add(int64(len(p))) >= freeCheckBytes {
+			h.unchecked.Store(0)
+			if st, err := statfs(h.f); lowOnSpace(st, err, h.minFree) {
+				h.noSpace.Store(true)
+				return 0, ErrNoSpace
+			}
+		}
 	}
 	n, err := h.f.WriteAt(p, off)
 	h.written.Add(int64(n))
@@ -322,6 +347,9 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	s.clearArrived(v, requested)
 	s.clearArrived(v, h.rel)
 	h.maxSize = v.opts().MaxFileSize
+	if StatFSSupported {
+		h.minFree = v.opts().MinFreeSpace
+	}
 	name := h.rel
 	if h.target != "" {
 		name = h.target // the name is given when the upload is closed
