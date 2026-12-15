@@ -2,7 +2,7 @@ GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
 TOOL          := $(GO) tool -modfile=tools/go.mod
 
-.PHONY: all build gui gui-packages gui-macos test interop lint fmt tidy vuln staticcheck generate clean
+.PHONY: all build gui gui-packages gui-macos test interop bench lint fmt tidy vuln staticcheck generate clean
 
 all: lint test build
 
@@ -33,6 +33,11 @@ test: ## Run unit tests with the race detector, also of gui/
 
 interop: ## OpenSSH sftp/scp/ssh against a fresh build
 	test/interop/run.sh
+
+# W1-W4 of ROADMAP §8.6 against OpenSSH's internal-sftp, into out/bench
+# (docs/benchmarks.md). Needs docker with compose; takes half an hour.
+bench: ## Benchmarks against OpenSSH, into out/bench
+	test/bench/run.sh
 
 lint: ## gofmt, go vet, golangci-lint, actionlint
 	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "$$unformatted"; exit 1; fi

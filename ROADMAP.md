@@ -543,7 +543,7 @@ flowchart LR
 - [ ] **Fuzzing:** at least 5 targets (§8.3), `fuzz.yml` every night, crashes are committed as regression seeds.
 - [ ] **Timeout tests** via `testing/synctest` on `net.Pipe` with `testutil.AsyncConn` (M1). **Load test:** 1000 TCP connections without a handshake from a single IP.
 - [ ] **Coverage:** unit and e2e coverage is merged in binary format via `go tool covdata` (commands in §8.5); security packages have minimum thresholds (a step in the `test` job, §9.1). CI gains a `fuzz-smoke` job: 60 s per fuzz target in PRs (§8.3).
-- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`.
+- [ ] **`limits@openssh.com` (research task):** `pkg/sftp` does not advertise it, so OpenSSH `sftp` without `-B` uses a 32 KiB buffer with gosftpd, but up to 261 120 bytes with `internal-sftp` (§8.6). Options: an upstream PR to `pkg/sftp` v1 or `Hijack` in v2; record the outcome in `docs/adr/`. ADR 0004 records it; the benchmarks of M6 show a gain for uploads only, weighed in the M6 performance item.
 - [ ] **ssh-audit** in CI against the `modern` profile with an ed25519 host key. **OpenSSF Scorecard** workflow (`ossf/scorecard-action` v2.4.4); actions are pinned by SHA.
 - [ ] **WinSCP:** a manual checklist in `docs/interop.md` (server on Linux, client on Windows); automation comes in M3b.
 - [ ] Refuse to run as uid 0 without `--allow-root` (exit 2 with a hint).
@@ -723,7 +723,8 @@ flowchart LR
 **Goal.** A stable product with frozen contracts, published benchmarks and a launch.
 
 - [x] `docs/compatibility.md` freezes the SemVer contract: the CLI, config schema v1, audit schema v1, metric names, exit codes, paths in the image, the state dir layout. The deprecation policy and the post-1.0 support policy (§9.6) also move there. Tests keep it true: `TestCLISurface` pins every command and flag in a golden file, and the document is checked against the commands, the environment variables, the SFTP extensions and the image.
-- [ ] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
+- [x] `test/bench` (W1–W4 from §8.6) against OpenSSH `internal-sftp`; results, hardware and raw CSVs in `docs/benchmarks.md`.
+- [ ] Close the gaps the first measurement found (`docs/benchmarks.md`, 2026-12-15: W1 at 42–83% of OpenSSH, W2 at 3.85 times its CPU time): the scan of a user's own uploads, listings that keep every entry, fewer system calls per SSH packet and fewer allocations per request, and whether `limits@openssh.com` is worth its code for uploads (ADR 0004); then measure again, also on a GitHub-hosted runner.
 - [x] Coverage ≥ 80% overall and ≥ 90% for `internal/vfs`, `internal/auth`, `internal/config`, `internal/sftpd`; the floors in `test/coverage.sh` keep the four packages there.
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are recorded in `docs/interop.md`.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.

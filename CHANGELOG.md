@@ -16,6 +16,10 @@ Incompatible changes are prefixed with **BREAKING:**.
   audit schema 1, metrics, hooks, the SFTP extensions, file names in the
   mounts, the state directory, the container image and the packages), how
   a name is deprecated, and which versions get fixes.
+- [docs/benchmarks.md](docs/benchmarks.md) compares gosftpd with OpenSSH's
+  `internal-sftp` (large files, many small files, a large listing, 32
+  clients at once) and says where gosftpd spends its time; `make bench`
+  runs the comparison (`test/bench`).
 
 For the coming desktop GUI, `gosftpd-gui`, which runs gosftpd as a child
 process and changes the configuration only through its commands
