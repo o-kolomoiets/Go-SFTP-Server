@@ -7,6 +7,7 @@ package vfs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +50,8 @@ func inMountNamespace(t *testing.T) bool {
 	}
 	out, err := exec.CommandContext(t.Context(), argv[0], argv[1:]...).CombinedOutput()
 	switch {
+	case err != nil && !bytes.Contains(out, []byte("=== RUN")):
+		missing(fmt.Sprintf("no mount namespace (unshare needs CAP_SYS_ADMIN): %v %s", err, out))
 	case err != nil:
 		t.Fatalf("in a mount namespace: %v\n%s", err, out)
 	case bytes.Contains(out, []byte("--- SKIP: "+t.Name())):

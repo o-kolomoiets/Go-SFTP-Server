@@ -317,7 +317,9 @@ plus the growth: the file needs that room in the end. Once a check finds
 too little, every write there is checked until one finds enough again. An upload that finds too little has every further write refused in
 the same way; a file written in place is cut where its first refused write
 began, so a resume continues without a gap. The uploads together take about
-a MiB below the limit, plus the writes under way at that moment.
+a MiB below the limit, plus the writes under way at that moment. The count is
+kept per filesystem as the kernel names it (by device number): Btrfs
+subvolumes and ZFS datasets of one pool each have their own MiB.
 
 ## Users
 

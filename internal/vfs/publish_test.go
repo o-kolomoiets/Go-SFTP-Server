@@ -981,7 +981,7 @@ func TestMinFreeSpaceHugeOffset(t *testing.T) {
 	if _, err := h.WriteAt([]byte("x"), math.MaxInt64-1); err == nil {
 		t.Error("a byte at the largest offset was written")
 	}
-	if c := h.space.unchecked.Load(); c < 0 || c >= freeCheckBytes {
+	if c := h.space.written.Load() - h.space.checkedAt.Load(); c < 0 || c >= freeCheckBytes {
 		t.Errorf("the shared count is %d after the write", c)
 	}
 	h2, err := s.OpenWrite("next.bin", put)
@@ -1132,6 +1132,76 @@ func TestMinFreeSpaceLargeGrowthsInTurn(t *testing.T) {
 	h.space.growing.Unlock()
 	if err := <-errc; err != nil {
 		t.Errorf("the large growth after the other: %v", err)
+	}
+
+	// The turn lasts until the write is done.
+	done, err := h.checkSpace(8*freeCheckBytes, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.space.growing.TryLock() {
+		t.Error("the turn of a large growth ended before its write")
+		h.space.growing.Unlock()
+	}
+	done()
+
+	// A large growth that waited is refused if its upload was meanwhile.
+	h.space.growing.Lock()
+	go func() {
+		_, err := h.WriteAt([]byte("x"), 16*freeCheckBytes)
+		errc <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	h.noSpace.Store(true)
+	h.space.growing.Unlock()
+	if err := <-errc; !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a large growth of an upload refused while it waited: %v, want ErrNoSpace", err)
+	}
+}
+
+// An overwrite with TRUNC is checked from the empty file it truncates to:
+// writing or truncating up to the old size grows the file again.
+func TestMinFreeSpaceTruncOpenCountsFromZero(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(o *MountOptions) { o.OnConflict = ConflictOverwrite })
+	if err := os.WriteFile(filepath.Join(share, "old.bin"), make([]byte, 8*freeCheckBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.OpenWrite("old.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	h.minFree = math.MaxInt64
+	if _, err := h.WriteAt([]byte("x"), 7*freeCheckBytes); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a byte 7 MiB into the truncated file: %v, want ErrNoSpace", err)
+	}
+	h.minFree = 1
+	if err := h.truncate(8 * freeCheckBytes); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("growing it back to the old size: %v, want ErrNoSpace", err)
+	}
+}
+
+// A check that read the count before newer writes were counted, and ends
+// after them, does not drop them: they still lead to the next check.
+func TestMinFreeSpaceOldCheckKeepsCount(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	sp := h.space
+	sp.written.Add(freeCheckBytes) // by uploads that then check
+	snap := sp.written.Load()      // a check reads the count, and runs
+	sp.written.Add(freeCheckBytes / 2)
+	sp.checked(snap) // and finds enough
+	h.minFree = math.MaxInt64
+	if _, err := h.WriteAt(make([]byte, freeCheckBytes/2), 0); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("the write that makes a MiB since the check read the count: %v, want ErrNoSpace", err)
 	}
 }
 

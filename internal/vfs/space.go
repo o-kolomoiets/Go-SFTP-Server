@@ -16,6 +16,8 @@ import (
 // one finds enough; once a check finds too little, every write there
 // checks until one finds enough again. So all uploads together take at
 // most a MiB below the limit, plus the writes already past their check.
+// The filesystem is the one the kernel names by a device number: Btrfs
+// subvolumes and ZFS datasets of one pool each count their own MiB.
 const freeCheckBytes = 1 << 20
 
 // spaceKey names a filesystem, by device number, and a min_free_space.
@@ -27,10 +29,16 @@ type spaceKey struct {
 // space is what the uploads on one filesystem with one min_free_space have
 // in common.
 type space struct {
-	unchecked atomic.Int64 // bytes written since the last check that found enough
+	written   atomic.Int64 // bytes the uploads grew their files by, in total
+	checkedAt atomic.Int64 // written as it was before the last check that found enough
 	low       atomic.Bool  // the last check found too little: every write checks
 	growing   sync.Mutex   // held across a growth of a MiB or more: its check and its write
 }
+
+// checked records a check that found enough, which read written as
+// snap before looking: bytes counted since then still count, also when an
+// older check ends after a newer one.
+func (sp *space) checked(snap int64) { storeMax(&sp.checkedAt, snap) }
 
 // space returns the shared state of the uploads on device dev under limit.
 func (r *registry) space(dev uint64, limit int64) *space {
@@ -116,32 +124,46 @@ func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
 //
 // A growth of a MiB or more is checked at once, against min_free_space
 // plus the growth, and one at a time on a filesystem until done: without
-// sparse files, the next one sees the blocks this one took. A smaller one
-// is added to what the uploads on the filesystem wrote since a check last
-// found enough, and checks once that reaches a MiB. The end the upload was
-// checked up to moves only when the check passes, so a refused write
-// leaves nothing a truncation could then take unchecked. Once refused, an
-// upload stays refused.
+// sparse files, the next one sees the blocks this one took (the growth is
+// measured again once it is its turn). A smaller one is added to what the
+// uploads on the filesystem wrote since a check last found enough, and
+// checks once that reaches a MiB. The end the upload was checked up to
+// moves only when the check passes, so a refused write leaves nothing a
+// truncation could then take unchecked. Once refused, an upload stays
+// refused.
 func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
 	done = func() {}
-	if h.noSpace.Load() {
-		return done, ErrNoSpace
-	}
-	grow, end := n, int64(-1)
+	end := int64(-1)
 	if off >= 0 && off <= math.MaxInt64-n {
 		end = off + n
-		grow = max(grow, end-h.end.Load())
+	}
+	growth := func() int64 {
+		if end < 0 {
+			return n
+		}
+		return max(n, end-h.end.Load())
 	}
 	sp := h.space
+	grow := growth()
+	if grow >= freeCheckBytes && !h.noSpace.Load() {
+		sp.growing.Lock()
+		if grow = growth(); grow >= freeCheckBytes {
+			done = sp.growing.Unlock
+		} else {
+			sp.growing.Unlock()
+		}
+	}
+	if h.noSpace.Load() {
+		done()
+		return func() {}, ErrNoSpace
+	}
 	low := sp.low.Load()
 	due, need := low, h.minFree
 	switch {
 	case grow >= freeCheckBytes:
-		sp.growing.Lock()
-		done = sp.growing.Unlock
 		due, need = true, satAdd(need, grow)
 	case grow > 0 && !due:
-		due = sp.unchecked.Add(grow) >= freeCheckBytes
+		due = sp.written.Add(grow)-sp.checkedAt.Load() >= freeCheckBytes
 	}
 	if due {
 		if err := h.checkNow(low, need); err != nil {
@@ -159,17 +181,18 @@ func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
 // filesystem that cannot tell keeps the last check: low.
 func (h *WriteHandle) checkNow(low bool, need int64) error {
 	sp := h.space
+	snap := sp.written.Load()
 	avail, ok := freeSpace(statfs(h.f))
 	switch {
 	case !ok && !low:
-		sp.unchecked.Store(0)
+		sp.checked(snap)
 		return nil
 	case !ok:
 	case avail < h.minFree:
 		sp.low.Store(true)
 	default:
 		sp.low.Store(false)
-		sp.unchecked.Store(0)
+		sp.checked(snap)
 		if avail >= need {
 			return nil
 		}
@@ -208,8 +231,12 @@ func (h *WriteHandle) cutAtRefusal() {
 }
 
 // truncated records a truncation of the file to size: the bytes above it
-// are the upload's from now on, and may be cut.
-func (h *WriteHandle) truncated(size int64) { storeMin(&h.openSize, size) }
+// are the upload's from now on, and may be cut, and growing the file past
+// it again is checked.
+func (h *WriteHandle) truncated(size int64) {
+	storeMin(&h.openSize, size)
+	storeMin(&h.end, size)
+}
 
 // storeMax raises a to v, if v is higher.
 func storeMax(a *atomic.Int64, v int64) {
