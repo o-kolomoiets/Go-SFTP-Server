@@ -4,16 +4,18 @@ package vfs
 
 import (
 	"math"
+	"math/bits"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 )
 
 // freeCheckBytes is how much the uploads on one filesystem write between two
 // checks of its free space against min_free_space: one fstatfs per MiB
-// costs nothing next to the writes. Once a check finds too little, every
-// write there checks until one finds enough again, so all uploads together
-// take about a MiB below the limit, plus the writes under way at that
-// moment.
+// costs nothing next to the writes. Every write past the MiB checks, until
+// one finds enough; once a check finds too little, every write there
+// checks until one finds enough again. So all uploads together take at
+// most a MiB below the limit, plus the writes already past their check.
 const freeCheckBytes = 1 << 20
 
 // spaceKey names a filesystem, by device number, and a min_free_space.
@@ -25,8 +27,9 @@ type spaceKey struct {
 // space is what the uploads on one filesystem with one min_free_space have
 // in common.
 type space struct {
-	unchecked atomic.Int64 // bytes written since the last check
+	unchecked atomic.Int64 // bytes written since the last check that found enough
 	low       atomic.Bool  // the last check found too little: every write checks
+	growing   sync.Mutex   // held across a growth of a MiB or more: its check and its write
 }
 
 // space returns the shared state of the uploads on device dev under limit.
@@ -73,8 +76,8 @@ func freeSpace(st *StatFS, err error) (avail int64, ok bool) {
 	if err != nil || st.Blocks == 0 {
 		return 0, false
 	}
-	b := st.BlocksAvail * st.FragmentSize
-	if b > math.MaxInt64 {
+	hi, b := bits.Mul64(st.BlocksAvail, st.FragmentSize)
+	if hi != 0 || b > math.MaxInt64 {
 		return math.MaxInt64, true
 	}
 	return int64(b), true
@@ -83,9 +86,9 @@ func freeSpace(st *StatFS, err error) (avail int64, ok bool) {
 // watchSpace makes the writes of the upload h opened check min_free_space
 // on the filesystem of its file, which is where its bytes go (a symlink or
 // a bind mount can put it elsewhere than its directory), and refuses it
-// while that filesystem is low. It fails closed: an upload whose file
-// cannot be looked at is refused. The file's size now is what the upload
-// did not write.
+// while that filesystem is low. An upload whose file cannot be looked at
+// is refused; one on a filesystem that cannot tell its free space is not.
+// The file's size now is what the upload did not write.
 func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
 	fi, err := h.f.Stat()
 	if err != nil {
@@ -99,67 +102,80 @@ func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
 		}
 		sp.low.Store(false)
 	}
-	h.space, h.minFree, h.openSize = sp, limit, fi.Size()
+	h.space, h.minFree = sp, limit
+	h.openSize.Store(fi.Size())
 	h.spaceOff.Store(math.MaxInt64)
 	h.end.Store(fi.Size())
 	return nil
 }
 
 // checkSpace is called before a write of n bytes at off, or a truncation to
-// off+n (n = 0). The file may grow by more than n: a filesystem without
-// sparse files fills a gap with blocks, and the gap must be written later
-// anyway. A growth of a MiB or more is checked at once, against
-// min_free_space plus the growth; a smaller one is added to what the
-// uploads on the filesystem wrote since its last check, which checks once
-// that reaches a MiB. Once refused, an upload stays refused.
-func (h *WriteHandle) checkSpace(off, n int64) error {
+// off+n (n = 0), and done after it. The file may grow by more than n: a
+// filesystem without sparse files fills a gap with blocks, and the gap
+// must be written later anyway.
+//
+// A growth of a MiB or more is checked at once, against min_free_space
+// plus the growth, and one at a time on a filesystem until done: without
+// sparse files, the next one sees the blocks this one took. A smaller one
+// is added to what the uploads on the filesystem wrote since a check last
+// found enough, and checks once that reaches a MiB. The end the upload was
+// checked up to moves only when the check passes, so a refused write
+// leaves nothing a truncation could then take unchecked. Once refused, an
+// upload stays refused.
+func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
+	done = func() {}
 	if h.noSpace.Load() {
-		return ErrNoSpace
+		return done, ErrNoSpace
 	}
-	grow := n
+	grow, end := n, int64(-1)
 	if off >= 0 && off <= math.MaxInt64-n {
-		end := off + n
-		for prev := h.end.Load(); end > prev; prev = h.end.Load() {
-			if h.end.CompareAndSwap(prev, end) {
-				grow = max(grow, end-prev)
-				break
-			}
-		}
+		end = off + n
+		grow = max(grow, end-h.end.Load())
 	}
 	sp := h.space
-	due := sp.low.Load()
-	need := h.minFree
+	low := sp.low.Load()
+	due, need := low, h.minFree
 	switch {
 	case grow >= freeCheckBytes:
-		due = true
-		need = satAdd(need, grow)
+		sp.growing.Lock()
+		done = sp.growing.Unlock
+		due, need = true, satAdd(need, grow)
 	case grow > 0 && !due:
-		sp.unchecked.Add(grow)
-		for c := sp.unchecked.Load(); c >= freeCheckBytes; c = sp.unchecked.Load() {
-			if sp.unchecked.CompareAndSwap(c, 0) {
-				due = true
-				break
-			}
+		due = sp.unchecked.Add(grow) >= freeCheckBytes
+	}
+	if due {
+		if err := h.checkNow(low, need); err != nil {
+			done()
+			return func() {}, err
 		}
 	}
-	if !due {
-		return nil
-	}
+	storeMax(&h.end, end)
+	return done, nil
+}
+
+// checkNow runs a check of checkSpace: it refuses the upload while its
+// filesystem has less free space than min_free_space, or than need for a
+// large growth. A check that finds enough starts the count again. A
+// filesystem that cannot tell keeps the last check: low.
+func (h *WriteHandle) checkNow(low bool, need int64) error {
+	sp := h.space
 	avail, ok := freeSpace(statfs(h.f))
-	if !ok {
-		return nil // cannot tell: the last check stands
-	}
-	if avail < h.minFree {
+	switch {
+	case !ok && !low:
+		sp.unchecked.Store(0)
+		return nil
+	case !ok:
+	case avail < h.minFree:
 		sp.low.Store(true)
-		h.noSpace.Store(true)
-		return ErrNoSpace
+	default:
+		sp.low.Store(false)
+		sp.unchecked.Store(0)
+		if avail >= need {
+			return nil
+		}
 	}
-	sp.low.Store(false)
-	if avail < need {
-		h.noSpace.Store(true)
-		return ErrNoSpace
-	}
-	return nil
+	h.noSpace.Store(true)
+	return ErrNoSpace
 }
 
 // satAdd adds two non-negative int64s, up to math.MaxInt64.
@@ -172,10 +188,8 @@ func satAdd(a, b int64) int64 {
 
 // refusedAt records a write at off refused for min_free_space.
 func (h *WriteHandle) refusedAt(off int64) {
-	for cur := h.spaceOff.Load(); off >= 0 && off < cur; cur = h.spaceOff.Load() {
-		if h.spaceOff.CompareAndSwap(cur, off) {
-			return
-		}
+	if off >= 0 {
+		storeMin(&h.spaceOff, off)
 	}
 }
 
@@ -185,10 +199,32 @@ func (h *WriteHandle) refusedAt(off int64) {
 // gap. Only bytes this upload wrote are cut.
 func (h *WriteHandle) cutAtRefusal() {
 	off := h.spaceOff.Load()
-	if !h.noSpace.Load() || off < h.openSize || off == math.MaxInt64 {
+	if !h.noSpace.Load() || off < h.openSize.Load() || off == math.MaxInt64 {
 		return
 	}
 	if fi, err := h.f.Stat(); err == nil && fi.Size() > off {
 		_ = h.f.Truncate(off)
+	}
+}
+
+// truncated records a truncation of the file to size: the bytes above it
+// are the upload's from now on, and may be cut.
+func (h *WriteHandle) truncated(size int64) { storeMin(&h.openSize, size) }
+
+// storeMax raises a to v, if v is higher.
+func storeMax(a *atomic.Int64, v int64) {
+	for cur := a.Load(); v > cur; cur = a.Load() {
+		if a.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
+
+// storeMin lowers a to v, if v is lower.
+func storeMin(a *atomic.Int64, v int64) {
+	for cur := a.Load(); v < cur; cur = a.Load() {
+		if a.CompareAndSwap(cur, v) {
+			return
+		}
 	}
 }

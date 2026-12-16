@@ -65,9 +65,9 @@ jobs:
     env:
       # One cell records coverage for the floors (job coverage, ROADMAP §8.5).
       COVERAGE: ${{ matrix.os == 'ubuntu-24.04' && matrix.go == '1.27.x' && 'true' || '' }}
-      # The sandboxed tests (Landlock, the ambient capability clear) fail
-      # instead of skipping when these kernels report no Landlock or
-      # passwordless sudo is missing.
+      # The sandboxed tests (Landlock, the ambient capability clear, a
+      # bind mount in a mount namespace) fail instead of skipping when
+      # these kernels report no Landlock or passwordless sudo is missing.
       GOSFTPD_TEST_REQUIRE_SANDBOX: ${{ startsWith(matrix.os, 'ubuntu-') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

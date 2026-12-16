@@ -1001,8 +1001,8 @@ func TestMinFreeSpaceHugeOffset(t *testing.T) {
 }
 
 // Uploads writing at the same time on a filesystem that fills up: together
-// they get through about a MiB, and the checks a few writes racing a check
-// slip past, never a MiB each; then all of them are refused.
+// they get through less than a MiB, not a MiB each, and then all of them
+// are refused.
 func TestMinFreeSpaceConcurrent(t *testing.T) {
 	t.Parallel()
 
@@ -1037,8 +1037,149 @@ func TestMinFreeSpaceConcurrent(t *testing.T) {
 			t.Error("an upload was not refused")
 		}
 	}
-	if limit := int64(2*freeCheckBytes + n*chunk); total > limit {
-		t.Errorf("%d bytes written once the filesystem was full, want at most %d", total, limit)
+	if limit := int64(freeCheckBytes); total >= limit {
+		t.Errorf("%d bytes written once the filesystem was full, want less than %d", total, limit)
+	}
+}
+
+// A write refused far past the end leaves nothing a truncation could take
+// unchecked: the end the upload was checked up to did not move.
+func TestMinFreeSpaceTruncateAfterRefusal(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("t.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	h.minFree = math.MaxInt64
+	if _, err := h.WriteAt([]byte("x"), 1<<40); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("a byte a TiB in: %v, want ErrNoSpace", err)
+	}
+	h.minFree = 1
+	if err := h.truncate(freeCheckBytes); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("growing the file of a refused upload: %v, want ErrNoSpace", err)
+	}
+	if fi, err := os.Stat(filepath.Join(share, "t.bin")); err != nil || fi.Size() != 0 {
+		t.Errorf("the file grew: %v, %v", fi, err)
+	}
+}
+
+// After the upload truncates the file it opened (OpenSSH scp opens with
+// WRITE|CREAT and truncates with FSETSTAT), everything above the new size
+// is the upload's: a refusal cuts it like a new file's.
+func TestMinFreeSpaceCutAfterTruncate(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(o *MountOptions) { o.OnConflict = ConflictOverwrite })
+	if err := os.WriteFile(filepath.Join(share, "old.bin"), bytes.Repeat([]byte("o"), 2*freeCheckBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.OpenWrite("old.bin", OpenFlags{Write: true, Creat: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	const k = 1 << 10
+	if _, err := h.WriteAt(bytes.Repeat([]byte("a"), 32*k), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt(bytes.Repeat([]byte("c"), 32*k), 64*k); err != nil {
+		t.Fatal(err)
+	}
+	h.minFree = math.MaxInt64
+	h.space.low.Store(true)
+	if _, err := h.WriteAt(bytes.Repeat([]byte("b"), 32*k), 32*k); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("the write while low: %v, want ErrNoSpace", err)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(share, "old.bin")); err != nil || !bytes.Equal(got, bytes.Repeat([]byte("a"), 32*k)) {
+		t.Errorf("kept %d bytes, want the 32 KiB before the refused write: %v", len(got), err)
+	}
+}
+
+// Growths of a MiB or more on one filesystem are checked one at a time,
+// each after the last one's write: without sparse files, the next check
+// sees the blocks it took. Smaller writes do not wait.
+func TestMinFreeSpaceLargeGrowthsInTurn(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(false)
+	h.space.growing.Lock() // a large growth under way
+	if _, err := h.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatalf("a small write: %v", err)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := h.WriteAt([]byte("x"), 4*freeCheckBytes)
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		t.Fatalf("a large growth did not wait for the one under way: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.space.growing.Unlock()
+	if err := <-errc; err != nil {
+		t.Errorf("the large growth after the other: %v", err)
+	}
+}
+
+// A filesystem that cannot tell its free space keeps the last check: a
+// write passes while it found enough, and is refused while it found too
+// little.
+func TestMinFreeSpaceUnknownKeepsLastCheck(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close(true) }()
+	_ = h.f.Close() // statfs fails from now on
+	done, err := h.checkSpace(0, 2*freeCheckBytes)
+	done()
+	if err != nil {
+		t.Errorf("a check that cannot tell, after one that found enough: %v", err)
+	}
+	h.space.low.Store(true)
+	if _, err := h.checkSpace(0, 1); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a check that cannot tell, after one that found too little: %v, want ErrNoSpace", err)
+	}
+}
+
+// A check that finds too little makes every write on the filesystem check
+// at once, also a small one of another upload long before the next MiB.
+func TestMinFreeSpaceLowChecksEveryWrite(t *testing.T) {
+	t.Parallel()
+
+	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
+	var hs [2]*WriteHandle
+	for i, name := range []string{"a.bin", "b.bin"} {
+		h, err := s.OpenWrite(name, put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close(false)
+		h.minFree = math.MaxInt64
+		hs[i] = h
+	}
+	if _, err := hs[0].WriteAt([]byte("x"), 4*freeCheckBytes); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("a large growth on a full filesystem: %v, want ErrNoSpace", err)
+	}
+	if _, err := hs[1].WriteAt([]byte("x"), 0); !errors.Is(err, ErrNoSpace) {
+		t.Errorf("a byte of another upload once a check found too little: %v, want ErrNoSpace", err)
 	}
 }
 
@@ -1093,9 +1234,9 @@ func TestMinFreeSpaceResumeCut(t *testing.T) {
 	}
 }
 
-// The file an upload opened is checked too, on its own filesystem: a
-// symlink or a bind mount can put it elsewhere than its directory, which
-// the check before the open looks at.
+// The file an upload opened is checked too, on its own filesystem, which
+// keys the state its writes share (TestMinFreeSpaceBindMountedFile, on
+// Linux, puts the file on another filesystem than its directory).
 func TestMinFreeSpaceChecksOpenedFile(t *testing.T) {
 	t.Parallel()
 
