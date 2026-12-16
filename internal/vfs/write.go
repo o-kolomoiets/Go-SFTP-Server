@@ -46,8 +46,16 @@ type WriteHandle struct {
 	ino       fs.FileInfo // the open file, for the table's writer registry
 	guarded   bool        // append-only resume: bytes below minOffset are immutable
 	inPlace   bool        // opened an existing file and did not truncate it: a resume, or an overwrite without TRUNC
+	truncOpen bool        // an overwrite in place with TRUNC: OpenWrite truncates once min_free_space passed
 	minOffset int64
 	maxSize   int64 // max_file_size; 0: no limit
+	// min_free_space, checked while writing (see space.go); space is nil
+	// when it is not.
+	space    *space
+	minFree  int64
+	openSize atomic.Int64 // the file's size at open, lowered by truncations: what the upload did not write
+	end      atomic.Int64 // the highest end of a write or truncation that passed the check, at least the size at open
+	spaceOff atomic.Int64 // the lowest offset of a write refused for min_free_space
 	// For an upload through a temporary file (see publish.go): rel is the
 	// temporary file until Close publishes it under target.
 	target    string
@@ -57,6 +65,7 @@ type WriteHandle struct {
 	requested string // the opened name, if OpenWrite redirected it to this upload
 	written   atomic.Int64
 	refused   atomic.Bool // a write or truncation past max_file_size
+	noSpace   atomic.Bool // a write refused for min_free_space
 	immutable atomic.Bool // a write or truncation refused by the append-only guard
 	failed    atomic.Bool // a write or truncation failed in the file system (ENOSPC, EIO)
 	changed   atomic.Bool // this upload truncated the file
@@ -88,8 +97,11 @@ func (h *WriteHandle) Version() string {
 }
 
 // Refused reports whether a write or truncation was refused, for
-// max_file_size or by the append-only guard: the upload is incomplete.
-func (h *WriteHandle) Refused() bool { return h.refused.Load() || h.immutable.Load() }
+// max_file_size, min_free_space or by the append-only guard: the upload is
+// incomplete.
+func (h *WriteHandle) Refused() bool {
+	return h.refused.Load() || h.noSpace.Load() || h.immutable.Load()
+}
 
 // Failed reports whether a write or truncation failed in the file system
 // (a full disk, an I/O error): the upload is incomplete.
@@ -105,7 +117,9 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset
 // WriteAt writes at an absolute offset. A resumed upload may not write
 // below the size the file had when it was opened, and no upload past
 // max_file_size (checked on the end of the write, so a sparse file cannot
-// slip past it).
+// slip past it). Once its filesystem has less free space than
+// min_free_space (see space.go), every further write of the upload is
+// refused.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
@@ -114,6 +128,14 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.maxSize > 0 && (off < 0 || off > h.maxSize-int64(len(p))) {
 		h.refused.Store(true)
 		return 0, ErrTooLarge
+	}
+	if h.space != nil {
+		done, err := h.checkSpace(off, int64(len(p)))
+		if err != nil {
+			h.refusedAt(off)
+			return 0, err
+		}
+		defer done()
 	}
 	n, err := h.f.WriteAt(p, off)
 	h.written.Add(int64(n))
@@ -135,11 +157,19 @@ func (h *WriteHandle) truncate(size int64) error {
 		h.refused.Store(true)
 		return ErrTooLarge
 	}
+	if h.space != nil && size > h.end.Load() {
+		done, err := h.checkSpace(size, 0)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	if err := h.f.Truncate(size); err != nil {
 		h.failed.Store(true)
 		return osError(err)
 	}
 	h.changed.Store(true)
+	h.truncated(size)
 	return nil
 }
 
@@ -260,6 +290,9 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
+		if h.space != nil {
+			h.cutAtRefusal()
+		}
 		removed := aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		var st fs.FileInfo
 		if !removed {
@@ -302,7 +335,7 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	case v.m.readOnly, v.perm&(PermWrite|PermOverwrite) == 0, inVersions(v.opts(), rel):
 		return nil, ErrDenied
 	}
-	if err := checkFree(v); err != nil {
+	if err := s.checkFree(v, rel); err != nil {
 		return nil, err
 	}
 
@@ -318,6 +351,20 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	h, err := s.openWrite(v, rel, fl)
 	if err != nil {
 		return nil, err
+	}
+	if limit := v.opts().MinFreeSpace; limit > 0 && StatFSSupported {
+		if err := s.watchSpace(h, limit); err != nil {
+			_ = h.Close(true) // removes a file this upload created
+			return nil, err
+		}
+	}
+	if h.truncOpen {
+		// After the check of the opened file: a refused upload leaves
+		// the old file as it was.
+		if err := h.truncate(0); err != nil {
+			_ = h.Close(true)
+			return nil, err
+		}
 	}
 	s.clearArrived(v, requested)
 	s.clearArrived(v, h.rel)
@@ -425,19 +472,7 @@ func (s *Session) openConflict(v *view, rel string, fl OpenFlags) (*WriteHandle,
 		if cur, err := f.Stat(); err == nil {
 			own = s.ownedFile(v, rel, cur)
 		}
-		h, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc}, own)
-		if err != nil {
-			return nil, err
-		}
-		if fl.Trunc {
-			if err := f.Truncate(0); err != nil {
-				s.t.release(h)
-				_ = f.Close()
-				return nil, osError(err)
-			}
-			h.changed.Store(true)
-		}
-		return h, nil
+		return s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc, truncOpen: fl.Trunc}, own)
 	case ConflictRename:
 		if !v.perm.Has(PermWrite) {
 			return nil, ErrDenied

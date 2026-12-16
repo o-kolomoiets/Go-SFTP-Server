@@ -103,8 +103,9 @@ gosftpd.
 - Put served data on its own filesystem, and set `require_mountpoint = true`
   so that gosftpd does not start on the root disk when it is not mounted.
 - Keep `min_free_space` (1 GiB by default). It refuses to open files for
-  writing on a nearly full filesystem, but an upload already open can still
-  fill it: keep the audit log on another filesystem, or set `max_file_size`.
+  writing on a nearly full filesystem and stops uploads that bring the free
+  space below it; still, keep the audit log on another filesystem where you
+  can, as other programs can fill the disk too.
 - Keep `fs.protected_hardlinks = 1` and `fs.protected_symlinks = 1` (most
   distributions set both through systemd's `50-default.conf`; check with
   `sysctl`). The first stops a local user from linking a file they do not

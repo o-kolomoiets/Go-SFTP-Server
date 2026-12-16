@@ -87,7 +87,7 @@ type writer struct {
 
 	mu      sync.Mutex
 	aborted bool
-	denied  atomic.Bool // a write was refused (append-only guard, max_file_size)
+	denied  atomic.Bool // a write was refused (append-only guard, max_file_size, min_free_space)
 	once    sync.Once
 }
 
@@ -95,7 +95,7 @@ func (w *writer) WriteAt(p []byte, off int64) (int, error) {
 	n, err := w.wh.WriteAt(p, off)
 	w.h.metrics.Transferred(true, n)
 	if err != nil {
-		if (errors.Is(err, vfs.ErrImmutable) || errors.Is(err, vfs.ErrTooLarge)) && !w.denied.Swap(true) {
+		if (errors.Is(err, vfs.ErrImmutable) || errors.Is(err, vfs.ErrTooLarge) || errors.Is(err, vfs.ErrNoSpace)) && !w.denied.Swap(true) {
 			_, st := w.h.refuse("fs.upload", w.wh.Path(), err) // one fs.denied per upload
 			return n, st
 		}

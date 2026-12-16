@@ -56,7 +56,7 @@ file named.
 | `MaxAuthTries = 6` | Met: the default, configurable from 1 to 20 | `internal/server/server.go` | `TestMaxAuthTriesKeyOffers`, `TestSecurityDefaults`, `TestServerDefaultsMatch` |
 | Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestCryptoPoliciesMatchRoadmap`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
 | Host key 0600, refused if more open | Met | `internal/hostkey/hostkey.go` | `TestLoadRejectsOpenPermissions` |
-| RSA signs only with SHA-2 | Met. Host keys have no minimum size; user and CA keys need 2048 bits | `internal/hostkey/hostkey.go` | `TestLoadRSAUsesSHA2`, `TestHostKeyProofRSAAlgorithm` |
+| RSA signs only with SHA-2 | Met. Host, user and CA keys need 2048 bits (host keys: **fixed**, they had no minimum) | `internal/hostkey/hostkey.go` | `TestLoadRSAUsesSHA2`, `TestLoadRefusesSmallRSA`, `TestHostKeyProofRSAAlgorithm` |
 | The conflict policy covers OPEN | Met. Opens that continue a file follow `resume` instead (D6) | `internal/vfs/write.go` | `TestConflictRename`, `TestConflictReject`, `TestConflictOverwrite`, `TestAtomicConflictAtPublish` |
 | … RENAME | Met differently: the classic RENAME never replaces a file, whatever the policy | `internal/vfs/session.go` | `TestRename` |
 | … `posix-rename@openssh.com` | Met | `internal/vfs/session.go` | `TestPosixRenameOverwrite`, `TestVersionMove` |
@@ -83,7 +83,7 @@ file named.
 | … principal is the user | Met differently (ADR 0007): the user's name by default, other principals by configuration; none or an empty one refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestCertificateZeroConfig` |
 | … `force-command` refused | Met differently (ADR 0007): accepted only as `internal-sftp` or `sftp-server`, which change nothing; every other critical option refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestSFTPOnlyCommand` |
 | `max_file_size` | Met: by the end offset of every write and truncation | `internal/vfs/write.go` | `TestMaxFileSize` |
-| `min_free_space` | Partly: checked when a file is opened for writing, not on each write; see the findings | `internal/vfs/publish.go` | `TestMinFreeSpace` |
+| `min_free_space` | Met, **fixed**: checked when a file is opened for writing, on the filesystem of its directory and of the opened file, and again while the uploads there write: after each MiB they write together, at once for a growth of a MiB or more (against the limit plus the growth), before every write once a check found too little (it was checked only at open, on the mount's root) | `internal/vfs/space.go`, `internal/vfs/write.go` | `TestMinFreeSpace`, `TestMinFreeSpaceWhileWriting`, `TestMinFreeSpaceShared`, `TestMinFreeSpaceSparse`, `TestMinFreeSpaceGrowth`, `TestMinFreeSpaceHugeOffset`, `TestMinFreeSpaceConcurrent`, `TestMinFreeSpaceLowChecksEveryWrite`, `TestMinFreeSpaceRecovers`, `TestMinFreeSpaceLargeGrowthsInTurn`, `TestMinFreeSpaceUnknownKeepsLastCheck`, `TestMinFreeSpaceTruncateAfterRefusal`, `TestMinFreeSpaceTruncOpenCountsFromZero`, `TestMinFreeSpaceOldCheckKeepsCount`, `TestMinFreeSpaceCutsAtRefusal`, `TestMinFreeSpaceCutAfterTruncate`, `TestMinFreeSpaceResumeCut`, `TestMinFreeSpaceChecksOpenedFile`, `TestMinFreeSpaceBindMountedFile` (Linux, as root in a mount namespace) |
 | Atomic uploads | Met | `internal/vfs/publish.go` | `TestAtomicUpload`, `TestAtomicUploadAborted`, `TestAtomicResumeRefused` |
 | Janitor | Met, **fixed**: it removed the temporary file of an upload still open after 24 hours without a write | `internal/vfs/publish.go` | `TestCleanTemp`, `TestCleanTempKeepsOpenUploads` |
 | Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the GUI); `TestFuzzMatrices` checks that both workflows list every target |
@@ -97,7 +97,7 @@ file named.
 
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
-| Landlock on Linux | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md)): applied after start-up, ABI 2 or newer; `required` fails without it | `internal/sandbox` | `TestLandlockServe`, `TestApply`, `TestProbeUnderSeccomp`, `test/systemd/run.sh` |
+| Landlock on Linux | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md)): applied after start-up, ABI 2 or newer; `required` fails without it; `off` is logged | `internal/sandbox` | `TestLandlockServe`, `TestApply`, `TestProbeUnderSeccomp`, `TestStartOff`, `test/systemd/run.sh` |
 | Host certificates | Met: checked as OpenSSH checks them, offered only while valid | `internal/hostkey/cert.go` | `TestParseCertificate`, `TestHostCertificate` |
 | Key rotation | Met (ADR 0008): crash-safe steps; a retired key is no longer served | `internal/hostkey/rotate.go` | `TestRotation`, `TestRotationCrash`, `TestServeHostKeyRotation` |
 | Signed releases, SBOM, provenance | Met: `checksums.txt` signed with cosign; an SBOM per archive and for the image; SLSA provenance in `*.intoto.jsonl`; the image signed and attested; all verified before and after publishing | `.goreleaser.yaml`, `.github/workflows/release.yml` | `.github/workflows/verify-release.yml` |
@@ -129,38 +129,42 @@ Fixed with this assessment:
    running keys when the new one cannot be loaded (now: restart); the
    `fs.protected_hardlinks` recommendation was missing.
 
+Fixed since, in M6:
+
+1. **`min_free_space` did not stop an upload already open** (medium). One
+   user could fill the filesystem; with the audit log on it and
+   `on_error = "fail-closed"`, that stopped service for everyone. It is
+   now checked again while uploads write; all of them together take about
+   a MiB below the limit.
+2. **Host keys had no minimum RSA size** (low); they now need 2048 bits,
+   as user and CA keys.
+3. **`landlock = "off"` wrote no line to the operational log** (low); only
+   the audit log's `server.start` said it.
+
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
-1. **`min_free_space` does not stop an upload already open** (medium). One
-   user can fill the filesystem; with the audit log on it and
-   `on_error = "fail-closed"`, that stops service for everyone.
-   Until it changes: set `max_file_size`, or keep the audit log on another
-   filesystem ([hardening.md](hardening.md#filesystem)).
-2. **Four sources fill the slots before login** (medium, availability):
+1. **Four sources fill the slots before login** (medium, availability):
    with the defaults, 64 slots and 16 per address, four addresses or four
    IPv6 /64s hold them all for `handshake_timeout` at a time. Until it
    changes: rate-limit new connections in the firewall
    ([hardening.md](hardening.md#checklist)).
-3. **Bans count an IPv6 /64** (low to medium): a client with a /48 changes
+2. **Bans count an IPv6 /64** (low to medium): a client with a /48 changes
    /64s and is never banned; the CPU limit of password checks still holds.
    Behind a local relay without PROXY protocol every client is loopback,
    which is exempt by default.
-4. **A resume can append to another user's file** in a shared mount, also
+3. **A resume can append to another user's file** in a shared mount, also
    under `on_conflict = "reject"` (low, documented as D6): `resume = "off"`
    prevents it.
-5. **Host keys have no minimum RSA size** (low).
-6. **`landlock = "off"` writes no line to the operational log** (low); only
-   the audit log's `server.start` says it.
-7. **`digests.txt` of a release is not signed** (low); `cosign verify` and
+4. **`digests.txt` of a release is not signed** (low); `cosign verify` and
    `gh attestation verify` of the image check what it names.
-8. **The janitor skips mounts that are read-only now or gone** (low): their
+5. **The janitor skips mounts that are read-only now or gone** (low): their
    leftovers stay.
-9. **A panic in an SFTP session ends the process** (backlog item 16): only
+6. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
-10. **Checks no test would miss** (low): where the identity of a
-    connection comes from (the two sources agree today, so no test can
-    tell them apart), and the root refusal of `serve` (tested only as
-    root). The other checks of this kind found here now have tests.
+7. **Checks no test would miss** (low): where the identity of a
+   connection comes from (the two sources agree today, so no test can
+   tell them apart), and the root refusal of `serve` (tested only as
+   root). The other checks of this kind found here now have tests.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
 Signed-Releases check is at 6 until two more releases with provenance), the

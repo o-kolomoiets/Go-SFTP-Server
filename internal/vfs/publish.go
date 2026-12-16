@@ -93,13 +93,14 @@ func (s *Session) tempHandle(v *view, target string) (*WriteHandle, error) {
 
 // closeTemp finishes an upload written to a temporary file: it publishes
 // the file under its target name, or removes it if the upload was aborted,
-// is incomplete (a write was refused, ErrTooLarge, or failed) or cannot be
-// published.
+// is incomplete (a write was refused, ErrTooLarge or ErrNoSpace, or
+// failed) or cannot be published.
 func (h *WriteHandle) closeTemp(aborted bool) error {
 	s, v := h.s, h.v
 	refused := !aborted && h.refused.Load()
+	noSpace := !aborted && h.noSpace.Load()
 	failed := !aborted && h.failed.Load()
-	aborted = aborted || refused || failed
+	aborted = aborted || refused || noSpace || failed
 	s.t.release(h)
 	tmp := h.rel
 	var err error
@@ -122,6 +123,8 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 		case err != nil:
 		case refused:
 			err = ErrTooLarge
+		case noSpace:
+			err = ErrNoSpace
 		case failed:
 			err = errWriteFailed
 		}
@@ -323,26 +326,6 @@ func pruneVersions(root *os.Root, dir, ext string, o VersionsOptions, now time.T
 			_ = removeEntry(root, filepath.Join(dir, ver.name), false)
 		}
 	}
-}
-
-// checkFree refuses a new write while the mount's filesystem has less free
-// space than min_free_space. Platforms without statfs skip the check.
-func checkFree(v *view) error {
-	limit := v.opts().MinFreeSpace
-	if limit <= 0 || !StatFSSupported {
-		return nil
-	}
-	d, err := v.root.Open(".")
-	if err != nil {
-		return osError(err)
-	}
-	defer d.Close()
-	// A filesystem that cannot report its free space (an error, or no
-	// blocks at all, as FUSE filesystems without statfs) is not refused.
-	if st, err := statfs(d); err == nil && st.Blocks > 0 && st.BlocksAvail*st.FragmentSize < uint64(limit) {
-		return ErrNoSpace
-	}
-	return nil
 }
 
 // removeOrphanTemp removes the temporary upload files in dir that no open

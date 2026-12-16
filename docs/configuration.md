@@ -92,7 +92,7 @@ check follows symlinks and, on Linux, bind mounts.
 | Key | Default | Meaning |
 |---|---|---|
 | `listen` | `[":2022"]` | Addresses to listen on; `:2022` is IPv4 and IPv6. |
-| `host_keys` | required | Host private key files (OpenSSH format), at most one per key type. RSA keys sign with SHA-2 only. Next to each, `KEY.next` and `KEY.old` are a rotation's next and previous keys, see [Host keys](#host-keys). |
+| `host_keys` | required | Host private key files (OpenSSH format), at most one per key type. RSA keys need at least 2048 bits and sign with SHA-2 only. Next to each, `KEY.next` and `KEY.old` are a rotation's next and previous keys, see [Host keys](#host-keys). |
 | `host_key_auto_generate` | `false` | Create a missing host key as ed25519 (0600) at start, never on reload, and not when `KEY.next` or `KEY.old` exists. |
 | `host_certificates` | `false` | Serve the certificate `KEY-cert.pub` with each host key `KEY`, see [Host certificates](#host-certificates). |
 | `announce_host_keys` | `true` | After login, announce the host keys with their next and previous keys to OpenSSH clients, which then learn new keys (`UpdateHostKeys`); see [Host keys](#host-keys). |
@@ -223,7 +223,7 @@ with `reason = "home_not_dir"` is written.
 | `umask` | `"0027"` | Removed from the mode of new files (0666) and directories (0777); a quoted octal string. |
 | `require_mountpoint` | `false` | Refuse to start unless the path is a mount point (on another filesystem than its parent): protects against writing to the root disk when a disk is not mounted. |
 | `max_file_size` | `"0"` | Largest file an upload may write, e.g. `"10GiB"`; `"0"` means no limit. Units: B, kB, MB, GB, TB, KiB, MiB, GiB, TiB, or a plain number of bytes. |
-| `min_free_space` | `"1GiB"` | Refuse to open files for writing while the mount's filesystem has less free space (`"0"` turns the check off). Not checked on Windows or on filesystems that report no size (some FUSE filesystems). |
+| `min_free_space` | `"1GiB"` | Refuse to open files for writing while the filesystem they are written to has less free space, and refuse further writes of uploads once it does (see [Size limits](#size-limits); `"0"` turns the check off). Not checked on Windows or on filesystems that report no size (some FUSE filesystems). |
 | `atomic_uploads` | `false` | Write each upload to a hidden temporary file and give it its name only when the client closes it, see below. |
 | `fsync` | `false` | Flush an upload through a temporary file (`atomic_uploads`, or a conflict under `version`) to disk before it gets its name. |
 | `versions` | see below | Where and how long `on_conflict = "version"` keeps old versions. |
@@ -309,8 +309,17 @@ client cannot create a larger sparse file by writing far past the end, and
 on truncation (SETSTAT size). A refused write ends the upload with
 `result = "denied"` and one `fs.denied` event; what was written stays, except
 for an upload through a temporary file, which is discarded. `min_free_space` is checked
-when a file is opened for writing: an upload that has started is not
-stopped when space runs low.
+when a file is opened for writing, on the filesystem of its directory and
+then of the opened file, and again after each MiB the uploads on that
+filesystem write together. A write or truncation that grows a file by a MiB
+or more at once (far past its end) is checked at once, against the limit
+plus the growth: the file needs that room in the end. Once a check finds
+too little, every write there is checked until one finds enough again. An upload that finds too little has every further write refused in
+the same way; a file written in place is cut where its first refused write
+began, so a resume continues without a gap. The uploads together take about
+a MiB below the limit, plus the writes under way at that moment. The count is
+kept per filesystem as the kernel names it (by device number): Btrfs
+subvolumes and ZFS datasets of one pool each have their own MiB.
 
 ## Users
 
