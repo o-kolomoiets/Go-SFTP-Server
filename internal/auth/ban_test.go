@@ -40,6 +40,12 @@ func TestSource(t *testing.T) {
 	}
 }
 
+// fails reports whether Fail banned something.
+func fails(b *BanTable, ip netip.Addr) bool {
+	_, ok := b.Fail(ip)
+	return ok
+}
+
 func newTestBans(o BanOptions) (*BanTable, *time.Time) {
 	b := NewBanTable(o)
 	now := b.start
@@ -59,7 +65,7 @@ func TestBanTable(t *testing.T) {
 	ip := netip.MustParseAddr("203.0.113.5")
 
 	for range 2 {
-		if b.Fail(ip) {
+		if fails(b, ip) {
 			t.Fatal("banned before the limit")
 		}
 	}
@@ -68,12 +74,12 @@ func TestBanTable(t *testing.T) {
 	}
 	*now = now.Add(11 * time.Minute) // the first two failures leave the window
 	for range 2 {
-		if b.Fail(ip) {
+		if fails(b, ip) {
 			t.Fatal("old failures still counted")
 		}
 	}
 	*now = now.Add(time.Minute)
-	if !b.Fail(ip) {
+	if !fails(b, ip) {
 		t.Fatal("third failure within the window did not ban")
 	}
 	if !b.Banned(ip) {
@@ -106,7 +112,7 @@ func TestBanTable(t *testing.T) {
 	for _, s := range []string{"127.0.0.1", "::1"} {
 		lo := netip.MustParseAddr(s)
 		for range 10 {
-			if b.Fail(lo) {
+			if fails(b, lo) {
 				t.Errorf("%s banned although exempt", s)
 			}
 		}
@@ -133,11 +139,11 @@ func TestBanTableBounded(t *testing.T) {
 	var buf [16]byte
 	buf[0], buf[1] = 0x20, 0x01
 	for i := range 1_000_000 {
-		binary.BigEndian.PutUint32(buf[4:8], uint32(i))
+		binary.BigEndian.PutUint32(buf[2:6], uint32(i)) // a /48 each
 		b.Fail(netip.AddrFrom16(buf))
 	}
 	for i := range 100_000 { // and bans
-		binary.BigEndian.PutUint32(buf[4:8], uint32(2_000_000+i))
+		binary.BigEndian.PutUint32(buf[2:6], uint32(2_000_000+i))
 		b.Fail(netip.AddrFrom16(buf))
 		b.Fail(netip.AddrFrom16(buf))
 	}
@@ -148,7 +154,7 @@ func TestBanTableBounded(t *testing.T) {
 	// Two failures in a row from the same source still ban it.
 	ip := netip.MustParseAddr("198.51.100.1")
 	b.Fail(ip)
-	if !b.Fail(ip) || !b.Banned(ip) {
+	if !fails(b, ip) || !b.Banned(ip) {
 		t.Error("a full table stopped banning")
 	}
 }
@@ -162,7 +168,7 @@ func TestBanTableSetOptions(t *testing.T) {
 	ip := netip.MustParseAddr("203.0.113.5")
 	other := netip.MustParseAddr("198.51.100.9")
 	b.Fail(ip)
-	if !b.Fail(ip) {
+	if !fails(b, ip) {
 		t.Fatal("not banned")
 	}
 	b.Fail(other)
@@ -178,7 +184,7 @@ func TestBanTableSetOptions(t *testing.T) {
 	if !b.Banned(ip) {
 		t.Error("a ban lost the end it got")
 	}
-	if !b.Fail(other) {
+	if !fails(b, other) {
 		t.Error("the new threshold does not apply")
 	}
 
@@ -219,5 +225,57 @@ func TestBanTableActive(t *testing.T) {
 	}
 	if _, bans := b.Len(); bans != 2 {
 		t.Errorf("Active() left %d entries, want the expired one removed", bans)
+	}
+}
+
+// Failures of IPv6 sources count for their /48 too, which is banned after
+// four times as many: a client changing its /64 within the /48 is banned
+// all the same, and one /64 alone does not ban its neighbours.
+func TestBanTableWide(t *testing.T) {
+	t.Parallel()
+
+	b, now := newTestBans(BanOptions{AfterFailures: 3, Duration: time.Hour, Exempt: mustPrefixes(t, "2001:db8:1:ff::1/128")})
+	in48 := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, byte(i), 15: 1})
+	}
+	// One /64 banned: its /48 is not.
+	for range 3 {
+		b.Fail(in48(0))
+	}
+	if !b.Banned(in48(0)) || b.Banned(in48(1)) {
+		t.Fatalf("one /64: Banned = %v, its neighbour %v", b.Banned(in48(0)), b.Banned(in48(1)))
+	}
+	// Twelve failures in the /48, a few per /64, ban the whole /48.
+	for i := 1; i <= 9; i++ {
+		got, ok := b.Fail(in48(i))
+		if i < 9 && ok {
+			t.Fatalf("banned %v after %d failures in the /48", got, 3+i)
+		}
+		if i == 9 && (!ok || got.String() != "2001:db8:1::/48") {
+			t.Fatalf("the twelfth failure in the /48 banned %v, %v; want 2001:db8:1::/48", got, ok)
+		}
+	}
+	if !b.Banned(in48(200)) {
+		t.Error("a /64 the client has not used yet is not banned with its /48")
+	}
+	if b.Banned(netip.MustParseAddr("2001:db8:2::1")) {
+		t.Error("the ban covers another /48")
+	}
+	if b.Banned(netip.MustParseAddr("2001:db8:1:ff::1")) {
+		t.Error("an exempt address is banned with its /48")
+	}
+	if _, ok := b.Fail(in48(10)); ok {
+		t.Error("a failure in a banned /48 started another ban")
+	}
+	*now = now.Add(time.Hour)
+	if b.Banned(in48(200)) {
+		t.Error("the /48 ban outlived its duration")
+	}
+
+	// IPv4 addresses are counted one by one.
+	for i := range 20 {
+		if _, ok := b.Fail(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)})); ok {
+			t.Fatalf("one failure each of 20 IPv4 addresses banned something (at %d)", i)
+		}
 	}
 }

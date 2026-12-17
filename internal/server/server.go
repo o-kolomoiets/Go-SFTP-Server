@@ -559,8 +559,10 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			s.warnClientHeader(adm.trusted, conn, peer)
 		case !ca.accepted.Load() && !rc.read.Load():
 			result = "no_version" // health checks, port scanners
+			ca.timedOut(rc.timedOut.Load())
 		case !ca.accepted.Load():
 			result = "handshake_failed"
+			ca.timedOut(rc.timedOut.Load())
 		default:
 			u, _ := ca.attemptedUser.Load().(string)
 			attrs := []slog.Attr{slog.String("user", u), slog.Int("attempts", int(ca.failures.Load()))}
@@ -571,7 +573,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			}
 			al.Event("auth.failure", attrs...)
 			s.metrics.Login(false)
-			ca.closedWithoutLogin()
+			ca.closedWithoutLogin(rc.timedOut.Load())
 			closed("error")
 		}
 		return
@@ -807,8 +809,18 @@ func (ca *connAuth) banned() bool {
 
 // closedWithoutLogin counts rejected keys once: an SSH agent offers all of
 // its keys, so their number says nothing.
-func (ca *connAuth) closedWithoutLogin() {
-	if ca.keyFailures.Load() > 0 {
+func (ca *connAuth) closedWithoutLogin(timedOut bool) {
+	if ca.keyFailures.Load() > 0 || timedOut {
+		ca.fail()
+	}
+}
+
+// timedOut counts a connection that reached handshake_timeout before its
+// client offered a login as one failure: holding slots before login
+// until the timeout is how a few sources keep everyone else out, as
+// OpenSSH's grace-exceeded penalty also counts.
+func (ca *connAuth) timedOut(timedOut bool) {
+	if timedOut {
 		ca.fail()
 	}
 }
@@ -816,11 +828,15 @@ func (ca *connAuth) closedWithoutLogin() {
 // fail counts one failure against the connection's source.
 func (ca *connAuth) fail() {
 	bans := ca.s.snap.Load().bans
-	if bans == nil || !ca.isIP || !bans.Fail(ca.ip) {
+	if bans == nil || !ca.isIP {
+		return
+	}
+	banned, ok := bans.Fail(ca.ip)
+	if !ok {
 		return
 	}
 	ca.s.metrics.Banned()
-	src := auth.SourceKey(ca.ip).String()
+	src := banned.String()
 	ca.s.log.Warn("banning source after repeated login failures", "source", src, "duration", bans.Duration())
 	ca.al.Event("auth.ban", slog.String("source", src), slog.Int64("duration_ms", bans.Duration().Milliseconds()))
 }
@@ -949,15 +965,19 @@ func (s *Server) ActiveBans() int {
 // at a time.
 type readConn struct {
 	net.Conn
-	read   atomic.Bool
-	header atomic.Bool // the first bytes were a PROXY protocol header
-	check  headerCheck
+	read     atomic.Bool
+	header   atomic.Bool // the first bytes were a PROXY protocol header
+	timedOut atomic.Bool // a read reached the handshake deadline
+	check    headerCheck
 }
 
 func (c *readConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 && !c.read.Load() {
 		c.read.Store(true)
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		c.timedOut.Store(true)
 	}
 	if n > 0 && c.check.scan(p[:n]) {
 		c.header.Store(true)

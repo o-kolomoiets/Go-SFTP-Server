@@ -669,6 +669,75 @@ func TestPasswordsNotLogged(t *testing.T) {
 	}
 }
 
+// A connection that reaches handshake_timeout before its client logs in
+// counts as a failure toward a ban, at any stage: silent, after its
+// version, or with a login under way. So a few sources can no longer hold
+// the slots before login over and over. One that closes at once, as a
+// health check does, counts nothing.
+func TestHandshakeTimeoutBans(t *testing.T) {
+	t.Parallel()
+
+	key := signer(t)
+	keys, _ := auth.ParseAuthorizedKeys(ssh.MarshalAuthorizedKey(key.PublicKey()), "test")
+	var bans *auth.BanTable
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, categories: []string{audit.CategoryAuth}, tweak: func(c *Config) {
+		c.Auth = auth.NewUsers([]auth.User{{Name: "bob", Keys: keys}})
+		c.Methods = []string{auth.MethodPublicKey, auth.MethodPassword}
+		c.HandshakeTimeout = 300 * time.Millisecond
+		bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 3})
+		c.Bans = bans
+	}})
+	lo := netip.MustParseAddr("127.0.0.1")
+	dial := func() net.Conn {
+		t.Helper()
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp", e.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// untilClosed reads what the server sends until it closes c.
+	untilClosed := func(c net.Conn) string {
+		t.Helper()
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		b, err := io.ReadAll(c)
+		if err != nil {
+			t.Fatalf("the server did not close the connection: %v", err)
+		}
+		return string(b)
+	}
+
+	for range 5 { // health checks
+		dial().Close()
+	}
+	untilClosed(dial()) // silent
+	c := dial()
+	if _, err := c.Write([]byte("SSH-2.0-stalled\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	untilClosed(c) // its version, then nothing
+	if bans.Banned(lo) {
+		t.Fatal("banned after two timeouts and five health checks")
+	}
+	// A login under way: the client waits for a password longer than the
+	// timeout allows.
+	_, err := ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
+		User: "bob", HostKeyCallback: ssh.FixedHostKey(e.hostKey), Timeout: 10 * time.Second,
+		Auth: []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
+			time.Sleep(time.Second)
+			return "late", nil
+		})},
+	})
+	if err == nil {
+		t.Fatal("logged in")
+	}
+	waitFor(t, func() bool { return bans.Banned(lo) })
+	if got := untilClosed(dial()); got != "" {
+		t.Errorf("a banned source got %q", got)
+	}
+}
+
 // TestPasswordFailuresBan: every wrong password counts toward a ban at
 // once, also in a connection that then logs in, and a connection opened
 // before the ban gets no further guesses; rejected keys before a login do

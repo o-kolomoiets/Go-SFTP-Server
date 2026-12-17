@@ -38,8 +38,11 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
   minutes (`[auth.ban]`). Every wrong password counts at once, and
   connections the source still has open get no further password checks;
   rejected keys count once per connection, so an SSH agent offering many
-  keys does not ban its owner. A connection cannot switch to another user
-  name after a failed attempt.
+  keys does not ban its owner. A connection that has not logged in when
+  `handshake_timeout` runs out counts once too, so holding the slots
+  before login gets a source banned. An IPv6 /48 is banned after 40
+  failures of its /64s. A connection cannot switch to another user name
+  after a failed attempt.
   Loopback is exempt by default. The ban list lives in memory and is bounded
   (65 536 sources); a restart clears it.
 - The handshake must finish within `handshake_timeout`; a connection without

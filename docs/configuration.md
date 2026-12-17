@@ -158,7 +158,12 @@ another user.
 Failures count against the source, the IPv4 address or the IPv6 /64:
 every wrong password is one failure as soon as it is refused, also in a
 connection that then logs in; a connection that closes without logging in
-after rejected keys is one failure, however many keys an SSH agent offered.
+after rejected keys is one failure, however many keys an SSH agent offered;
+so is a connection that has not logged in when `handshake_timeout` runs
+out, as OpenSSH counts one. A connection that closes before sending
+anything, as a health check does, is not a failure. An IPv6 /48 is also
+banned, as a whole, after 4 × `after_failures` failures of its /64s within
+`within`, so a client cannot escape a ban by moving to another /64.
 Once a source is banned, its open connections get no further password
 checks. A source with
 `after_failures` failures within `within` is refused right after accept for

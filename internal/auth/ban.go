@@ -48,6 +48,25 @@ func SourceKey(ip netip.Addr) netip.Prefix {
 	return p
 }
 
+// wideBits is the network of an IPv6 source that bans count as well: a
+// /48 is commonly given to one customer, who can use any of its 65 536
+// /64s. It is banned after wideFactor times AfterFailures within Within,
+// so one source alone does not ban it, and a client changing its /64 is
+// banned all the same. IPv4 addresses have no such network.
+const (
+	wideBits   = 48
+	wideFactor = 4
+)
+
+// wideKey returns the /48 of an IPv6 address; ok is false for IPv4.
+func wideKey(ip netip.Addr) (netip.Prefix, bool) {
+	if ip.Is4() {
+		return netip.Prefix{}, false
+	}
+	p, _ := ip.Prefix(wideBits)
+	return p, true
+}
+
 // BanOptions configures a BanTable.
 type BanOptions struct {
 	AfterFailures int            // failures of a source that start a ban...
@@ -58,10 +77,12 @@ type BanOptions struct {
 }
 
 // BanTable bans sources that keep failing authentication. The caller
-// decides what a failure is (the server counts each wrong password, and
+// decides what a failure is (the server counts each wrong password,
 // rejected keys once per connection, so that an agent with many keys does
-// not ban its owner). Both tables are bounded LRUs: a flood of sources
-// evicts the oldest entries instead of growing memory.
+// not ban its owner, and a connection that reaches the handshake timeout
+// before login). Failures of an IPv6 source count for its /48 too (see
+// wideBits). Both tables are bounded LRUs: a flood of sources evicts the
+// oldest entries instead of growing memory.
 type BanTable struct {
 	opts  BanOptions
 	now   func() time.Time
@@ -133,51 +154,74 @@ func (b *BanTable) exempt(ip netip.Addr) bool {
 
 func (b *BanTable) elapsed() time.Duration { return b.now().Sub(b.start) }
 
-// Banned reports whether ip is banned now.
+// Banned reports whether ip is banned now: its source (SourceKey), or the
+// /48 of an IPv6 source.
 func (b *BanTable) Banned(ip netip.Addr) bool {
-	src := SourceKey(ip)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.exempt(ip) {
-		return false
-	}
-	until, ok := b.bans.get(src)
-	if !ok {
-		return false
-	}
-	if b.elapsed() >= until {
-		b.bans.remove(src)
-		return false
-	}
-	return true
-}
-
-// Fail records a failure of ip and reports whether it banned ip's source
-// (SourceKey). Failures of a source that is banned already are not
-// recorded, so one burst starts one ban.
-func (b *BanTable) Fail(ip netip.Addr) bool {
-	src := SourceKey(ip)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.exempt(ip) {
 		return false
 	}
 	now := b.elapsed()
-	if until, ok := b.bans.get(src); ok && now < until {
+	wide, ok := wideKey(ip)
+	return b.banned(SourceKey(ip), now) || ok && b.banned(wide, now)
+}
+
+// banned reports whether the ban of key lasts at now, and forgets an
+// expired one; b.mu must be held.
+func (b *BanTable) banned(key netip.Prefix, now time.Duration) bool {
+	until, ok := b.bans.get(key)
+	if !ok {
 		return false
 	}
-	times, _ := b.failures.get(src)
+	if now >= until {
+		b.bans.remove(key)
+		return false
+	}
+	return true
+}
+
+// Fail records a failure of ip and returns what it banned: ip's source
+// (SourceKey) or, for IPv6, its /48; ok is false when it banned nothing.
+// Failures of a source that is banned already are not recorded, so one
+// burst starts one ban.
+func (b *BanTable) Fail(ip netip.Addr) (banned netip.Prefix, ok bool) {
+	src := SourceKey(ip)
+	wide, hasWide := wideKey(ip)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.exempt(ip) {
+		return netip.Prefix{}, false
+	}
+	now := b.elapsed()
+	if b.banned(src, now) || hasWide && b.banned(wide, now) {
+		return netip.Prefix{}, false
+	}
+	srcBanned := b.record(src, now, b.opts.AfterFailures)
+	if hasWide && b.record(wide, now, wideFactor*b.opts.AfterFailures) {
+		return wide, true
+	}
+	if srcBanned {
+		return src, true
+	}
+	return netip.Prefix{}, false
+}
+
+// record counts a failure of key at now and bans key once it has after
+// failures within the window; b.mu must be held.
+func (b *BanTable) record(key netip.Prefix, now time.Duration, after int) bool {
+	times, _ := b.failures.get(key)
 	keep := 0
 	for keep < len(times) && now-times[keep] >= b.opts.Within {
 		keep++
 	}
 	times = append(times[keep:], now)
-	if len(times) < b.opts.AfterFailures {
-		b.failures.put(src, times)
+	if len(times) < after {
+		b.failures.put(key, times)
 		return false
 	}
-	b.failures.remove(src)
-	b.bans.put(src, now+b.opts.Duration)
+	b.failures.remove(key)
+	b.bans.put(key, now+b.opts.Duration)
 	return true
 }
 
