@@ -150,6 +150,13 @@ func TestBanTableBounded(t *testing.T) {
 	if f, n := b.Len(); f > 1000 || n != 1000 {
 		t.Errorf("Len() = %d, %d; want at most 1000 and exactly 1000", f, n)
 	}
+	for i := range 100_000 { // time held, a /48 each
+		binary.BigEndian.PutUint32(buf[2:6], uint32(3_000_000+i))
+		b.Hold(netip.AddrFrom16(buf), time.Second, time.Minute)
+	}
+	if n, w, wh := b.held.len(), b.wide.len(), b.wideHeld.len(); n > 1000 || w > wideEntries(1000) || wh > wideEntries(1000) {
+		t.Errorf("held %d, /48 failures %d, /48 held %d; want at most 1000, %d, %d", n, w, wh, wideEntries(1000), wideEntries(1000))
+	}
 
 	// Two failures in a row from the same source still ban it.
 	ip := netip.MustParseAddr("198.51.100.1")
@@ -333,6 +340,23 @@ func TestBanTableWideNeedsFourSources(t *testing.T) {
 	}
 }
 
+// TestBanTableWideBounded: a /48 whose failures come from fewer than four
+// /64s, banned and let in again while the window is long, keeps no more
+// failure times than it needs.
+func TestBanTableWideBounded(t *testing.T) {
+	t.Parallel()
+
+	b, now := newTestBans(BanOptions{AfterFailures: 1, Within: 24 * time.Hour, Duration: time.Second})
+	for i := range 3000 {
+		*now = now.Add(time.Second)
+		b.Fail(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, byte(i % 3), 15: 1}))
+	}
+	w, _ := b.wide.get(netip.MustParsePrefix("2001:db8:1::/48"))
+	if w == nil || len(w.times) > wideFactor {
+		t.Fatalf("the /48 keeps %v", w)
+	}
+}
+
 // TestBanTableHold: the time a source held slots, summed over its
 // connections, counts one failure per unit, at most one per connection;
 // what is left is forgotten after a quiet window.
@@ -340,7 +364,7 @@ func TestBanTableHold(t *testing.T) {
 	t.Parallel()
 
 	const unit = 30 * time.Second
-	b, now := newTestBans(BanOptions{AfterFailures: 3, Within: 10 * time.Minute, Exempt: mustPrefixes(t, "192.0.2.99/32")})
+	b, now := newTestBans(BanOptions{AfterFailures: 3, Within: 10 * time.Minute})
 	ip := netip.MustParseAddr("192.0.2.1")
 	for range 100 { // health checks
 		if _, ok := b.Hold(ip, 10*time.Millisecond, unit); ok {
@@ -370,10 +394,10 @@ func TestBanTableHold(t *testing.T) {
 	}
 
 	// An exempt address and nonsense durations count nothing.
-	if _, ok := b.Hold(netip.MustParseAddr("192.0.2.99"), 100*time.Hour, unit); ok {
+	b2, _ := newTestBans(BanOptions{AfterFailures: 1, Exempt: mustPrefixes(t, "192.0.2.99/32")})
+	if _, ok := b2.Hold(netip.MustParseAddr("192.0.2.99"), unit, unit); ok {
 		t.Error("an exempt address was banned")
 	}
-	b2, _ := newTestBans(BanOptions{AfterFailures: 1})
 	for _, d := range [][2]time.Duration{{-time.Hour, unit}, {time.Hour, 0}} {
 		if _, ok := b2.Hold(ip, d[0], d[1]); ok {
 			t.Errorf("Hold(%v, %v) banned", d[0], d[1])

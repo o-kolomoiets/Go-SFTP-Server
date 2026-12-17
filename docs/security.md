@@ -36,7 +36,7 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
   when the per-address limit is not below the other two.
 - A source with 10 failures within 10 minutes is refused at accept for 30
   minutes (`[auth.ban]`). Every wrong password counts at once, and
-  connections the source still has open get no further password checks;
+  connections the source still has open start no further password checks;
   rejected keys count once per connection, so an SSH agent offering many
   keys does not ban its owner. Holding slots before login without logging
   in counts too, a failure per `handshake_timeout` of it, so a source that

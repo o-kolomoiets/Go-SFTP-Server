@@ -546,6 +546,9 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	rc := &readConn{Conn: conn}
 	sconn, chans, reqs, err := ssh.NewServerConn(rc, cfg)
 	adm.authenticated()
+	// The slot is free now: what follows, such as audit writes, is not
+	// the client's time.
+	preauth := time.Since(start) - time.Duration(ca.busy.Load())
 	closed := func(r string) {
 		result = r
 		al.Event("conn.close", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.String("result", r))
@@ -557,13 +560,13 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			result = rejectUntrustedProxy
 			s.auditReject(al, rejectUntrustedProxy)
 			s.warnClientHeader(adm.trusted, conn, peer)
-			ca.held(start, sn.cfg.HandshakeTimeout)
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load() && !rc.read.Load():
 			result = "no_version" // health checks, port scanners
-			ca.held(start, sn.cfg.HandshakeTimeout)
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load():
 			result = "handshake_failed"
-			ca.held(start, sn.cfg.HandshakeTimeout)
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		default:
 			u, _ := ca.attemptedUser.Load().(string)
 			attrs := []slog.Attr{slog.String("user", u), slog.Int("attempts", int(ca.failures.Load()))}
@@ -575,7 +578,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			al.Event("auth.failure", attrs...)
 			s.metrics.Login(false)
 			ca.closedWithoutLogin()
-			ca.held(start, sn.cfg.HandshakeTimeout)
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 			closed("error")
 		}
 		return
@@ -828,19 +831,18 @@ func (ca *connAuth) spent(start time.Time) {
 	ca.busy.Add(int64(time.Since(start)))
 }
 
-// held reports the time since start that the connection, which ends
-// without login, held a slot before login, less the time the server spent
-// on it (spent): each handshake timeout of it counts as one failure
-// (auth.BanTable.Hold). Holding the slots before login is how a few
+// held reports the time d that the connection, which ends without login,
+// held a slot before login, less the time the server spent on it (spent):
+// each handshake timeout of it counts as one failure (auth.BanTable.Hold). Holding the slots before login is how a few
 // sources keep everyone else out, whether they wait for the timeout, as
 // OpenSSH's grace-exceeded penalty counts, or leave just before it. A
 // health check takes milliseconds of it.
-func (ca *connAuth) held(start time.Time, unit time.Duration) {
+func (ca *connAuth) held(d, unit time.Duration) {
 	bans := ca.s.snap.Load().bans
 	if bans == nil || !ca.isIP {
 		return
 	}
-	banned, ok := bans.Hold(ca.ip, time.Since(start)-time.Duration(ca.busy.Load()), unit)
+	banned, ok := bans.Hold(ca.ip, d, unit)
 	ca.reportBan(bans, banned, ok)
 }
 

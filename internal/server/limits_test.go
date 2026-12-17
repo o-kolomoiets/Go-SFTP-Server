@@ -755,44 +755,63 @@ func TestHeldSlotsBan(t *testing.T) {
 }
 
 // TestAuditStallNotCharged: the time the server spends writing a
-// connection's audit events is not the client's: a login with the right
-// key that runs out of handshake_timeout while conn.accept is written
-// does not count toward a ban.
+// connection's audit events is not the client's: a login that runs out of
+// handshake_timeout while conn.accept is written, or a client whose
+// auth.failure takes long to write, does not count toward a ban.
 func TestAuditStallNotCharged(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		const timeout = 10 * time.Second
-		var bans *auth.BanTable
-		w := &stallWriter{w: &syncBuffer{}, stall: 6 * timeout}
-		e := newProxyEnv(t, func(c *Config) {
-			c.HandshakeTimeout = timeout
-			c.Audit = mustAudit(t, w, []string{audit.CategoryConn, audit.CategoryAuth})
-			bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 1})
-			c.Bans = bans
+	for _, tt := range []struct {
+		event string
+		key   bool // log in with the user's key; else offer no method
+	}{
+		{"conn.accept", true},
+		{"auth.failure", false},
+	} {
+		t.Run(tt.event, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 10 * time.Second
+				var bans *auth.BanTable
+				w := &stallWriter{w: &syncBuffer{}, event: tt.event, stall: 6 * timeout}
+				e := newProxyEnv(t, func(c *Config) {
+					c.HandshakeTimeout = timeout
+					c.Audit = mustAudit(t, w, []string{audit.CategoryConn, audit.CategoryAuth})
+					bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 1})
+					c.Bans = bans
+				})
+				defer e.close()
+				c := e.accept("192.0.2.10:1")
+				var err error
+				if tt.key {
+					_, err = e.handshake(c, e.userKey, "")
+				} else {
+					_, _, _, err = ssh.NewClientConn(c, "pipe", &ssh.ClientConfig{User: "alice", HostKeyCallback: ssh.FixedHostKey(e.hostKey)})
+				}
+				if err == nil {
+					t.Fatal("logged in")
+				}
+				e.close() // waits for the server's end, after the stall
+				if !w.stalled.Load() {
+					t.Fatal("the audit write did not stall")
+				}
+				if bans.Banned(netip.MustParseAddr("192.0.2.10")) {
+					t.Error("banned for the time the server spent writing the audit log")
+				}
+			})
 		})
-		defer e.close()
-		if _, err := e.handshake(e.accept("192.0.2.10:1"), e.userKey, ""); err == nil {
-			t.Fatal("logged in although the audit write took longer than the timeout")
-		}
-		e.close() // waits for the server's end, after the stall
-		if !w.stalled.Load() {
-			t.Fatal("the audit write did not stall")
-		}
-		if bans.Banned(netip.MustParseAddr("192.0.2.10")) {
-			t.Error("banned for the time the server spent writing the audit log")
-		}
-	})
+	}
 }
 
-// stallWriter stalls the first write of a conn.accept event.
+// stallWriter stalls the first write of an event.
 type stallWriter struct {
 	w       io.Writer
+	event   string
 	stall   time.Duration
 	stalled atomic.Bool
 }
 
 func (s *stallWriter) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "conn.accept") && s.stalled.CompareAndSwap(false, true) {
+	if strings.Contains(string(p), `"`+s.event+`"`) && s.stalled.CompareAndSwap(false, true) {
 		time.Sleep(s.stall)
 	}
 	return s.w.Write(p)

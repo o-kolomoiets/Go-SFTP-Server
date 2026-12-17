@@ -73,7 +73,7 @@ file named.
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
 | Connection limits: global, per address, before login | Met. An IPv6 client counts per /64; the time connections hold a slot before login without logging in counts toward a ban | `internal/server/limits.go`, `internal/server/server.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission`, `TestHeldSlotsBan`, `TestSlowServerNotCharged`, `TestAuditStallNotCharged`, `TestBanTableHold`, `TestBanTableHoldWide` |
-| Ban table bounded by LRU | Met (65 536 sources; an IPv6 /48 is a source too) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBanTableWide`, `TestBanTableWideNeedsFourSources`, `TestBans`, `TestPasswordFailuresBan` |
+| Ban table bounded by LRU | Met (65 536 sources; the time they held slots too; 4 096 IPv6 /48s, each with at most 4 × `after_failures` failure times) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBanTableWideBounded`, `TestBanTableWide`, `TestBanTableWideNeedsFourSources`, `TestBans`, `TestPasswordFailuresBan` |
 | Idle timeout and keepalive | Met: only SFTP data counts as activity | `internal/server/limits.go` | `TestIdleTimeout`, `TestKeepalive` |
 | Passwords only when enabled | Met: public keys only by default; atmoz specs with passwords and `serve --ephemeral` enable them | `internal/config/config.go` | `TestMethods` |
 | argon2id `m=19456,t=2,p=1` | Met for new hashes; imported hashes up to 64 MiB and bcrypt are accepted | `internal/auth/password.go` | `TestHashPassword`, `TestParsePasswordHash` |
@@ -147,7 +147,10 @@ Fixed since, in M6:
    toward a ban, a failure per `handshake_timeout`, at most one per
    connection, less the time the server spends on them itself; so a source
    holding 16 slots is banned after one round, also when its connections
-   leave just before the timeout or end it with a PROXY protocol header. Many addresses still can, one round each: rate-limit new
+   leave just before the timeout or end it with a PROXY protocol header.
+   The wait for a password hashing slot is the server's time: a source
+   waiting behind others' hashes holds its slots longer, but pays a
+   failure for each password. Many addresses still can, one round each: rate-limit new
    connections in the firewall ([hardening.md](hardening.md#checklist)).
 5. **Bans counted only an IPv6 /64** (low to medium): a client with a /48
    moved to another /64 and was never banned. The /48 is now banned too,

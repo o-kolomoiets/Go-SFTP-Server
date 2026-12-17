@@ -127,12 +127,14 @@ gosftpd.
 - Listen only where clients are: `listen = ["203.0.113.10:2022"]` rather
   than every address.
 - gosftpd bounds concurrent connections before the handshake (`[limits]`),
-  not their rate, and bans a source only once its connections have held
-  slots before login, without logging in, for `after_failures` times
-  `handshake_timeout` in all. Rate-limit new
-  connections in the firewall, which also bounds the CPU spent on key
-  exchanges (CVE-2002-20001, "DHEat") and slows clients with many
-  addresses. With nftables, for example:
+  not their rate. The time connections hold a slot without logging in
+  counts toward a ban, with wrong passwords and rejected keys
+  ([`[auth.ban]`](../configuration.md#authban)), but a client with many
+  addresses gets a round from each. Rate-limit new connections in the
+  firewall, which also bounds the CPU spent on key exchanges
+  (CVE-2002-20001, "DHEat"): during such a flood, key exchanges of
+  legitimate clients can run out of `handshake_timeout`, and that time
+  counts toward their ban too. With nftables, for example:
 
   ```sh
   nft add rule inet filter input tcp dport 2022 ct state new \

@@ -172,7 +172,7 @@ milliseconds of it. An IPv6 /48 is also banned, as a whole, after 4 ×
 client cannot escape a ban by moving to another /64; one /64 alone bans
 only itself. Clients that share a /48, such as those of a mobile network, can
 then ban one another, as clients behind one NAT address can.
-Once a source is banned, its open connections get no further password
+Once a source is banned, its open connections start no further password
 checks. A source with
 `after_failures` failures within `within` is refused right after accept for
 `duration` (`conn.reject` with `reason=banned`; the ban itself is logged as

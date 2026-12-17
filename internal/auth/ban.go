@@ -80,9 +80,9 @@ type srcFailure struct {
 	at  time.Duration
 }
 
-// add records a failure of src at now.
-func (w *wideFailures) add(src netip.Prefix, now, within time.Duration) {
-	keep := 0
+// add records a failure of src at now, keeping at most limit times.
+func (w *wideFailures) add(src netip.Prefix, now, within time.Duration, limit int) {
+	keep := max(0, len(w.times)+1-limit)
 	for keep < len(w.times) && now-w.times[keep] >= within {
 		keep++
 	}
@@ -121,7 +121,7 @@ type heldTime struct {
 	at  time.Duration // when it last grew, since start
 }
 
-// wideEntries returns the bound of the /48 table: a /48 keeps up to
+// wideEntries returns the bound of the /48 tables: a /48 keeps up to
 // wideFactor times as many failures as a source, and a client with many
 // /48s is left to the firewall.
 func wideEntries(maxEntries int) int { return max(1, maxEntries/16) }
@@ -151,6 +151,7 @@ type BanTable struct {
 	failures *lru[netip.Prefix, []time.Duration] // recent failure times since start, oldest first
 	wide     *lru[netip.Prefix, *wideFailures]   // the same for /48s
 	held     *lru[netip.Prefix, heldTime]
+	wideHeld *lru[netip.Prefix, heldTime]
 	bans     *lru[netip.Prefix, time.Duration] // end of the ban since start
 }
 
@@ -162,6 +163,7 @@ func NewBanTable(o BanOptions) *BanTable {
 	b.failures = newLRU[netip.Prefix, []time.Duration](o.MaxEntries)
 	b.wide = newLRU[netip.Prefix, *wideFailures](wideEntries(o.MaxEntries))
 	b.held = newLRU[netip.Prefix, heldTime](o.MaxEntries)
+	b.wideHeld = newLRU[netip.Prefix, heldTime](wideEntries(o.MaxEntries))
 	b.bans = newLRU[netip.Prefix, time.Duration](o.MaxEntries)
 	return b
 }
@@ -195,6 +197,7 @@ func (b *BanTable) SetOptions(o BanOptions) {
 	b.failures.resize(o.MaxEntries)
 	b.wide.resize(wideEntries(o.MaxEntries))
 	b.held.resize(o.MaxEntries)
+	b.wideHeld.resize(wideEntries(o.MaxEntries))
 	b.bans.resize(o.MaxEntries)
 }
 
@@ -280,8 +283,8 @@ func (b *BanTable) Hold(ip netip.Addr, held, unit time.Duration) (banned netip.P
 	if b.banned(src, now) || hasWide && b.banned(wide, now) {
 		return netip.Prefix{}, false
 	}
-	srcBanned := b.accrue(src, held, unit, now) && b.record(src, now)
-	if hasWide && b.accrue(wide, held, unit, now) && b.recordWide(wide, src, now) {
+	srcBanned := b.accrue(b.held, src, held, unit, now) && b.record(src, now)
+	if hasWide && b.accrue(b.wideHeld, wide, held, unit, now) && b.recordWide(wide, src, now) {
 		if srcBanned {
 			b.bans.remove(src)
 		}
@@ -293,10 +296,10 @@ func (b *BanTable) Hold(ip netip.Addr, held, unit time.Duration) (banned netip.P
 	return netip.Prefix{}, false
 }
 
-// accrue adds d, at most a unit, to the time key held and reports whether
-// that completed a unit; b.mu must be held.
-func (b *BanTable) accrue(key netip.Prefix, d, unit, now time.Duration) bool {
-	h, found := b.held.get(key)
+// accrue adds d, at most a unit, to the time key held, kept in l, and
+// reports whether that completed a unit; b.mu must be held.
+func (b *BanTable) accrue(l *lru[netip.Prefix, heldTime], key netip.Prefix, d, unit, now time.Duration) bool {
+	h, found := l.get(key)
 	if !found || now-h.at >= b.opts.Within {
 		h = heldTime{}
 	}
@@ -307,9 +310,9 @@ func (b *BanTable) accrue(key netip.Prefix, d, unit, now time.Duration) bool {
 		h.sum -= unit
 	}
 	if h.sum > 0 {
-		b.held.put(key, h)
+		l.put(key, h)
 	} else {
-		b.held.remove(key)
+		l.remove(key)
 	}
 	return full
 }
@@ -362,8 +365,9 @@ func (b *BanTable) recordWide(wide, src netip.Prefix, now time.Duration) bool {
 	if w == nil {
 		w = &wideFailures{}
 	}
-	w.add(src, now, b.opts.Within)
-	if len(w.times) < wideFactor*b.opts.AfterFailures || w.distinct(now, b.opts.Within) < wideFactor {
+	after := wideFactor * b.opts.AfterFailures
+	w.add(src, now, b.opts.Within, after)
+	if len(w.times) < after || w.distinct(now, b.opts.Within) < wideFactor {
 		b.wide.put(wide, w)
 		return false
 	}
