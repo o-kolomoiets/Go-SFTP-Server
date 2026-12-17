@@ -691,7 +691,9 @@ func TestHeldSlotsBan(t *testing.T) {
 		ip := netip.MustParseAddr("192.0.2.10")
 
 		for range 5 { // health checks
-			e.accept(peer).Close()
+			c := e.accept(peer)
+			time.Sleep(10 * time.Millisecond)
+			c.Close()
 		}
 		synctest.Wait()
 		// Until the timeout: a silent connection, one that stops after its
@@ -717,15 +719,25 @@ func TestHeldSlotsBan(t *testing.T) {
 		if bans.Banned(ip) {
 			t.Fatal("banned after three timeouts and five health checks")
 		}
-		// Leaving before the timeout does not escape it.
-		for i := range 2 {
-			c := e.accept(peer)
-			time.Sleep(timeout / 2)
-			c.Close()
-			synctest.Wait()
-			if got := bans.Banned(ip); got != (i == 1) {
-				t.Fatalf("after %d connections that left halfway: Banned = %v", i+1, got)
-			}
+		// Leaving before the timeout does not escape it, nor does a PROXY
+		// protocol header, which ends the handshake at once.
+		c := e.accept(peer)
+		proxied := e.holdConn(c)
+		time.Sleep(timeout / 2)
+		_, _ = c.Write([]byte("PROXY"))
+		synctest.Wait()
+		if proxied.open() {
+			t.Fatal("a client's PROXY header did not end its connection")
+		}
+		if bans.Banned(ip) {
+			t.Fatal("banned after three and a half timeouts")
+		}
+		c = e.accept(peer)
+		time.Sleep(timeout / 2)
+		c.Close()
+		synctest.Wait()
+		if !bans.Banned(ip) {
+			t.Fatal("not banned after four timeouts")
 		}
 		if err := <-login; err == nil {
 			t.Fatal("logged in")
@@ -740,6 +752,50 @@ func TestHeldSlotsBan(t *testing.T) {
 			t.Errorf("auth.ban sources = %v", banned)
 		}
 	})
+}
+
+// TestAuditStallNotCharged: the time the server spends writing a
+// connection's audit events is not the client's: a login with the right
+// key that runs out of handshake_timeout while conn.accept is written
+// does not count toward a ban.
+func TestAuditStallNotCharged(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 10 * time.Second
+		var bans *auth.BanTable
+		w := &stallWriter{w: &syncBuffer{}, stall: 6 * timeout}
+		e := newProxyEnv(t, func(c *Config) {
+			c.HandshakeTimeout = timeout
+			c.Audit = mustAudit(t, w, []string{audit.CategoryConn, audit.CategoryAuth})
+			bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 1})
+			c.Bans = bans
+		})
+		defer e.close()
+		if _, err := e.handshake(e.accept("192.0.2.10:1"), e.userKey, ""); err == nil {
+			t.Fatal("logged in although the audit write took longer than the timeout")
+		}
+		e.close() // waits for the server's end, after the stall
+		if !w.stalled.Load() {
+			t.Fatal("the audit write did not stall")
+		}
+		if bans.Banned(netip.MustParseAddr("192.0.2.10")) {
+			t.Error("banned for the time the server spent writing the audit log")
+		}
+	})
+}
+
+// stallWriter stalls the first write of a conn.accept event.
+type stallWriter struct {
+	w       io.Writer
+	stall   time.Duration
+	stalled atomic.Bool
+}
+
+func (s *stallWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "conn.accept") && s.stalled.CompareAndSwap(false, true) {
+		time.Sleep(s.stall)
+	}
+	return s.w.Write(p)
 }
 
 // TestSlowServerNotCharged: the time the server spends on a client's

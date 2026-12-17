@@ -258,13 +258,17 @@ func (b *BanTable) Fail(ip netip.Addr) (banned netip.Prefix, ok bool) {
 
 // Hold records that a connection of ip held a slot before login for
 // held, and then ended without logging in. Each unit of such time, summed
-// over the source's connections, is one failure (Fail); what is left over
-// is forgotten once the source has held nothing for Within. It returns
-// what it banned, as Fail.
+// over the source's connections, is one failure of the source, and summed
+// over the connections of its /48 one failure of the /48 (see wideBits),
+// so that moving to another /64 does not escape it; what is left over is
+// forgotten once nothing more was held for Within. One connection counts
+// at most one unit: a client cannot hold a slot longer, so more is the
+// server's own delay. It returns what it banned, as Fail.
 func (b *BanTable) Hold(ip netip.Addr, held, unit time.Duration) (banned netip.Prefix, ok bool) {
 	if held <= 0 || unit <= 0 {
 		return netip.Prefix{}, false
 	}
+	held = min(held, unit)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.exempt(ip) {
@@ -272,25 +276,42 @@ func (b *BanTable) Hold(ip netip.Addr, held, unit time.Duration) (banned netip.P
 	}
 	now := b.elapsed()
 	src := SourceKey(ip)
-	h, found := b.held.get(src)
+	wide, hasWide := wideKey(ip)
+	if b.banned(src, now) || hasWide && b.banned(wide, now) {
+		return netip.Prefix{}, false
+	}
+	srcBanned := b.accrue(src, held, unit, now) && b.record(src, now)
+	if hasWide && b.accrue(wide, held, unit, now) && b.recordWide(wide, src, now) {
+		if srcBanned {
+			b.bans.remove(src)
+		}
+		return wide, true
+	}
+	if srcBanned {
+		return src, true
+	}
+	return netip.Prefix{}, false
+}
+
+// accrue adds d, at most a unit, to the time key held and reports whether
+// that completed a unit; b.mu must be held.
+func (b *BanTable) accrue(key netip.Prefix, d, unit, now time.Duration) bool {
+	h, found := b.held.get(key)
 	if !found || now-h.at >= b.opts.Within {
 		h = heldTime{}
 	}
-	h.sum += held
+	h.sum += d
 	h.at = now
-	n := min(h.sum/unit, time.Duration(b.opts.AfterFailures))
-	h.sum %= unit
+	full := h.sum >= unit
+	if full {
+		h.sum -= unit
+	}
 	if h.sum > 0 {
-		b.held.put(src, h)
+		b.held.put(key, h)
 	} else {
-		b.held.remove(src)
+		b.held.remove(key)
 	}
-	for range n {
-		if banned, ok := b.fail(ip, now); ok {
-			return banned, true
-		}
-	}
-	return netip.Prefix{}, false
+	return full
 }
 
 // fail records a failure of ip at now; b.mu must be held.

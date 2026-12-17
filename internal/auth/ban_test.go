@@ -334,8 +334,8 @@ func TestBanTableWideNeedsFourSources(t *testing.T) {
 }
 
 // TestBanTableHold: the time a source held slots, summed over its
-// connections, counts one failure per unit; what is left is forgotten
-// after a quiet window.
+// connections, counts one failure per unit, at most one per connection;
+// what is left is forgotten after a quiet window.
 func TestBanTableHold(t *testing.T) {
 	t.Parallel()
 
@@ -348,9 +348,10 @@ func TestBanTableHold(t *testing.T) {
 		}
 	}
 	b.Hold(ip, unit-time.Second, unit) // one unit with the health checks
-	b.Hold(ip, unit+unit/2, unit)      // two, and half a unit left
+	b.Hold(ip, 100*time.Hour, unit)    // a server delay: one unit, not more
+	b.Hold(ip, unit/2, unit)
 	if b.Banned(ip) {
-		t.Fatal("banned after two units")
+		t.Fatal("banned after two and a half units")
 	}
 	got, ok := b.Hold(ip, unit/2, unit)
 	if !ok || got.String() != "192.0.2.1/32" || !b.Banned(ip) {
@@ -368,23 +369,42 @@ func TestBanTableHold(t *testing.T) {
 		t.Fatal("a full unit after the window did not count")
 	}
 
-	// A single long hold counts at most AfterFailures failures; an exempt
-	// address and nonsense durations nothing.
-	other := netip.MustParseAddr("192.0.2.2")
-	if _, ok := b.Hold(other, 100*time.Hour, unit); !ok {
-		t.Error("a long hold did not ban")
-	}
+	// An exempt address and nonsense durations count nothing.
 	if _, ok := b.Hold(netip.MustParseAddr("192.0.2.99"), 100*time.Hour, unit); ok {
 		t.Error("an exempt address was banned")
 	}
-	third := netip.MustParseAddr("192.0.2.3")
+	b2, _ := newTestBans(BanOptions{AfterFailures: 1})
 	for _, d := range [][2]time.Duration{{-time.Hour, unit}, {time.Hour, 0}} {
-		if _, ok := b.Hold(third, d[0], d[1]); ok {
+		if _, ok := b2.Hold(ip, d[0], d[1]); ok {
 			t.Errorf("Hold(%v, %v) banned", d[0], d[1])
 		}
 	}
 	*now = now.Add(time.Hour)
 	if b.Banned(ip) {
 		t.Error("the ban outlived its duration")
+	}
+}
+
+// TestBanTableHoldWide: time held counts for the /48 as well, so a client
+// that moves to another /64 for each connection, never completing a unit
+// in any, is banned all the same.
+func TestBanTableHoldWide(t *testing.T) {
+	t.Parallel()
+
+	const unit = 10 * time.Second
+	b, _ := newTestBans(BanOptions{AfterFailures: 1})
+	in48 := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, byte(i >> 8), byte(i), 15: 1})
+	}
+	// Units complete at the 2nd, 3rd, 4th and 5th connection, each in
+	// another /64: the fourth bans the /48.
+	for i := 1; i <= 5; i++ {
+		got, ok := b.Hold(in48(i), unit-unit/100, unit)
+		if ok != (i == 5) || ok && got.String() != "2001:db8:1::/48" {
+			t.Fatalf("connection %d banned %v, %v", i, got, ok)
+		}
+	}
+	if !b.Banned(in48(300)) {
+		t.Error("the /48 is not banned")
 	}
 }

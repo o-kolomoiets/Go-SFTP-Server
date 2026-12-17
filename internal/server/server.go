@@ -557,6 +557,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			result = rejectUntrustedProxy
 			s.auditReject(al, rejectUntrustedProxy)
 			s.warnClientHeader(adm.trusted, conn, peer)
+			ca.held(start, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load() && !rc.read.Load():
 			result = "no_version" // health checks, port scanners
 			ca.held(start, sn.cfg.HandshakeTimeout)
@@ -739,6 +740,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		}
 	}
 	cfg.PreAuthConnCallback = func(pc ssh.ServerPreAuthConn) {
+		defer ca.spent(time.Now()) // the audit write can block
 		ca.accepted.Store(true)
 		v := string(pc.ClientVersion())
 		if len(v) > maxClientVersionLen {
@@ -821,14 +823,14 @@ func (ca *connAuth) closedWithoutLogin() {
 }
 
 // spent adds the time since start to the time the server spent checking
-// the connection's credentials.
+// the connection's credentials, or writing its audit events.
 func (ca *connAuth) spent(start time.Time) {
 	ca.busy.Add(int64(time.Since(start)))
 }
 
 // held reports the time since start that the connection, which ends
 // without login, held a slot before login, less the time the server spent
-// on its credentials: each handshake timeout of it counts as one failure
+// on it (spent): each handshake timeout of it counts as one failure
 // (auth.BanTable.Hold). Holding the slots before login is how a few
 // sources keep everyone else out, whether they wait for the timeout, as
 // OpenSSH's grace-exceeded penalty counts, or leave just before it. A

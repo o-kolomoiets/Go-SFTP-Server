@@ -213,14 +213,15 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   `landlock: not applied`, not only `server.start` in the audit log.
 - The time connections hold a slot before login without logging in
   counts toward a ban, one failure per `handshake_timeout` of it summed
-  over the source's connections, less the time gosftpd spends checking
-  their credentials: four addresses could hold every slot before login,
-  again and again, whether their connections waited for the timeout or
-  left just before it. A health check takes milliseconds of it.
+  over the source's connections, at most one per connection, less the
+  time gosftpd spends on them itself (checking credentials, writing the
+  audit log): four addresses could hold every slot before login, again
+  and again, whether their connections waited for the timeout or left
+  just before it. A health check takes milliseconds of it.
 - An IPv6 /48 is banned too, after 4 × `auth.ban.after_failures` failures
-  within `within` from at least four of its /64s: a client could move to
-  another /64 and was never banned. `source` in `auth.ban` can then be a
-  /48.
+  within `within` from at least four of its /64s, the time held before
+  login summed over the /48: a client could move to another /64 and was
+  never banned. `source` in `auth.ban` can then be a /48.
 
 ### Upgrading
 

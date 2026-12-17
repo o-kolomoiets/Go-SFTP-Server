@@ -72,7 +72,7 @@ file named.
 
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
-| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64; the time connections hold a slot before login without logging in counts toward a ban | `internal/server/limits.go`, `internal/server/server.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission`, `TestHeldSlotsBan`, `TestSlowServerNotCharged`, `TestBanTableHold` |
+| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64; the time connections hold a slot before login without logging in counts toward a ban | `internal/server/limits.go`, `internal/server/server.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission`, `TestHeldSlotsBan`, `TestSlowServerNotCharged`, `TestAuditStallNotCharged`, `TestBanTableHold`, `TestBanTableHoldWide` |
 | Ban table bounded by LRU | Met (65 536 sources; an IPv6 /48 is a source too) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBanTableWide`, `TestBanTableWideNeedsFourSources`, `TestBans`, `TestPasswordFailuresBan` |
 | Idle timeout and keepalive | Met: only SFTP data counts as activity | `internal/server/limits.go` | `TestIdleTimeout`, `TestKeepalive` |
 | Passwords only when enabled | Met: public keys only by default; atmoz specs with passwords and `serve --ephemeral` enable them | `internal/config/config.go` | `TestMethods` |
@@ -144,15 +144,16 @@ Fixed since, in M6:
    with the defaults, 64 slots and 16 per address, four addresses or four
    IPv6 /64s held them all, again every `handshake_timeout`. The time
    connections hold a slot before login without logging in now counts
-   toward a ban, a failure per `handshake_timeout`, less the time the
-   server spends on their credentials; so a source holding 16 slots is
-   banned after one round, also when its connections leave just before the
-   timeout. Many addresses still can, one round each: rate-limit new
+   toward a ban, a failure per `handshake_timeout`, at most one per
+   connection, less the time the server spends on them itself; so a source
+   holding 16 slots is banned after one round, also when its connections
+   leave just before the timeout or end it with a PROXY protocol header. Many addresses still can, one round each: rate-limit new
    connections in the firewall ([hardening.md](hardening.md#checklist)).
 5. **Bans counted only an IPv6 /64** (low to medium): a client with a /48
    moved to another /64 and was never banned. The /48 is now banned too,
-   after 4 × `after_failures` failures from at least four of its /64s; a
-   client with many /48s is left to the firewall and the CPU limit of
+   after 4 × `after_failures` failures from at least four of its /64s,
+   with the time held before login summed over the /48 as well; a client
+   with many /48s is left to the firewall and the CPU limit of
    password checks. Clients sharing a /48 can ban one another, as behind
    one NAT address.
    Behind a local relay without PROXY protocol every client is loopback,
