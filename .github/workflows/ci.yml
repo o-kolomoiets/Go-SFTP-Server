@@ -89,10 +89,12 @@ jobs:
         if: runner.os == 'Windows'
         run: go test -shuffle=on -count=1 ./...
       # The race detector slows hashing unevenly, so the -race runs skip
-      # this test; Windows runs it in go test above.
+      # these tests; Windows runs them in go test above.
       - name: password timing without -race
         if: runner.os == 'Linux'
-        run: go test -count=1 -run '^TestPasswordTiming$' ./internal/auth/
+        run: |
+          go test -count=1 -run '^TestPasswordTiming$' ./internal/auth/
+          go test -count=1 -run '^TestSlowServerNotCharged$' ./internal/server/
       - name: sandboxed tests without cgo (the release path)
         if: runner.os == 'Linux'
         # Release binaries are built with CGO_ENABLED=0: Landlock and the

@@ -731,7 +731,7 @@ flowchart LR
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are in `docs/interop.md`; their results for the release candidate are recorded there.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
 - [x] Self-assessment against the §7.2 checklist: `docs/security/self-assessment.md` traces each item to the code and a test (`test/docs` checks that the tests and files it names exist); the four bugs it found are fixed.
-- [ ] Close the open findings of `docs/security/self-assessment.md`: the slots before login, bans of IPv6 clients, a signed `digests.txt`, and tests for the two checks that still have none (where a connection's identity comes from, the root refusal of `serve` run as a normal user); the other unguarded checks got their tests before v0.6.0.
+- [ ] Close the open findings of `docs/security/self-assessment.md`: a signed `digests.txt`, and tests for the two checks that still have none (where a connection's identity comes from, the root refusal of `serve` run as a normal user); the other unguarded checks got their tests before v0.6.0.
 - [ ] If possible, request an external security review.
 - [ ] `v1.0.0-rc.1`, at least 4 weeks for feedback, then `v1.0.0`.
 - [x] `docs/architecture.md`, `docs/development.md`; tests check their package table, make targets and CI jobs against the code.
@@ -1241,7 +1241,7 @@ The currently pinned `x/crypto v0.0.0-20211215153901` is affected by **23** advi
 | `limits.max_sessions_per_conn` | 4 | The channel window is 2 MiB, so memory is bounded only if the number of channels is bounded |
 | `limits.max_open_handles` | 64 per session | `openRequests` in `pkg/sftp` is an unbounded map; each handle is an FD |
 | `limits.max_auth_tries` | 6 | As in sshd; a lower value breaks agents with many keys |
-| `auth.ban` | 10 failures within 10m → ban for 30m; LRU 65 536; IPv6 by /64 | Brute force (counterpart of `PerSourcePenalties` from OpenSSH 9.8) |
+| `auth.ban` | 10 failures within 10m → ban for 30m; LRU 65 536; IPv6 by /64, and by /48 after 40 from 4 of its /64s; each handshake timeout of slot time held before login without login is a failure | Brute force (counterpart of `PerSourcePenalties` from OpenSSH 9.8) |
 | `defaults.max_rename_attempts` | 100, then a timestamp | O(n²) enumeration |
 | `defaults.max_file_size` | 0 (no limit) | Set explicitly for an inbox |
 | `defaults.min_free_space` | 1GiB | The server must not fill up the host disk |

@@ -72,8 +72,8 @@ file named.
 
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
-| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64 | `internal/server/limits.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission` |
-| Ban table bounded by LRU | Met (65 536 sources) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBans`, `TestPasswordFailuresBan` |
+| Connection limits: global, per address, before login | Met. An IPv6 client counts per /64; the time connections hold a slot before login without logging in counts toward a ban | `internal/server/limits.go`, `internal/server/server.go` | `TestLimiter`, `TestConnectionLimits`, `TestSilentFlood`, `TestPreauthSlotFreedAtLogin`, `TestProxyAdmission`, `TestHeldSlotsBan`, `TestSlowServerNotCharged`, `TestAuditStallNotCharged`, `TestBanTableHold`, `TestBanTableHoldWide` |
+| Ban table bounded by LRU | Met (65 536 sources; the time they held slots too; 4 096 IPv6 /48s, each with at most 4 × `after_failures` failure times) | `internal/auth/ban.go` | `TestBanTable`, `TestBanTableBounded`, `TestBanTableWideBounded`, `TestBanTableWide`, `TestBanTableWideNeedsFourSources`, `TestBans`, `TestPasswordFailuresBan` |
 | Idle timeout and keepalive | Met: only SFTP data counts as activity | `internal/server/limits.go` | `TestIdleTimeout`, `TestKeepalive` |
 | Passwords only when enabled | Met: public keys only by default; atmoz specs with passwords and `serve --ephemeral` enable them | `internal/config/config.go` | `TestMethods` |
 | argon2id `m=19456,t=2,p=1` | Met for new hashes; imported hashes up to 64 MiB and bcrypt are accepted | `internal/auth/password.go` | `TestHashPassword`, `TestParsePasswordHash` |
@@ -140,28 +140,40 @@ Fixed since, in M6:
    as user and CA keys.
 3. **`landlock = "off"` wrote no line to the operational log** (low); only
    the audit log's `server.start` said it.
+4. **Four sources filled the slots before login** (medium, availability):
+   with the defaults, 64 slots and 16 per address, four addresses or four
+   IPv6 /64s held them all, again every `handshake_timeout`. The time
+   connections hold a slot before login without logging in now counts
+   toward a ban, a failure per `handshake_timeout`, at most one per
+   connection, less the time the server spends on them itself; so a source
+   holding 16 slots is banned after one round, also when its connections
+   leave just before the timeout or end it with a PROXY protocol header.
+   The wait for a password hashing slot is the server's time: a source
+   waiting behind others' hashes holds its slots longer, but pays a
+   failure for each password. Many addresses still can, one round each: rate-limit new
+   connections in the firewall ([hardening.md](hardening.md#checklist)).
+5. **Bans counted only an IPv6 /64** (low to medium): a client with a /48
+   moved to another /64 and was never banned. The /48 is now banned too,
+   after 4 × `after_failures` failures from at least four of its /64s,
+   with the time held before login summed over the /48 as well; a client
+   with many /48s is left to the firewall and the CPU limit of
+   password checks. Clients sharing a /48 can ban one another, as behind
+   one NAT address.
+   Behind a local relay without PROXY protocol every client is loopback,
+   which is exempt by default.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
-1. **Four sources fill the slots before login** (medium, availability):
-   with the defaults, 64 slots and 16 per address, four addresses or four
-   IPv6 /64s hold them all for `handshake_timeout` at a time. Until it
-   changes: rate-limit new connections in the firewall
-   ([hardening.md](hardening.md#checklist)).
-2. **Bans count an IPv6 /64** (low to medium): a client with a /48 changes
-   /64s and is never banned; the CPU limit of password checks still holds.
-   Behind a local relay without PROXY protocol every client is loopback,
-   which is exempt by default.
-3. **A resume can append to another user's file** in a shared mount, also
+1. **A resume can append to another user's file** in a shared mount, also
    under `on_conflict = "reject"` (low, documented as D6): `resume = "off"`
    prevents it.
-4. **`digests.txt` of a release is not signed** (low); `cosign verify` and
+2. **`digests.txt` of a release is not signed** (low); `cosign verify` and
    `gh attestation verify` of the image check what it names.
-5. **The janitor skips mounts that are read-only now or gone** (low): their
+3. **The janitor skips mounts that are read-only now or gone** (low): their
    leftovers stay.
-6. **A panic in an SFTP session ends the process** (backlog item 16): only
+4. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
-7. **Checks no test would miss** (low): where the identity of a
+5. **Checks no test would miss** (low): where the identity of a
    connection comes from (the two sources agree today, so no test can
    tell them apart), and the root refusal of `serve` (tested only as
    root). The other checks of this kind found here now have tests.

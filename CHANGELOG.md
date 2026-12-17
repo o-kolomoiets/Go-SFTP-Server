@@ -211,6 +211,17 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   Upgrading.
 - With `server.landlock = "off"` the operational log says
   `landlock: not applied`, not only `server.start` in the audit log.
+- The time connections hold a slot before login without logging in
+  counts toward a ban, one failure per `handshake_timeout` of it summed
+  over the source's connections, at most one per connection, less the
+  time gosftpd spends on them itself (checking credentials, writing the
+  audit log): four addresses could hold every slot before login, again
+  and again, whether their connections waited for the timeout or left
+  just before it. A health check takes milliseconds of it.
+- An IPv6 /48 is banned too, after 4 × `auth.ban.after_failures` failures
+  within `within` from at least four of its /64s, the time held before
+  login summed over the /48: a client could move to another /64 and was
+  never banned. `source` in `auth.ban` can then be a /48.
 
 ### Upgrading
 
@@ -221,6 +232,11 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   learn the new key first. `ssh-keygen` has made 3072-bit RSA keys by
   default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
   affected.
+- A monitor that connects and waits for `handshake_timeout`, rather than
+  closing at once, now counts toward a ban, and so does every connection
+  of a client that keeps them open without logging in: list such
+  monitors in `auth.ban.exempt`. Clients that share an IPv6 /48 can now
+  ban one another, as clients behind one NAT address could.
 
 ## [0.5.0] - 2026-11-03
 

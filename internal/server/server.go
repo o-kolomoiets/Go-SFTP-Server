@@ -546,6 +546,9 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	rc := &readConn{Conn: conn}
 	sconn, chans, reqs, err := ssh.NewServerConn(rc, cfg)
 	adm.authenticated()
+	// The slot is free now: what follows, such as audit writes, is not
+	// the client's time.
+	preauth := time.Since(start) - time.Duration(ca.busy.Load())
 	closed := func(r string) {
 		result = r
 		al.Event("conn.close", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.String("result", r))
@@ -557,10 +560,13 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			result = rejectUntrustedProxy
 			s.auditReject(al, rejectUntrustedProxy)
 			s.warnClientHeader(adm.trusted, conn, peer)
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load() && !rc.read.Load():
 			result = "no_version" // health checks, port scanners
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load():
 			result = "handshake_failed"
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 		default:
 			u, _ := ca.attemptedUser.Load().(string)
 			attrs := []slog.Attr{slog.String("user", u), slog.Int("attempts", int(ca.failures.Load()))}
@@ -572,6 +578,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			al.Event("auth.failure", attrs...)
 			s.metrics.Login(false)
 			ca.closedWithoutLogin()
+			ca.held(preauth, sn.cfg.HandshakeTimeout)
 			closed("error")
 		}
 		return
@@ -650,6 +657,7 @@ type connAuth struct {
 	failures      atomic.Int32 // every failed attempt
 	keyFailures   atomic.Int32 // failed attempts other than passwords
 	attemptedUser atomic.Value
+	busy          atomic.Int64 // time in the callbacks: credentials, the accept audit event
 }
 
 // newConnAuth returns the authentication state of a connection; c has the
@@ -683,6 +691,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		// client has proved that it holds it: x/crypto does not ask the
 		// first callback again, and a reload may have come in between.
 		cfg.PublicKeyCallback = func(md ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			if !ca.user.same(md.User()) {
 				return nil, errUserChanged
 			}
@@ -695,6 +704,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 			return perms, err
 		}
 		cfg.VerifiedPublicKeyCallback = func(md ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			cur := ca.s.snap.Load()
 			if !cur.publicKey {
 				return nil, errMethodOff
@@ -706,6 +716,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 	}
 	if sn.password {
 		cfg.PasswordCallback = func(md ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			if !ca.user.same(md.User()) {
 				ca.fail()
 				return nil, errUserChanged
@@ -732,6 +743,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		}
 	}
 	cfg.PreAuthConnCallback = func(pc ssh.ServerPreAuthConn) {
+		defer ca.spent(time.Now()) // the audit write can block
 		ca.accepted.Store(true)
 		v := string(pc.ClientVersion())
 		if len(v) > maxClientVersionLen {
@@ -813,14 +825,46 @@ func (ca *connAuth) closedWithoutLogin() {
 	}
 }
 
+// spent adds the time since start to the time the server spent checking
+// the connection's credentials, or writing its audit events.
+func (ca *connAuth) spent(start time.Time) {
+	ca.busy.Add(int64(time.Since(start)))
+}
+
+// held reports the time d that the connection, which ends without login,
+// held a slot before login, less the time the server spent on it (spent):
+// each handshake timeout of it counts as one failure (auth.BanTable.Hold).
+// Holding the slots before login is how a few sources keep everyone else
+// out, whether they wait for the timeout, as OpenSSH's grace-exceeded
+// penalty counts, or leave just before it. A health check takes
+// milliseconds of it.
+func (ca *connAuth) held(d, unit time.Duration) {
+	bans := ca.s.snap.Load().bans
+	if bans == nil || !ca.isIP {
+		return
+	}
+	banned, ok := bans.Hold(ca.ip, d, unit)
+	ca.reportBan(bans, banned, ok)
+}
+
 // fail counts one failure against the connection's source.
 func (ca *connAuth) fail() {
 	bans := ca.s.snap.Load().bans
-	if bans == nil || !ca.isIP || !bans.Fail(ca.ip) {
+	if bans == nil || !ca.isIP {
+		return
+	}
+	banned, ok := bans.Fail(ca.ip)
+	ca.reportBan(bans, banned, ok)
+}
+
+// reportBan logs and audits a ban that a failure of the connection
+// started.
+func (ca *connAuth) reportBan(bans *auth.BanTable, banned netip.Prefix, ok bool) {
+	if !ok {
 		return
 	}
 	ca.s.metrics.Banned()
-	src := auth.SourceKey(ca.ip).String()
+	src := banned.String()
 	ca.s.log.Warn("banning source after repeated login failures", "source", src, "duration", bans.Duration())
 	ca.al.Event("auth.ban", slog.String("source", src), slog.Int64("duration_ms", bans.Duration().Milliseconds()))
 }
