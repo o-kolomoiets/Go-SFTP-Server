@@ -117,8 +117,9 @@ func (w *wideFailures) distinct(now, within time.Duration) int {
 // heldTime is the time a source's connections held slots before login
 // without logging in, less the whole units already counted as failures.
 type heldTime struct {
-	sum time.Duration
-	at  time.Duration // when it last grew, since start
+	sum  time.Duration
+	at   time.Duration // when it last grew, since start
+	unit time.Duration // of sum: a reload that changes it starts anew
 }
 
 // wideEntries returns the bound of the /48 tables: a /48 keeps up to
@@ -300,8 +301,8 @@ func (b *BanTable) Hold(ip netip.Addr, held, unit time.Duration) (banned netip.P
 // reports whether that completed a unit; b.mu must be held.
 func (b *BanTable) accrue(l *lru[netip.Prefix, heldTime], key netip.Prefix, d, unit, now time.Duration) bool {
 	h, found := l.get(key)
-	if !found || now-h.at >= b.opts.Within {
-		h = heldTime{}
+	if !found || now-h.at >= b.opts.Within || h.unit != unit {
+		h = heldTime{unit: unit}
 	}
 	h.sum += d
 	h.at = now

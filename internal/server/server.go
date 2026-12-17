@@ -657,7 +657,7 @@ type connAuth struct {
 	failures      atomic.Int32 // every failed attempt
 	keyFailures   atomic.Int32 // failed attempts other than passwords
 	attemptedUser atomic.Value
-	busy          atomic.Int64 // time in the callbacks that check credentials
+	busy          atomic.Int64 // time in the callbacks: credentials, the accept audit event
 }
 
 // newConnAuth returns the authentication state of a connection; c has the
@@ -833,10 +833,11 @@ func (ca *connAuth) spent(start time.Time) {
 
 // held reports the time d that the connection, which ends without login,
 // held a slot before login, less the time the server spent on it (spent):
-// each handshake timeout of it counts as one failure (auth.BanTable.Hold). Holding the slots before login is how a few
-// sources keep everyone else out, whether they wait for the timeout, as
-// OpenSSH's grace-exceeded penalty counts, or leave just before it. A
-// health check takes milliseconds of it.
+// each handshake timeout of it counts as one failure (auth.BanTable.Hold).
+// Holding the slots before login is how a few sources keep everyone else
+// out, whether they wait for the timeout, as OpenSSH's grace-exceeded
+// penalty counts, or leave just before it. A health check takes
+// milliseconds of it.
 func (ca *connAuth) held(d, unit time.Duration) {
 	bans := ca.s.snap.Load().bans
 	if bans == nil || !ca.isIP {

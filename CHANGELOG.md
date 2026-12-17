@@ -232,6 +232,11 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   learn the new key first. `ssh-keygen` has made 3072-bit RSA keys by
   default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
   affected.
+- A monitor that connects and waits for `handshake_timeout`, rather than
+  closing at once, now counts toward a ban, and so does every connection
+  of a client that keeps them open without logging in: list such
+  monitors in `auth.ban.exempt`. Clients that share an IPv6 /48 can now
+  ban one another, as clients behind one NAT address could.
 
 ## [0.5.0] - 2026-11-03
 

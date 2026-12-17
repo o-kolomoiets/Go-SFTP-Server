@@ -393,6 +393,16 @@ func TestBanTableHold(t *testing.T) {
 		t.Fatal("a full unit after the window did not count")
 	}
 
+	// A reload that lowers the handshake timeout starts the sum anew: what
+	// was left of a long unit does not make short ones of health checks.
+	b3, _ := newTestBans(BanOptions{AfterFailures: 1})
+	b3.Hold(ip, 9*time.Minute, 10*time.Minute)
+	for range 10 {
+		if _, ok := b3.Hold(ip, 10*time.Millisecond, unit); ok {
+			t.Fatal("time held under a longer timeout counted in units of a shorter one")
+		}
+	}
+
 	// An exempt address and nonsense durations count nothing.
 	b2, _ := newTestBans(BanOptions{AfterFailures: 1, Exempt: mustPrefixes(t, "192.0.2.99/32")})
 	if _, ok := b2.Hold(netip.MustParseAddr("192.0.2.99"), unit, unit); ok {
