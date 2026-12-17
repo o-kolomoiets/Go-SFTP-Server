@@ -158,12 +158,18 @@ another user.
 Failures count against the source, the IPv4 address or the IPv6 /64:
 every wrong password is one failure as soon as it is refused, also in a
 connection that then logs in; a connection that closes without logging in
-after rejected keys is one failure, however many keys an SSH agent offered;
-so is a connection that has not logged in when `handshake_timeout` runs
-out, as OpenSSH counts one. A connection that closes before sending
-anything, as a health check does, is not a failure. An IPv6 /48 is also
-banned, as a whole, after 4 × `after_failures` failures of its /64s within
-`within`, so a client cannot escape a ban by moving to another /64.
+after rejected keys is one failure, however many keys an SSH agent offered.
+The time that connections which end without logging in held their slot
+before login counts too, less the time gosftpd spent checking their
+credentials: each `handshake_timeout` of it, summed over the source's
+connections, is one failure. So a connection that waits for the timeout
+counts once, as in OpenSSH, and leaving just before it does not escape
+the count; a health check, which closes at once, takes milliseconds of
+it. An IPv6 /48 is also banned, as a whole, after 4 × `after_failures`
+failures within `within` from at least four of its /64s, so a client
+cannot escape a ban by moving to another /64; one /64 alone bans only
+itself. Clients that share a /48, such as those of a mobile network, can
+then ban one another, as clients behind one NAT address can.
 Once a source is banned, its open connections get no further password
 checks. A source with
 `after_failures` failures within `within` is refused right after accept for

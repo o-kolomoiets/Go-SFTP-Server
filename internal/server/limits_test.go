@@ -19,10 +19,12 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/auth"
+	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
 	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
@@ -669,72 +671,124 @@ func TestPasswordsNotLogged(t *testing.T) {
 	}
 }
 
-// A connection that reaches handshake_timeout before its client logs in
-// counts as a failure toward a ban, at any stage: silent, after its
-// version, or with a login under way. So a few sources can no longer hold
-// the slots before login over and over. One that closes at once, as a
-// health check does, counts nothing.
-func TestHandshakeTimeoutBans(t *testing.T) {
+// TestHeldSlotsBan: the time connections hold a slot before login without
+// logging in counts toward a ban, each handshake timeout of it one
+// failure, whether they wait for the timeout or leave before it; health
+// checks, which close at once, do not count.
+func TestHeldSlotsBan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 10 * time.Second
+		var bans *auth.BanTable
+		e := newProxyEnv(t, func(c *Config) {
+			c.Methods = []string{auth.MethodPublicKey, auth.MethodPassword}
+			c.HandshakeTimeout = timeout
+			bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 4})
+			c.Bans = bans
+		})
+		defer e.close()
+		const peer = "192.0.2.10:1"
+		ip := netip.MustParseAddr("192.0.2.10")
+
+		for range 5 { // health checks
+			e.accept(peer).Close()
+		}
+		synctest.Wait()
+		// Until the timeout: a silent connection, one that stops after its
+		// version, and a login under way whose client takes longer to give
+		// a password.
+		silent, stalled := e.hold(peer), e.hold(peer, []byte("SSH-2.0-stalled\r\n"))
+		login := make(chan error, 1)
+		go func() {
+			_, _, _, err := ssh.NewClientConn(e.accept(peer), "pipe", &ssh.ClientConfig{
+				User: "alice", HostKeyCallback: ssh.FixedHostKey(e.hostKey),
+				Auth: []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
+					time.Sleep(2 * timeout)
+					return "late", nil
+				})},
+			})
+			login <- err
+		}()
+		time.Sleep(timeout)
+		synctest.Wait()
+		if silent.open() || stalled.open() {
+			t.Fatal("open after the handshake timeout")
+		}
+		if bans.Banned(ip) {
+			t.Fatal("banned after three timeouts and five health checks")
+		}
+		// Leaving before the timeout does not escape it.
+		for i := range 2 {
+			c := e.accept(peer)
+			time.Sleep(timeout / 2)
+			c.Close()
+			synctest.Wait()
+			if got := bans.Banned(ip); got != (i == 1) {
+				t.Fatalf("after %d connections that left halfway: Banned = %v", i+1, got)
+			}
+		}
+		if err := <-login; err == nil {
+			t.Fatal("logged in")
+		}
+		var banned []any
+		for _, l := range e.lines(t) {
+			if l["event"] == "auth.ban" {
+				banned = append(banned, l["source"])
+			}
+		}
+		if len(banned) != 1 || banned[0] != "192.0.2.10/32" {
+			t.Errorf("auth.ban sources = %v", banned)
+		}
+	})
+}
+
+// TestSlowServerNotCharged: the time the server spends on a client's
+// credentials, here a slow password hash, is not the client's: a right
+// password that runs out of handshake_timeout while the server hashes it
+// does not count toward a ban.
+func TestSlowServerNotCharged(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector slows hashing unevenly")
+	}
 	t.Parallel()
 
-	key := signer(t)
-	keys, _ := auth.ParseAuthorizedKeys(ssh.MarshalAuthorizedKey(key.PublicKey()), "test")
-	var bans *auth.BanTable
-	e := startWith(t, startOpts{policy: vfs.ConflictRename, categories: []string{audit.CategoryAuth}, tweak: func(c *Config) {
-		c.Auth = auth.NewUsers([]auth.User{{Name: "bob", Keys: keys}})
-		c.Methods = []string{auth.MethodPublicKey, auth.MethodPassword}
-		c.HandshakeTimeout = 300 * time.Millisecond
-		bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 3})
-		c.Bans = bans
-	}})
-	lo := netip.MustParseAddr("127.0.0.1")
-	dial := func() net.Conn {
-		t.Helper()
-		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "tcp", e.addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	// untilClosed reads what the server sends until it closes c.
-	untilClosed := func(c net.Conn) string {
-		t.Helper()
-		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		b, err := io.ReadAll(c)
-		if err != nil {
-			t.Fatalf("the server did not close the connection: %v", err)
-		}
-		return string(b)
-	}
-
-	for range 5 { // health checks
-		dial().Close()
-	}
-	untilClosed(dial()) // silent
-	c := dial()
-	if _, err := c.Write([]byte("SSH-2.0-stalled\r\n")); err != nil {
+	h, err := bcrypt.GenerateFromPassword([]byte("right"), 13)
+	if err != nil {
 		t.Fatal(err)
 	}
-	untilClosed(c) // its version, then nothing
-	if bans.Banned(lo) {
-		t.Fatal("banned after two timeouts and five health checks")
+	ph, err := auth.ParsePasswordHash(string(h))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A login under way: the client waits for a password longer than the
-	// timeout allows.
-	_, err := ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
-		User: "bob", HostKeyCallback: ssh.FixedHostKey(e.hostKey), Timeout: 10 * time.Second,
+	const timeout = 200 * time.Millisecond
+	m := obs.NewMetrics("test")
+	var bans *auth.BanTable
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) {
+		c.Auth = auth.NewUsers([]auth.User{{Name: "carol", Password: ph}})
+		c.Methods = []string{auth.MethodPassword}
+		c.HandshakeTimeout = timeout
+		c.Metrics = m
+		bans = auth.NewBanTable(auth.BanOptions{AfterFailures: 1})
+		c.Bans = bans
+	}})
+	began := time.Now()
+	var asked time.Duration
+	_, err = ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
+		User: "carol", HostKeyCallback: ssh.FixedHostKey(e.hostKey), Timeout: 10 * time.Second,
 		Auth: []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
-			time.Sleep(time.Second)
-			return "late", nil
+			asked = time.Since(began)
+			return "right", nil
 		})},
 	})
-	if err == nil {
-		t.Fatal("logged in")
+	switch {
+	case err == nil:
+		t.Skip("the hash took less than the handshake timeout")
+	case asked == 0 || asked > timeout/2:
+		t.Skipf("the password was asked for after %v of the %v timeout", asked, timeout)
 	}
-	waitFor(t, func() bool { return bans.Banned(lo) })
-	if got := untilClosed(dial()); got != "" {
-		t.Errorf("a banned source got %q", got)
+	waitMetrics(t, m, map[string]float64{`gosftpd_connections_total{result="error"}`: 1, `gosftpd_connections_active`: 0})
+	if bans.Banned(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("banned for the time the server spent on the password")
 	}
 }
 

@@ -279,3 +279,112 @@ func TestBanTableWide(t *testing.T) {
 		}
 	}
 }
+
+// TestBanTableWideNeedsFourSources: one /64, banned again and again when
+// bans are shorter than the window, does not ban its /48; four do. A /48
+// ban that a /64's own ban comes with is one ban.
+func TestBanTableWideNeedsFourSources(t *testing.T) {
+	t.Parallel()
+
+	b, now := newTestBans(BanOptions{AfterFailures: 3, Within: time.Hour, Duration: 5 * time.Minute})
+	in48 := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, byte(i), 15: 1})
+	}
+	for round := range 5 {
+		for range 2 {
+			b.Fail(in48(0))
+		}
+		got, ok := b.Fail(in48(0))
+		if !ok || got.Bits() != 64 {
+			t.Fatalf("round %d: the third failure banned %v, %v; want the /64", round, got, ok)
+		}
+		*now = now.Add(5 * time.Minute)
+	}
+	if b.Banned(in48(1)) {
+		t.Fatal("one /64 banned its /48")
+	}
+	// Two more /64s make three sources: still not; a fourth one bans it.
+	for i := 1; i <= 2; i++ {
+		if got, ok := b.Fail(in48(i)); ok {
+			t.Fatalf("banned %v with %d sources", got, i+1)
+		}
+	}
+	if got, ok := b.Fail(in48(3)); !ok || got.String() != "2001:db8:1::/48" {
+		t.Fatalf("the fourth source banned %v, %v; want the /48", got, ok)
+	}
+
+	// When the failure that bans the /48 also bans its /64, that is one
+	// ban.
+	b, _ = newTestBans(BanOptions{AfterFailures: 3})
+	for _, i := range []int{1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 6} {
+		if got, ok := b.Fail(in48(i)); ok {
+			t.Fatalf("banned %v", got)
+		}
+	}
+	got, ok := b.Fail(in48(1)) // the twelfth in the /48, the third of /64 1
+	if !ok || got.String() != "2001:db8:1::/48" {
+		t.Fatalf("the failure that bans /64 1 and the /48 returned %v, %v; want the /48", got, ok)
+	}
+	if n := b.Active(); n != 1 {
+		t.Errorf("Active = %d after one ban", n)
+	}
+	if !b.Banned(in48(1)) || !b.Banned(in48(9)) {
+		t.Error("the /48 is not banned")
+	}
+}
+
+// TestBanTableHold: the time a source held slots, summed over its
+// connections, counts one failure per unit; what is left is forgotten
+// after a quiet window.
+func TestBanTableHold(t *testing.T) {
+	t.Parallel()
+
+	const unit = 30 * time.Second
+	b, now := newTestBans(BanOptions{AfterFailures: 3, Within: 10 * time.Minute, Exempt: mustPrefixes(t, "192.0.2.99/32")})
+	ip := netip.MustParseAddr("192.0.2.1")
+	for range 100 { // health checks
+		if _, ok := b.Hold(ip, 10*time.Millisecond, unit); ok {
+			t.Fatal("health checks banned the source")
+		}
+	}
+	b.Hold(ip, unit-time.Second, unit) // one unit with the health checks
+	b.Hold(ip, unit+unit/2, unit)      // two, and half a unit left
+	if b.Banned(ip) {
+		t.Fatal("banned after two units")
+	}
+	got, ok := b.Hold(ip, unit/2, unit)
+	if !ok || got.String() != "192.0.2.1/32" || !b.Banned(ip) {
+		t.Fatalf("the third unit banned %v, %v", got, ok)
+	}
+
+	// What is left of a unit is forgotten after a quiet window.
+	b1, now1 := newTestBans(BanOptions{AfterFailures: 1, Within: 10 * time.Minute})
+	b1.Hold(ip, unit-time.Second, unit)
+	*now1 = now1.Add(10 * time.Minute)
+	if _, ok := b1.Hold(ip, unit-time.Second, unit); ok {
+		t.Fatal("time held before a quiet window counted")
+	}
+	if _, ok := b1.Hold(ip, time.Second, unit); !ok {
+		t.Fatal("a full unit after the window did not count")
+	}
+
+	// A single long hold counts at most AfterFailures failures; an exempt
+	// address and nonsense durations nothing.
+	other := netip.MustParseAddr("192.0.2.2")
+	if _, ok := b.Hold(other, 100*time.Hour, unit); !ok {
+		t.Error("a long hold did not ban")
+	}
+	if _, ok := b.Hold(netip.MustParseAddr("192.0.2.99"), 100*time.Hour, unit); ok {
+		t.Error("an exempt address was banned")
+	}
+	third := netip.MustParseAddr("192.0.2.3")
+	for _, d := range [][2]time.Duration{{-time.Hour, unit}, {time.Hour, 0}} {
+		if _, ok := b.Hold(third, d[0], d[1]); ok {
+			t.Errorf("Hold(%v, %v) banned", d[0], d[1])
+		}
+	}
+	*now = now.Add(time.Hour)
+	if b.Banned(ip) {
+		t.Error("the ban outlived its duration")
+	}
+}

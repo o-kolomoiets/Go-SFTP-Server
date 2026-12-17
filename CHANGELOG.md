@@ -211,13 +211,16 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   Upgrading.
 - With `server.landlock = "off"` the operational log says
   `landlock: not applied`, not only `server.start` in the audit log.
-- A connection that has not logged in when `handshake_timeout` runs out
-  counts as one failure toward a ban, as in OpenSSH: four addresses could
-  hold every slot before login, again and again. A connection that closes
-  before sending anything, such as a health check, still does not count.
+- The time connections hold a slot before login without logging in
+  counts toward a ban, one failure per `handshake_timeout` of it summed
+  over the source's connections, less the time gosftpd spends checking
+  their credentials: four addresses could hold every slot before login,
+  again and again, whether their connections waited for the timeout or
+  left just before it. A health check takes milliseconds of it.
 - An IPv6 /48 is banned too, after 4 × `auth.ban.after_failures` failures
-  of its /64s within `within`: a client could move to another /64 and was
-  never banned. `source` in `auth.ban` can then be a /48.
+  within `within` from at least four of its /64s: a client could move to
+  another /64 and was never banned. `source` in `auth.ban` can then be a
+  /48.
 
 ### Upgrading
 

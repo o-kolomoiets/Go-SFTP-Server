@@ -1241,7 +1241,7 @@ The currently pinned `x/crypto v0.0.0-20211215153901` is affected by **23** advi
 | `limits.max_sessions_per_conn` | 4 | The channel window is 2 MiB, so memory is bounded only if the number of channels is bounded |
 | `limits.max_open_handles` | 64 per session | `openRequests` in `pkg/sftp` is an unbounded map; each handle is an FD |
 | `limits.max_auth_tries` | 6 | As in sshd; a lower value breaks agents with many keys |
-| `auth.ban` | 10 failures within 10m → ban for 30m; LRU 65 536; IPv6 by /64, and by /48 after 40; a handshake timeout before login is a failure | Brute force (counterpart of `PerSourcePenalties` from OpenSSH 9.8) |
+| `auth.ban` | 10 failures within 10m → ban for 30m; LRU 65 536; IPv6 by /64, and by /48 after 40 from 4 of its /64s; each handshake timeout of slot time held before login without login is a failure | Brute force (counterpart of `PerSourcePenalties` from OpenSSH 9.8) |
 | `defaults.max_rename_attempts` | 100, then a timestamp | O(n²) enumeration |
 | `defaults.max_file_size` | 0 (no limit) | Set explicitly for an inbox |
 | `defaults.min_free_space` | 1GiB | The server must not fill up the host disk |

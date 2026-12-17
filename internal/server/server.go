@@ -559,10 +559,10 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			s.warnClientHeader(adm.trusted, conn, peer)
 		case !ca.accepted.Load() && !rc.read.Load():
 			result = "no_version" // health checks, port scanners
-			ca.timedOut(rc.timedOut.Load())
+			ca.held(start, sn.cfg.HandshakeTimeout)
 		case !ca.accepted.Load():
 			result = "handshake_failed"
-			ca.timedOut(rc.timedOut.Load())
+			ca.held(start, sn.cfg.HandshakeTimeout)
 		default:
 			u, _ := ca.attemptedUser.Load().(string)
 			attrs := []slog.Attr{slog.String("user", u), slog.Int("attempts", int(ca.failures.Load()))}
@@ -573,7 +573,8 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 			}
 			al.Event("auth.failure", attrs...)
 			s.metrics.Login(false)
-			ca.closedWithoutLogin(rc.timedOut.Load())
+			ca.closedWithoutLogin()
+			ca.held(start, sn.cfg.HandshakeTimeout)
 			closed("error")
 		}
 		return
@@ -652,6 +653,7 @@ type connAuth struct {
 	failures      atomic.Int32 // every failed attempt
 	keyFailures   atomic.Int32 // failed attempts other than passwords
 	attemptedUser atomic.Value
+	busy          atomic.Int64 // time in the callbacks that check credentials
 }
 
 // newConnAuth returns the authentication state of a connection; c has the
@@ -685,6 +687,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		// client has proved that it holds it: x/crypto does not ask the
 		// first callback again, and a reload may have come in between.
 		cfg.PublicKeyCallback = func(md ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			if !ca.user.same(md.User()) {
 				return nil, errUserChanged
 			}
@@ -697,6 +700,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 			return perms, err
 		}
 		cfg.VerifiedPublicKeyCallback = func(md ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			cur := ca.s.snap.Load()
 			if !cur.publicKey {
 				return nil, errMethodOff
@@ -708,6 +712,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 	}
 	if sn.password {
 		cfg.PasswordCallback = func(md ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			defer ca.spent(time.Now())
 			if !ca.user.same(md.User()) {
 				ca.fail()
 				return nil, errUserChanged
@@ -809,20 +814,32 @@ func (ca *connAuth) banned() bool {
 
 // closedWithoutLogin counts rejected keys once: an SSH agent offers all of
 // its keys, so their number says nothing.
-func (ca *connAuth) closedWithoutLogin(timedOut bool) {
-	if ca.keyFailures.Load() > 0 || timedOut {
+func (ca *connAuth) closedWithoutLogin() {
+	if ca.keyFailures.Load() > 0 {
 		ca.fail()
 	}
 }
 
-// timedOut counts a connection that reached handshake_timeout before its
-// client offered a login as one failure: holding slots before login
-// until the timeout is how a few sources keep everyone else out, as
-// OpenSSH's grace-exceeded penalty also counts.
-func (ca *connAuth) timedOut(timedOut bool) {
-	if timedOut {
-		ca.fail()
+// spent adds the time since start to the time the server spent checking
+// the connection's credentials.
+func (ca *connAuth) spent(start time.Time) {
+	ca.busy.Add(int64(time.Since(start)))
+}
+
+// held reports the time since start that the connection, which ends
+// without login, held a slot before login, less the time the server spent
+// on its credentials: each handshake timeout of it counts as one failure
+// (auth.BanTable.Hold). Holding the slots before login is how a few
+// sources keep everyone else out, whether they wait for the timeout, as
+// OpenSSH's grace-exceeded penalty counts, or leave just before it. A
+// health check takes milliseconds of it.
+func (ca *connAuth) held(start time.Time, unit time.Duration) {
+	bans := ca.s.snap.Load().bans
+	if bans == nil || !ca.isIP {
+		return
 	}
+	banned, ok := bans.Hold(ca.ip, time.Since(start)-time.Duration(ca.busy.Load()), unit)
+	ca.reportBan(bans, banned, ok)
 }
 
 // fail counts one failure against the connection's source.
@@ -832,6 +849,12 @@ func (ca *connAuth) fail() {
 		return
 	}
 	banned, ok := bans.Fail(ca.ip)
+	ca.reportBan(bans, banned, ok)
+}
+
+// reportBan logs and audits a ban that a failure of the connection
+// started.
+func (ca *connAuth) reportBan(bans *auth.BanTable, banned netip.Prefix, ok bool) {
 	if !ok {
 		return
 	}
@@ -965,19 +988,15 @@ func (s *Server) ActiveBans() int {
 // at a time.
 type readConn struct {
 	net.Conn
-	read     atomic.Bool
-	header   atomic.Bool // the first bytes were a PROXY protocol header
-	timedOut atomic.Bool // a read reached the handshake deadline
-	check    headerCheck
+	read   atomic.Bool
+	header atomic.Bool // the first bytes were a PROXY protocol header
+	check  headerCheck
 }
 
 func (c *readConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 && !c.read.Load() {
 		c.read.Store(true)
-	}
-	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-		c.timedOut.Store(true)
 	}
 	if n > 0 && c.check.scan(p[:n]) {
 		c.header.Store(true)

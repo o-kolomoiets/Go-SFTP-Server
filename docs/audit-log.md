@@ -74,7 +74,9 @@ temporary file is removed.
 
 Connections that end before they start to authenticate (health checks,
 port scanners, `ssh-keyscan`, clients without a common algorithm) are not
-audited; the metric `gosftpd_connections_total` counts them as `no_version`
+audited, although the time they held a slot counts toward a ban (see
+[`[auth.ban]`](configuration.md#authban)), so an `auth.ban` can follow
+without an `auth.failure` of its source; the metric `gosftpd_connections_total` counts them as `no_version`
 or `handshake_failed` ([metrics.md](metrics.md)). The health checks of a
 trusted proxy are among them: they send nothing, or a PROXY protocol
 `LOCAL` header and nothing more. Refused connections
