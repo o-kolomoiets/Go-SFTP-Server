@@ -489,7 +489,7 @@ jobs:
         with: { subject-checksums: dist/checksums.txt, create-storage-record: false }
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with: { subject-checksums: dist/digests.txt, create-storage-record: false }
-      - run: ...                 # copy the bundle to gosftpd_X.Y.Z.intoto.jsonl; gh release upload "$GITHUB_REF_NAME" it and dist/digests.txt
+      - run: ...                 # copy the bundle to gosftpd_X.Y.Z.intoto.jsonl; cosign sign-blob dist/digests.txt; gh release upload "$GITHUB_REF_NAME" the three
         env: { BUNDLE: "${{ steps.attest.outputs.bundle-path }}", GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
       - run: V="${GITHUB_REF_NAME#v}" ../test/docs/run-block.sh verify   # docs/install.md's commands, against dist/ and the pushed image
         working-directory: dist
@@ -599,7 +599,8 @@ jobs:
   has been pushed and signed, so it catches a regression before the
   attestations, the verification and `latest`, and does not replace the
   variable. After the attest steps the job uploads `.intoto.jsonl` and
-  `digests.txt`; after the verification step it runs the guard again and
+  `digests.txt` with its cosign bundle `digests.txt.sigstore.json` (since
+  v0.6.0: written after `checksums.txt`, it is not listed there); after the verification step it runs the guard again and
   moves `latest` for a stable version, and checks with `docker buildx
   imagetools inspect` that `latest` names the verified digest.
 - **BuildKit is pinned.** setup-buildx-action's default `docker-container`

@@ -402,8 +402,9 @@ jobs:
           create-storage-record: false
       # The provenance of the files as gosftpd_X.Y.Z.intoto.jsonl, which gh
       # attestation verify --bundle reads without the attestations API, and
-      # digests.txt, which GoReleaser writes but does not upload.
-      - name: The provenance bundle and digests.txt on the draft
+      # digests.txt, which GoReleaser writes but does not upload, signed as
+      # checksums.txt is: written after it, digests.txt is not listed in it.
+      - name: The provenance bundle, and digests.txt with its signature, on the draft
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
           GH_TOKEN: ${{ github.token }}
@@ -411,7 +412,8 @@ jobs:
         run: |
           intoto="$RUNNER_TEMP/gosftpd_${GITHUB_REF_NAME#v}.intoto.jsonl"
           cp "$BUNDLE" "$intoto"
-          gh release upload "$GITHUB_REF_NAME" "$intoto" dist/digests.txt
+          cosign sign-blob --bundle=dist/digests.txt.sigstore.json dist/digests.txt --yes
+          gh release upload "$GITHUB_REF_NAME" "$intoto" dist/digests.txt dist/digests.txt.sigstore.json
       # The verify block of docs/install.md against dist/ and the pushed
       # image, with the literal identities: a wrong identity, a broken
       # signature or attestation, or a digest that cannot be pulled fails

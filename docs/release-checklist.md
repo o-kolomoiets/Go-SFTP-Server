@@ -83,10 +83,10 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
 7. Wait for the **Release** run on `vX.Y.Z` to go green. Its `generate`
    job builds the man pages, the completions and the license file without
    credentials; its `release` job builds and pushes the archives, packages
-   and images, signs and attests them, adds the provenance bundle and
-   `digests.txt` to the draft, and runs the verification of
-   [install.md](install.md#verify-a-release) against what it built ("The
-   documented verification"). For a stable version its last step then
+   and images, signs and attests them, signs `digests.txt` and adds it,
+   its signature and the provenance bundle to the draft, and runs the
+   verification of [install.md](install.md#verify-a-release) against what
+   it built ("The documented verification"). For a stable version its last step then
    moves `latest` to the verified image; a pre-release never does. A red
    run leaves a draft and the image tag `vX.Y.Z` at most: fix the cause
    and re-run it (**Re-run failed jobs**), which replaces the draft and
@@ -101,15 +101,15 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    - its tag and title `vX.Y.Z`, marked as a pre-release for `-alpha`,
      `-beta` and `-rc`;
    - its notes, the CHANGELOG section of step 3;
-   - its 33 assets: 6 archives (`linux`, `darwin` and `freebsd`, each
+   - its 34 assets: 6 archives (`linux`, `darwin` and `freebsd`, each
      `amd64` and `arm64`), 6 packages (`.deb`, `.rpm` and `.pkg.tar.zst`,
      each for both), 6 SBOMs (`.sbom.json`), the GUI's 4 packages
      (`gosftpd-gui…`: a deb, an rpm for Fedora, an rpm for EL 9 and an Arch
      package, all amd64) and its macOS app
      (`gosftpd-gui_X.Y.Z_macos_arm64.dmg`) with their 5 SBOMs, qtbase's
      source (`qtbase-everywhere-src-QT.tar.xz`), `checksums.txt`,
-     `checksums.txt.sigstore.json`, `digests.txt` and
-     `gosftpd_X.Y.Z.intoto.jsonl`;
+     `checksums.txt.sigstore.json`, `digests.txt`,
+     `digests.txt.sigstore.json` and `gosftpd_X.Y.Z.intoto.jsonl`;
    - the image `ghcr.io/o-kolomoiets/gosftpd:vX.Y.Z` on the package's page,
      and next to it a version tagged `sha256-<digest of vX.Y.Z>`: GHCR has
      no OCI referrers API, so that version holds the image's cosign

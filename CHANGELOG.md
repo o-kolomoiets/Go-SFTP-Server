@@ -222,6 +222,10 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
   within `within` from at least four of its /64s, the time held before
   login summed over the /48: a client could move to another /64 and was
   never banned. `source` in `auth.ban` can then be a /48.
+- The release signs `digests.txt`, which names the image's digest, as it
+  signs `checksums.txt`: `digests.txt.sigstore.json`. The verification in
+  [docs/install.md](docs/install.md#verify-a-release) checks it before it
+  uses the digest.
 
 ### Upgrading
 
