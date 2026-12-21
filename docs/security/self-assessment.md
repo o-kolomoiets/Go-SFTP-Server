@@ -51,7 +51,7 @@ file named.
 | FIFOs and devices are not opened | Met, **fixed**: a FIFO where a request named a directory (a listing, or the parent of a rename, removal or upload) blocked the session; directories are now opened with `O_DIRECTORY` | `internal/vfs/open_unix.go` | `TestFIFONotOpened`, `TestFIFONotOpenedAsDirectory` |
 | Errors mapped without host paths | Met, **fixed**: a failed close of a download or a listing sent its error text, which names the host path | `internal/sftpd/errors.go` | `TestToStatus`, `TestErrorsDoNotLeakHostPaths`, `TestCloseErrorsHideHostPaths` |
 | nil check of `r.Attributes()` | Met | `internal/sftpd/sftpd.go` | `TestSetstat` (attributes cut short) |
-| Identity only through `Permissions` | Met: only the authentication callbacks read the name the client sent, to check it; a forbidigo rule in `.golangci.yml` fails any other read of it | `internal/server/server.go`, `internal/auth/auth.go` | `TestUserNameChange`, `TestPinnedUser`, `TestNoKeyOracle`; the lint rule |
+| Identity only through `Permissions` | Met: only the authentication callbacks read the name the client sent, to check or record it; a forbidigo rule in `.golangci.yml` fails any other `User()` call on an x/crypto/ssh type or on a type of the server package (which could embed one) | `internal/server/server.go`, `internal/auth/auth.go` | `TestUserNameChange`, `TestPinnedUser`, `TestNoKeyOracle`; the lint rule |
 | Allowlist of `authorized_keys` options | Met: every option accepted is enforced; `command=` only as `internal-sftp` or `sftp-server` | `internal/auth/authorized_keys.go` | `TestParseAuthorizedKeys`, `FuzzAuthorizedKeys`, `TestPublicKeyExpired` |
 | `MaxAuthTries = 6` | Met: the default, configurable from 1 to 20 | `internal/server/server.go` | `TestMaxAuthTriesKeyOffers`, `TestSecurityDefaults`, `TestServerDefaultsMatch` |
 | Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestCryptoPoliciesMatchRoadmap`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
@@ -163,10 +163,13 @@ Fixed since, in M6:
    which is exempt by default.
 6. **Two checks no test would miss** (low). Where a connection's identity
    comes from: the two sources agree, so no test could tell them apart; a
-   forbidigo rule in `.golangci.yml` now fails any read of the name the
-   client sent outside the seven places in the authentication callbacks
-   that check it, each marked. The root refusal of `serve`, tested only as
-   root: `TestServeRefusesRoot` gives serve uid 0, so it runs as any user.
+   forbidigo rule in `.golangci.yml` now fails a `User()` call on an
+   x/crypto/ssh type, or on a type of the server package that could embed
+   one, outside the seven places in the authentication callbacks that
+   check or record the name, each marked. The root refusal of `serve`,
+   tested only as root: `TestServeRefusesRoot` gives serve uid 0, so it
+   runs as any user, and checks that a refused start leaves every
+   directory it could write to as it was.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 

@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +15,19 @@ import (
 // flag; with it, or as another uid, serve starts. The uid is injected, so
 // this runs as any user, where TestCheckRoot tests checkRoot alone.
 func TestServeRefusesRoot(t *testing.T) {
-	atmozEnv(t, false) // the atmoz form would create its users' homes there
+	homes := atmozEnv(t, false) // where the atmoz form creates its users' homes
 	tmp := ephemeralTemp(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a refused start must leave as it found it: the temporary
+	// directory (serve --ephemeral), the homes and, next to them, the
+	// image's directories and host keys (atmozEnv), $HOME with gosftpd's
+	// configuration directory, and the working directory.
+	want := map[string][]string{
+		tmp: nil, homes: nil, filepath.Dir(homes): {"home"}, os.Getenv("HOME"): nil, cwd: nil,
+	}
 	asUID := func(uid int) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
 			return context.WithValue(ctx, euidKey{}, uid)
@@ -35,8 +49,10 @@ func TestServeRefusesRoot(t *testing.T) {
 			!strings.Contains(errOut.String(), "--allow-root") || out.String() != "" {
 			t.Errorf("%q as uid 0: exit %d, stdout %q, stderr:\n%s", args, code, out.String(), errOut.String())
 		}
-		if got := entries(t, tmp); len(got) != 0 {
-			t.Fatalf("%q as uid 0: %s holds %v", args, tmp, got)
+		for dir, names := range want {
+			if got := entries(t, dir); !slices.Equal(got, names) {
+				t.Fatalf("%q as uid 0: %s holds %v", args, dir, got)
+			}
 		}
 	}
 

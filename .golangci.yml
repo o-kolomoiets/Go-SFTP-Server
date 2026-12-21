@@ -49,9 +49,15 @@ linters:
       forbid:
         # Who a connection is comes from the Permissions its login
         # recorded (auth.UserFrom), never from the name the client sent:
-        # only the authentication callbacks read that name, to check it.
-        - pattern: ^ssh\.(Conn|ConnMetadata|ServerConn)\.User$
+        # only the authentication callbacks read that name, to check or
+        # record it. forbidigo names a call by the type it is made on, so
+        # User of the server package's own types is forbidden too: one
+        # that embeds an ssh type would pass on the client's name.
+        - pattern: ^ssh\.\w+\.User$
           pkg: ^golang\.org/x/crypto/ssh$
+          msg: a connection's user comes from its Permissions (auth.UserFrom); only authentication reads the name the client sent
+        - pattern: ^server\.\w+\.User$
+          pkg: ^github\.com/o-kolomoiets/go-sftp-server/internal/server$
           msg: a connection's user comes from its Permissions (auth.UserFrom); only authentication reads the name the client sent
     nolintlint:
       require-explanation: true
