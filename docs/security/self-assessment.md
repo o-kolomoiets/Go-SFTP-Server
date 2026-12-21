@@ -175,15 +175,19 @@ Fixed since, in M6:
    release's identity. From v0.6.0 the release signs it as it signs
    `checksums.txt`, as `digests.txt.sigstore.json`, and the documented
    verification checks it.
+8. **The janitor skipped mounts that are read-only now or gone** (low):
+   their leftovers stayed. It still does: under Landlock a read-only mount
+   has no right to remove files, and a mount taken out of the
+   configuration is not known. [operations.md](../operations.md#stop-restart-and-interrupted-uploads)
+   and [configuration.md](../configuration.md) now say so, with the
+   command that removes them.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
 1. **A resume can append to another user's file** in a shared mount, also
    under `on_conflict = "reject"` (low, documented as D6): `resume = "off"`
    prevents it.
-2. **The janitor skips mounts that are read-only now or gone** (low): their
-   leftovers stay.
-3. **A panic in an SFTP session ends the process** (backlog item 16): only
+2. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
