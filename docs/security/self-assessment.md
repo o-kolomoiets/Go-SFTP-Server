@@ -29,7 +29,7 @@ Each claim gets one of four results:
 
 Rows marked "fixed" were found by this assessment and fixed with it, each
 with a test that fails without the fix. The [findings](#findings) at the
-end list what is still open.
+end list what is still open, and what is kept as it is.
 
 Test names below are checked by `test/docs`: each must exist, as must each
 file named.
@@ -175,12 +175,15 @@ Fixed since, in M6:
    release's identity. From v0.6.0 the release signs it as it signs
    `checksums.txt`, as `digests.txt.sigstore.json`, and the documented
    verification checks it.
-8. **The janitor skipped mounts that are read-only now or gone** (low):
-   their leftovers stayed. It still does: under Landlock a read-only mount
-   has no right to remove files, and a mount taken out of the
-   configuration is not known. [operations.md](../operations.md#stop-restart-and-interrupted-uploads)
-   and [configuration.md](../configuration.md) now say so, with the
-   command that removes them.
+Kept as they are, and documented:
+
+1. **The janitor skips mounts that are read-only now or gone** (low):
+   their leftovers stay. It leaves `read_only` mounts alone (under
+   Landlock, one read-only since start has no right to remove files
+   there), and a mount taken out of the configuration is not known.
+   [operations.md](../operations.md#stop-restart-and-interrupted-uploads)
+   and [configuration.md](../configuration.md) say so, with the command
+   that removes them.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 

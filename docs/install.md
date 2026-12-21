@@ -693,7 +693,10 @@ releases find no signature) and gh 2.68.0 or later, the first whose
 login`, or a token in `GH_TOKEN`): `gh release download` and the
 attestations API need a token, of any account. Set `V` to the version to
 check; the release workflow runs the same commands before a release is
-published, and again once it is.
+published, and again once it is. Up to v0.5.0, `digests.txt` is not
+signed: leave out `-p digests.txt.sigstore.json` and the second `cosign
+verify-blob`; `cosign verify` and `gh attestation verify` of the image
+still hold the digest it names to the release's identity.
 
 <!-- ci:verify -->
 ```sh
@@ -749,11 +752,8 @@ repository.
   The image's provenance is only in the attestations API.
 
 Releases before v0.5.0 are not signed: they have only an unsigned
-`checksums.txt`. Before v0.6.0, `digests.txt` is not signed: leave out
-`-p digests.txt.sigstore.json` and its `cosign verify-blob`; `cosign
-verify` and `gh attestation verify` of the image still hold the digest it
-names to the release's identity. Tags are not signed either; the
-signatures and attestations name the tag.
+`checksums.txt`. Tags are not signed either; the signatures and
+attestations name the tag.
 
 ## Rebuild a release
 

@@ -147,14 +147,17 @@ What an interrupted upload leaves:
 | Written in place (the default) | The data received so far, under the name the upload got; `fs.upload` with `result` `aborted` and `bytes`. | The same data, without an `fs.upload` event. |
 | Through a temporary file (`atomic_uploads`, a conflict under `on_conflict = "version"`) | Nothing: the temporary file is removed, and the name keeps what it had. | A hidden `.gosftpd-*.part` file. gosftpd removes it once it is 24 hours old; it looks at start and every 6 hours. |
 
-gosftpd looks only in the mounts that are writable now: under Landlock a
-`read_only` mount has no right to remove files, and a mount taken out of
-the configuration is not known any more. After either change, remove the
+gosftpd looks only in the mounts that are writable now: it leaves
+`read_only` mounts alone (under Landlock, one that was read-only at start
+has no right to remove files there anyway), and a mount taken out of the
+configuration is not known any more. After either change, remove the
 mount's leftovers yourself, those not written for a day (an upload that
-was open at the change may still be writing):
+was open at the change may still be writing). `DIR` is the mount's
+directory; for a `{user}` mount, the directory that holds the users'
+directories; under Docker, the volume's directory on the host:
 
 ```sh
-sudo find /srv/sftp/MOUNT -type f -name '.gosftpd-*.part' -mmin +1440 -delete
+sudo find DIR -type f -name '.gosftpd-*.part' -mmin +1440 -delete
 ```
 
 The audit log records a connection closed at the end of the drain as
