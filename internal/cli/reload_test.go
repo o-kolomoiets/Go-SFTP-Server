@@ -41,7 +41,17 @@ func startServe(t *testing.T, args ...string) *testServer {
 // listen address in its banner.
 func startRun(t *testing.T, args ...string) *testServer {
 	t.Helper()
+	return startRunWith(t, nil, args...)
+}
+
+// startRunWith is startRun with the values that with, if not nil, adds to
+// the context.
+func startRunWith(t *testing.T, with func(context.Context) context.Context, args ...string) *testServer {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
+	if with != nil {
+		ctx = with(ctx)
+	}
 	hup := make(chan os.Signal, 1)
 	ctx = context.WithValue(ctx, hupKey{}, (<-chan os.Signal)(hup))
 	ts := &testServer{stdout: &lockedBuffer{}, stderr: &lockedBuffer{}, hup: hup, cancel: cancel, done: make(chan int, 1)}
