@@ -330,7 +330,7 @@ func (a *Authenticator) KnownKey(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh
 	if cert, ok := key.(*ssh.Certificate); ok {
 		return a.certificate(conn, cert)
 	}
-	name := conn.User()
+	name := conn.User() //nolint:forbidigo // the name to log in as, which this checks
 	acc := a.lookup(name)
 	keys := noKeys.keys
 	if acc != nil {
@@ -361,7 +361,7 @@ func (a *Authenticator) certificate(conn ssh.ConnMetadata, cert *ssh.Certificate
 	if !a.authentic(cert) {
 		return nil, errDenied
 	}
-	name := conn.User()
+	name := conn.User() //nolint:forbidigo // the name to log in as, which this checks
 	reason, detail, users := a.certRefusal(a.lookup(name), name, conn, cert, false)
 	switch {
 	case !users:
@@ -447,7 +447,7 @@ func (a *Authenticator) CheckPassword(conn ssh.ConnMetadata, password []byte) (*
 		return nil, 0, errDenied
 	}
 	a.pad.measure(a)
-	name := conn.User()
+	name := conn.User() //nolint:forbidigo // the name to log in as, which this checks
 	acc := a.lookup(name)
 	h := a.pad.dummy
 	if acc != nil && acc.password != nil {

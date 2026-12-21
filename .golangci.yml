@@ -10,6 +10,7 @@ linters:
     - copyloopvar
     - errorlint
     - exhaustive
+    - forbidigo
     - gocritic
     - gosec
     - intrange
@@ -43,6 +44,21 @@ linters:
       context: scope
     errorlint:
       errorf: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # Who a connection is comes from the Permissions its login
+        # recorded (auth.UserFrom), never from the name the client sent:
+        # only the authentication callbacks read that name, to check or
+        # record it. forbidigo names a call by the type it is made on, so
+        # User of the server package's own types is forbidden too: one
+        # that embeds an ssh type would pass on the client's name.
+        - pattern: ^ssh\.\w+\.User$
+          pkg: ^golang\.org/x/crypto/ssh$
+          msg: a connection's user comes from its Permissions (auth.UserFrom); only authentication reads the name the client sent
+        - pattern: ^server\.\w+\.User$
+          pkg: ^github\.com/o-kolomoiets/go-sftp-server/internal/server$
+          msg: a connection's user comes from its Permissions (auth.UserFrom); only authentication reads the name the client sent
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -53,7 +69,7 @@ linters:
       - std-error-handling
     rules:
       - path: _test\.go
-        linters: [gosec, unparam, prealloc]
+        linters: [gosec, unparam, prealloc, forbidigo]
       # A build tool that make generate runs on the source tree: its paths
       # come from its own argument, and it writes public files.
       - path: internal/cli/gendocs/

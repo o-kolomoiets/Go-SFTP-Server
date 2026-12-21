@@ -484,7 +484,11 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		hup = ch
 	}
 
-	if err := checkRoot(o.allowRoot, os.Geteuid()); err != nil {
+	euid, injected := ctx.Value(euidKey{}).(int)
+	if !injected {
+		euid = os.Geteuid()
+	}
+	if err := checkRoot(o.allowRoot, euid); err != nil {
 		return err
 	}
 	if err := checkDetailsFlags(flags, o); err != nil {
@@ -840,6 +844,10 @@ func trustedProxiesAttr(c *config.Config) []slog.Attr {
 	}
 	return []slog.Attr{slog.String("trusted_proxies", strings.Join(s, ","))}
 }
+
+// euidKey carries the effective user id that serve checks instead of the
+// process's (tests: the refusal of root is tested as any user).
+type euidKey struct{}
 
 // checkRoot refuses to serve as root unless allowed: a confinement bug
 // would then expose the whole host.

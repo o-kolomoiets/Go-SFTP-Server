@@ -51,7 +51,7 @@ file named.
 | FIFOs and devices are not opened | Met, **fixed**: a FIFO where a request named a directory (a listing, or the parent of a rename, removal or upload) blocked the session; directories are now opened with `O_DIRECTORY` | `internal/vfs/open_unix.go` | `TestFIFONotOpened`, `TestFIFONotOpenedAsDirectory` |
 | Errors mapped without host paths | Met, **fixed**: a failed close of a download or a listing sent its error text, which names the host path | `internal/sftpd/errors.go` | `TestToStatus`, `TestErrorsDoNotLeakHostPaths`, `TestCloseErrorsHideHostPaths` |
 | nil check of `r.Attributes()` | Met | `internal/sftpd/sftpd.go` | `TestSetstat` (attributes cut short) |
-| Identity only through `Permissions` | Met | `internal/server/server.go`, `internal/auth/auth.go` | `TestUserNameChange`, `TestPinnedUser`, `TestNoKeyOracle` |
+| Identity only through `Permissions` | Met: only the authentication callbacks read the name the client sent, to check or record it; a forbidigo rule in `.golangci.yml` fails any other `User()` call on an x/crypto/ssh type or on a type of the server package (which could embed one) | `internal/server/server.go`, `internal/auth/auth.go` | `TestUserNameChange`, `TestPinnedUser`, `TestNoKeyOracle`; the lint rule |
 | Allowlist of `authorized_keys` options | Met: every option accepted is enforced; `command=` only as `internal-sftp` or `sftp-server` | `internal/auth/authorized_keys.go` | `TestParseAuthorizedKeys`, `FuzzAuthorizedKeys`, `TestPublicKeyExpired` |
 | `MaxAuthTries = 6` | Met: the default, configurable from 1 to 20 | `internal/server/server.go` | `TestMaxAuthTriesKeyOffers`, `TestSecurityDefaults`, `TestServerDefaultsMatch` |
 | Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestCryptoPoliciesMatchRoadmap`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
@@ -89,7 +89,7 @@ file named.
 | Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the GUI); `TestFuzzMatrices` checks that both workflows list every target |
 | Isolation suite on Windows | Not met (M3b); Windows builds are not released | `.goreleaser.yaml` | |
 | systemd sandbox (§9.4) | Met: the shipped unit has every directive of §9.4 | `packaging/systemd/gosftpd.service` | `TestPackagingAgrees`, `test/systemd/lint.sh`, `test/systemd/run.sh` |
-| `serve` refuses uid 0 without `--allow-root` | Met | `internal/cli/serve.go` | `TestCheckRoot` |
+| `serve` refuses uid 0 without `--allow-root` | Met | `internal/cli/serve.go` | `TestCheckRoot`, `TestServeRefusesRoot` (uid 0 injected, so it runs as any user) |
 | Scorecard, actions pinned by SHA | Met: 8.0 on 2026-12-14; every `uses:` is pinned by commit | `.github/workflows/scorecard.yml` | |
 | Unit test of the `modern` and `compat` profiles | Met | `internal/server/crypto.go` | `TestCryptoPolicies` |
 
@@ -161,6 +161,15 @@ Fixed since, in M6:
    one NAT address.
    Behind a local relay without PROXY protocol every client is loopback,
    which is exempt by default.
+6. **Two checks no test would miss** (low). Where a connection's identity
+   comes from: the two sources agree, so no test could tell them apart; a
+   forbidigo rule in `.golangci.yml` now fails a `User()` call on an
+   x/crypto/ssh type, or on a type of the server package that could embed
+   one, outside the seven places in the authentication callbacks that
+   check or record the name, each marked. The root refusal of `serve`,
+   tested only as root: `TestServeRefusesRoot` gives serve uid 0, so it
+   runs as any user, and checks that a refused start leaves every
+   directory it could write to as it was.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
@@ -173,10 +182,6 @@ Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
    leftovers stay.
 4. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
-5. **Checks no test would miss** (low): where the identity of a
-   connection comes from (the two sources agree today, so no test can
-   tell them apart), and the root refusal of `serve` (tested only as
-   root). The other checks of this kind found here now have tests.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
 Signed-Releases check is at 6 until two more releases with provenance), the

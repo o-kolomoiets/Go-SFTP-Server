@@ -692,7 +692,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		// first callback again, and a reload may have come in between.
 		cfg.PublicKeyCallback = func(md ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			defer ca.spent(time.Now())
-			if !ca.user.same(md.User()) {
+			if !ca.user.same(md.User()) { //nolint:forbidigo // the name asked for, before login
 				return nil, errUserChanged
 			}
 			cur := ca.s.snap.Load()
@@ -717,7 +717,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 	if sn.password {
 		cfg.PasswordCallback = func(md ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			defer ca.spent(time.Now())
-			if !ca.user.same(md.User()) {
+			if !ca.user.same(md.User()) { //nolint:forbidigo // the name asked for, before login
 				ca.fail()
 				return nil, errUserChanged
 			}
@@ -752,7 +752,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		ca.al.Event("conn.accept", slog.String("client_version", v))
 	}
 	cfg.AuthLogCallback = func(md ssh.ConnMetadata, method string, err error) {
-		ca.user.same(md.User()) // the first request, often "none", fixes the name
+		ca.user.same(md.User()) //nolint:forbidigo // the first request, often "none", fixes the name asked for
 		if method == "none" {
 			return
 		}
@@ -761,7 +761,7 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 			return
 		}
 		ca.failures.Add(1)
-		ca.attemptedUser.Store(md.User())
+		ca.attemptedUser.Store(md.User()) //nolint:forbidigo // the name a failed attempt asked for
 		// Wrong passwords were counted by the callback, each at once. Other
 		// failures, including passwords sent while the method is off,
 		// count once per connection.
