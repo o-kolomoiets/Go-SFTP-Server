@@ -25,7 +25,10 @@ FROM base AS gosftpd
 COPY --from=bin gosftpd /usr/bin/gosftpd
 COPY gosftpd.toml /etc/gosftpd/config.toml
 USER bench
-CMD ["/usr/bin/gosftpd", "serve", "--config", "/etc/gosftpd/config.toml"]
+# gosftpd, as sshd, wants the authorized keys owned by root or by its own
+# user, which a file mounted from the host is not where the host user is
+# another (uid 1001 on GitHub's runners).
+CMD ["sh", "-c", "install -m 0644 /keys/id_ed25519.pub /var/lib/gosftpd/authorized_keys && exec /usr/bin/gosftpd serve --config /etc/gosftpd/config.toml"]
 
 FROM base AS client
 RUN apt-get update \

@@ -41,6 +41,9 @@ WORK="$(mktemp -d)"
 export BENCH_WORK="$WORK" BENCH_BIN="$WORK/bin"
 dc() { docker compose -f "$ROOT/test/bench/compose.yaml" "$@"; }
 cleanup() {
+	# What the containers said, if a step failed: a server that would not
+	# start shows only here.
+	[ $? = 0 ] || dc logs --no-color --tail 20 >&2 || true
 	[ -n "${KEEP:-}" ] || dc down --volumes --timeout 1 >/dev/null 2>&1 || true
 	rm -rf "$WORK"
 }
