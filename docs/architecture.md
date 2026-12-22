@@ -10,7 +10,7 @@ it is so is in the [design decisions](adr/), named here by number.
 
 | Package | What it does | Imports of gosftpd's own |
 |---|---|---|
-| `cmd/gosftpd` | `main`: runs the Landlock probe when started as one, then `cli.Run` | `cli`, `sandbox` |
+| `cmd/gosftpd` | `main`: runs the Landlock probe when started as one, allocates the heap ballast, then `cli.Run` | `cli`, `gctune`, `sandbox` |
 | `internal/cli` | The commands (cobra): `serve` and its modes, `init`, `config`, `user`, `hostkey`, `healthcheck`, `version`; start-up, reload and shutdown of `serve` | `atmoz`, `audit`, `auth`, `config`, `hooks`, `hostkey`, `obs`, `sandbox`, `sdnotify`, `server`, `version`, `vfs` |
 | `internal/cli/gendocs` | Man pages and shell completions from the command tree, for `make generate` | `cli` |
 | `internal/config` | The configuration file (TOML, schema 1): loading, defaults, validation, the file-system check, and building what the other packages take (users, mounts, hooks, audit options) | `audit`, `auth`, `hooks`, `server`, `vfs` |
@@ -24,6 +24,7 @@ it is so is in the [design decisions](adr/), named here by number.
 | `internal/obs` | Metrics and health checks on the admin listener (ADR 0009) | none |
 | `internal/hooks` | Exec hooks and webhooks for file events (ADR 0010) | `obs` |
 | `internal/sandbox` | Landlock on Linux (ADR 0011): the rules from the configuration, applied after start, and the check of a reloaded configuration against them | `auth`, `config`, `hostkey`, `vfs` |
+| `internal/gctune` | The heap ballast: 8 MiB allocated once and never used, for fewer garbage collections, unless `GOGC` is set (ADR 0014) | none |
 | `internal/sdnotify` | `sd_notify(3)` to systemd: ready, reloading and reloaded, stopping, more time to stop | none |
 | `internal/version` | The version, commit and date the binary was built with | none |
 | `internal/testutil` | Helpers for tests only | none |

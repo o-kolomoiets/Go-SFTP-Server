@@ -100,7 +100,7 @@ so existing dashboards work. None of them stops the world to be read.
 | Metric | Meaning |
 |---|---|
 | `go_info{version}`, `go_goroutines`, `go_threads` | Go version, goroutines, OS threads created. |
-| `go_memstats_heap_alloc_bytes`, `go_memstats_sys_bytes` | Heap in use; memory obtained from the OS. |
+| `go_memstats_heap_alloc_bytes`, `go_memstats_sys_bytes` | Heap in use; memory obtained from the OS. Unless `GOGC` is set, both include the 8 MiB heap ballast, which takes no physical memory on Linux and macOS ([ADR 0014](adr/0014-gc-ballast.md)). |
 | `go_gc_duration_seconds` | Summary of recent GC pauses (quantiles 0, 0.25, 0.5, 0.75, 1). |
 | `process_start_time_seconds` | When the process started. |
 | `process_cpu_seconds_total`, `process_max_fds` | CPU time and the open file limit (Unix). |

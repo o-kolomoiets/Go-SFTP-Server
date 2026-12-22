@@ -149,6 +149,9 @@ gosftpd also reads, as their usual meaning says:
   the configuration and the state directory;
 - `USER`: the default user of `gosftpd init`;
 - `TMPDIR`: where `serve --ephemeral` makes its directory;
+- `GOGC`: when set and not empty, gosftpd allocates no heap ballast and
+  leaves the garbage collector to it
+  ([operations.md](operations.md#memory-and-the-garbage-collector));
 - `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`:
   webhooks ([hooks.md](hooks.md#webhook));
 - on Windows, `AppData`, `PATHEXT` and `SystemRoot`.

@@ -140,6 +140,18 @@ process and changes the configuration only through its commands
 
 ### Changed
 
+- gosftpd allocates 8 MiB at start that it never uses, a heap ballast, so
+  that Go's garbage collector lets 8 MiB more garbage pile up between
+  collections ([ADR 0014](docs/adr/0014-gc-ballast.md)): in the
+  benchmarks a 1 GiB transfer took 10–44% less CPU time, most of them about
+  a fifth, and an upload with `sftp`'s defaults and
+  `aes128-gcm@openssh.com` went from 466 to 617 MiB/s. The ballast
+  takes no physical memory on Linux and macOS (on Windows it is committed
+  memory) but counts in `go_memstats_heap_alloc_bytes` and
+  `go_memstats_sys_bytes`; a transfer took 7–10 MiB more memory. With
+  `GOGC` set in the environment there is no ballast
+  ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
+
 - OpenSSH's `sftp` uploads to gosftpd in requests of 255 KiB instead of
   32 KiB without `-B`: gosftpd answers `limits@openssh.com`
   ([ADR 0004](docs/adr/0004-limits-extension.md)), as OpenSSH's own server

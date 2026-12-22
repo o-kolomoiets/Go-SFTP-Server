@@ -203,7 +203,8 @@ and `-B 261120 -R 64`, and W2.
   and for the data of every READ), and the garbage collector that follows:
   about 40% of an upload's CPU time (copying 17%, allocating 11%, the
   collector's marking 11% and returning memory to the system 6%). Both are
-  in the libraries.
+  in the libraries; a heap ballast now cuts the collections
+  ([below](#a-heap-ballast-2026-12-22)).
 - **Handing requests between goroutines.** `pkg/sftp` passes every request
   to a worker goroutine and its answer back; waking goroutines took about a
   quarter of W2's CPU.
@@ -240,6 +241,48 @@ The `chacha20-poly1305` uploads and the downloads are within the spread
 waits in `pkg/sftp`'s queues, so the 32 uploads at once took about 2 MiB
 more each, still less than OpenSSH's 245 MiB; the downloads of W4, right
 after them, start with that memory too.
+
+## A heap ballast, 2026-12-22
+
+gosftpd's live heap during a transfer is 2–3 MiB, and Go's default
+garbage collector collects whenever the heap has doubled, and not before
+4 MiB: a collection for every 2–3 MiB allocated, while `x/crypto/ssh` and
+`pkg/sftp` allocate a buffer for every packet. gosftpd now allocates 8 MiB
+at start that it never uses, which the collector counts as live heap, so
+that it collects less often ([ADR 0014](adr/0014-gc-ballast.md)). Measured
+on the cloud VM with W1–W4, 5 runs, against the runs of 2026-12-22 above:
+W1 and W4 with `limits@openssh.com`, W2 and W3 from the first results
+section (raw data:
+[results.csv](benchmarks/2026-12-22-cloud-vm-ballast/results.csv)).
+gosftpd's throughput, with its ratio to OpenSSH's in the same run:
+
+| Measurement, gosftpd | Before | With the ballast |
+|---|---|---|
+| W1 upload, `aes128-gcm`, (a) / (b) / (c): MiB/s (against OpenSSH) | 465.5 (0.73) / 285.8 (0.41) / 384.0 (0.61) | 617.2 (1.08) / 347.6 (0.50) / 664.6 (1.10) |
+| W1 download, `aes128-gcm`, (a) / (b) / (c) | 400.6 (0.59) / 384.0 (0.49) / 397.8 (0.62) | 432.9 (0.71) / 461.1 (0.61) / 466.9 (0.70) |
+| W1 upload, `chacha20-poly1305`, (a) / (b) / (c) | 207.9 / 211.2 / 213.9 (0.51 each) | 258.7 (0.62) / 253.1 (0.59) / 256.0 (0.62) |
+| W1 download, `chacha20-poly1305`, (a) / (b) / (c) | 223.3 (0.53) / 226.0 (0.52) / 223.7 (0.52) | 250.1 (0.55) / 243.4 (0.52) / 245.0 (0.54) |
+| W1, `aes128-gcm`, (a): CPU s, upload / download | 3.22 / 3.28 | 2.57 / 2.96 |
+| W1: memory, MiB | 19.6–23.9 | 25.8–34.5 |
+| W2: CPU s (against OpenSSH) | 6.30 (3.01) | 5.44 (2.62) |
+| W2: memory, MiB | 18.1 | 27.4 |
+| W3: CPU s; memory, MiB | 0.89; 18.8 | 0.77; 28.6 |
+| W4, 32 uploads: MiB/s; CPU s; memory, MiB | 676.5; 3.60; 236.7 | 723.0; 3.40; 223.6 |
+| W4, 32 downloads: MiB/s; CPU s; memory, MiB | 511.0; 4.30; 103.2 | 532.8; 3.87; 100.6 |
+| Idle, after the start / right after the workloads, MiB | 11.6 / 25.2 | 12.1 / 38.1 |
+
+The spread was up to 56% for the time and 44% for the memory (W4) in this
+run. The memory of one transfer, and of W2 and W3, grew by 7–10 MiB: up to
+8 MiB more garbage waits for a collection. With 32 clients (W4) it stayed
+within the spread. Right after the workloads, the idle process kept 13 MiB
+more; outside containers, after downloads, it took 31 MiB instead of 20
+right after them, and 21 instead of 18 two and a half minutes later, once
+the runtime's forced collection had run and returned the memory.
+
+Against the targets, now: W1 reaches 80% of OpenSSH in (c) only for
+uploads with `aes128-gcm` (110%), and stays at 50–70% otherwise; W2 takes
+2.62 times OpenSSH's CPU time, against at most 2; idle RSS is under 20 MB
+after the start (12.1 MiB) and not right after the workloads.
 
 ## Running them
 
