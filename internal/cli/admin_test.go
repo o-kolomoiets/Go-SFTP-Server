@@ -93,6 +93,13 @@ access = { data = "full" }
 	if code, out, stderr := execute(t, "healthcheck", "--url", admin+"/readyz"); code != exitOK {
 		t.Errorf("healthcheck --url: %s %s", out, stderr)
 	}
+	// The server counts the healthcheck's connection when it reads its
+	// close, which can come after the healthcheck has returned.
+	const noVersion = `gosftpd_connections_total{result="no_version"}`
+	waitUntil(t, "the healthcheck's connection is counted", func() bool {
+		v, _ := metric(t, admin, noVersion)
+		return v >= 1
+	})
 
 	// A reload that changes metrics.listen keeps the running listener.
 	writeFile(t, path, base+"[metrics]\nlisten = \"127.0.0.1:1\"\n")
@@ -115,12 +122,14 @@ access = { data = "full" }
 		`gosftpd_sftp_operations_total{op="mkdir",result="ok"} 1`,
 		`gosftpd_config_reloads_total{result="ok"} 1`,
 		`gosftpd_connections_active 1`,
-		`gosftpd_connections_total{result="no_version"} 1`, // the healthcheck
+		noVersion + " 1", // the healthcheck
 		"gosftpd_audit_log_failing 0",
 		"gosftpd_bans_active 0",
 	} {
 		if !strings.Contains(text, want+"\n") {
-			t.Errorf("/metrics lacks %q", want)
+			family, _, _ := strings.Cut(want, "{")
+			family, _, _ = strings.Cut(family, " ")
+			t.Errorf("/metrics lacks %q; it has:\n%s", want, samples(text, family))
 		}
 	}
 	if !obs.PprofBuilt && !strings.Contains(text, "gosftpd_config_last_reload_successful 0\n") {
@@ -197,6 +206,18 @@ func metric(t *testing.T, admin, series string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// samples returns the sample lines of one metric family from a /metrics
+// text, for a failure message.
+func samples(text, family string) string {
+	var b strings.Builder
+	for line := range strings.Lines(text) {
+		if name, _, _ := strings.Cut(line, " "); name == family || strings.HasPrefix(name, family+"{") {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }
 
 func waitUntil(t *testing.T, what string, cond func() bool) {
