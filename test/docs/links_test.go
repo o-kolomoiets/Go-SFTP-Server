@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package docs
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode"
+)
+
+var (
+	codeBlock = regexp.MustCompile("(?s)```.*?```")
+	codeSpan  = regexp.MustCompile("`[^`\n]*`")
+	heading   = regexp.MustCompile(`(?m)^#{1,6} (.+)$`)
+	mdLink    = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	// linkTarget matches the target of a Markdown link or image and of an
+	// href or src attribute.
+	linkTarget = regexp.MustCompile(`\]\(([^)\s]+)\)|(?:href|src)="([^"]+)"`)
+)
+
+// anchors returns the anchors that GitHub gives the headings of a page: in
+// lower case, without punctuation, with a hyphen for each space, and with
+// -1, -2 and so on after the first heading of the same name.
+func anchors(page string) map[string]bool {
+	out, seen := map[string]bool{}, map[string]int{}
+	for _, m := range heading.FindAllStringSubmatch(codeBlock.ReplaceAllString(page, ""), -1) {
+		text := mdLink.ReplaceAllString(m[1], "$1")
+		slug := strings.Map(func(r rune) rune {
+			switch {
+			case r == ' ':
+				return '-'
+			case r == '-', r == '_', unicode.IsLetter(r), unicode.IsDigit(r):
+				return unicode.ToLower(r)
+			}
+			return -1
+		}, strings.TrimSpace(text))
+		if n := seen[slug]; n > 0 {
+			out[slug+"-"+strconv.Itoa(n)] = true
+		} else {
+			out[slug] = true
+		}
+		seen[slug]++
+	}
+	return out
+}
+
+func TestAnchors(t *testing.T) {
+	t.Parallel()
+	got := anchors("# A `serve` flag: --dir\n```sh\n# not a heading\n```\n## [0.5.0] - 2026-11-03\n## See [x](y.md), too\n## See x, too\n")
+	for _, want := range []string{"a-serve-flag---dir", "050---2026-11-03", "see-x-too", "see-x-too-1"} {
+		if !got[want] {
+			t.Errorf("no anchor %q in %v", want, got)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("got %d anchors: %v", len(got), got)
+	}
+}
+
+// TestDocLinks checks that every link within the repository, in the
+// Markdown files of its root and of docs/, leads to a file that exists and,
+// with a fragment, to a heading of that page. Links to other sites are not
+// checked: the documentation checklist has them read by a person.
+func TestDocLinks(t *testing.T) {
+	t.Parallel()
+	pages, err := filepath.Glob(filepath.Join(root, "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(filepath.Join(root, "docs"), func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".md") {
+			pages = append(pages, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]map[string]bool{}
+	checked := 0
+	for _, page := range pages {
+		b, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := codeSpan.ReplaceAllString(codeBlock.ReplaceAllString(string(b), ""), "")
+		for _, m := range linkTarget.FindAllStringSubmatch(text, -1) {
+			link := m[1] + m[2]
+			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
+				continue
+			}
+			checked++
+			path, fragment, _ := strings.Cut(link, "#")
+			target := page
+			if path != "" {
+				target = filepath.Join(filepath.Dir(page), filepath.FromSlash(path))
+			}
+			if _, err := os.Stat(target); err != nil {
+				t.Errorf("%s links to %s: %v", page, link, err)
+				continue
+			}
+			if fragment == "" || !strings.HasSuffix(target, ".md") {
+				continue
+			}
+			if known[target] == nil {
+				b, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				known[target] = anchors(string(b))
+			}
+			if !known[target][fragment] {
+				t.Errorf("%s links to %s, but that page has no such heading", page, link)
+			}
+		}
+	}
+	if checked < 200 {
+		t.Errorf("only %d links checked: the pattern no longer matches them", checked)
+	}
+}

@@ -12,6 +12,8 @@ the [server packages](install.md) instead.
 
 - [Install](#install): Linux, macOS
 - [Share a folder](#share-a-folder)
+- [What the other person does](#what-the-other-person-does)
+- [People on another network](#people-on-another-network)
 - [People and folders](#people-and-folders)
 - [Activity](#activity)
 - [Stop sharing](#stop-sharing)
@@ -106,9 +108,10 @@ external disk, macOS asks once whether the app may access it.
    files; **Read only** lets them only download.
 2. Under **People**, give the person a **Name**, and how they sign in:
    - a **Password**: type one, or **Generate…** a strong one. Send it to
-     them by another way than the connection details.
-   - their **Public key**, the line of their `.pub` file, such as
-     `ssh-ed25519 AAAA… partner`. Never accept a private key.
+     them by another way than the connection details, such as by phone.
+   - their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
+     which they [make and send you](#a-key-instead-of-a-password). Never
+     accept a private key.
 3. Under **Server**, the **Port** is 2022 unless you change it, and **When
    an upload has the name of an existing file** says what happens then:
    keep both (the new file gets another name, the default), refuse the
@@ -120,20 +123,93 @@ external disk, macOS asks once whether the app may access it.
 
 The **Connection details** are what the person needs: the host, the port,
 their user name and the command for OpenSSH's `sftp`. **Copy** puts one on
-the clipboard. Send the **Host key fingerprint** with them: the first time
-the person connects, their program shows the server's fingerprint, and
-they compare it, so they know they reached your computer and nobody in
-between. The **known_hosts line** does the same for OpenSSH clients
-without asking.
+the clipboard. Send the **Host key fingerprint** with them: it lets them
+check that they reached your computer and nobody in between. The
+**known_hosts line** does the same for OpenSSH clients without asking.
 
-People connect with any SFTP program: FileZilla, WinSCP, Cyberduck, or
-`sftp -P 2022 partner@HOST`. A person with one folder sees its files at
-the top; a person with several sees each folder as a directory of that
-name.
+At the bottom, the window shows this computer's addresses. People on the
+same network use one of them as the host, or the host name. For everyone
+else, see [People on another network](#people-on-another-network).
 
-The window shows this computer's addresses. People on the same network
-use one of them, or the host name. From the internet, your router has to
-forward the port to this computer, and your firewall has to let it in.
+Sharing goes on while the window is open and the computer is awake: for a
+long upload, turn automatic sleep off.
+
+## What the other person does
+
+They need a program that speaks SFTP, such as
+[WinSCP](https://winscp.net) on Windows, [Cyberduck](https://cyberduck.io)
+on macOS or [FileZilla](https://filezilla-project.org) on Windows, macOS
+and Linux. In it they make a new connection and fill in what you sent:
+
+| In their program | What goes there |
+|---|---|
+| Protocol | **SFTP**. Not FTP or FTPS: those are something else |
+| Host or server | The **Host**, or the address of this computer that they can reach |
+| Port | The **Port**, 2022: SFTP programs start with 22 |
+| User name | The **User** |
+| Password or key file | The password, or their own private key |
+
+The first time, the program says that it does not know this server and
+shows the fingerprint of its key, which begins with `SHA256:`. They compare
+it with the **Host key fingerprint** you sent, and go on only when the two
+are the same. Later the program checks it by itself, and warns when the key
+is another one.
+
+Then the shared folder is open, and they drag files into it. A person with
+one folder sees its files at the top; a person with several sees each
+folder as a directory of that name. Someone who may only upload sees the
+names of the files but cannot open them, and a second upload of the same
+name arrives next to the first, as `report (1).pdf`, unless you chose
+something else in step 3.
+
+In a terminal the **Command** does the same:
+`sftp -P 2022 partner@HOST`, then `put report.pdf`. OpenSSH's `sftp` comes
+with macOS, Windows 10 and later, and most Linux systems.
+
+### A key instead of a password
+
+With a key there is no password to send, guess or leak. The person makes a
+pair of files once, in a terminal (**Terminal** on macOS, **PowerShell** on
+Windows):
+
+```sh
+ssh-keygen -t ed25519
+```
+
+They keep `id_ed25519`, the private key, to themselves and give its place to
+their SFTP program. They send you `id_ed25519.pub`: its one line is what
+goes into **Public key**.
+
+## People on another network
+
+Someone who is not on your network comes in through your router:
+
+1. **Forward the port.** In the router's settings, look for *Port
+   forwarding*, *NAT* or *Virtual servers*, and send TCP port 2022 to this
+   computer's address, port 2022. Have the router always give this computer
+   the same address (often called a *DHCP reservation*), or the rule points
+   nowhere one day.
+2. **Let the port through this computer's firewall**, as on
+   [your own network](#people-cannot-connect).
+3. **Send your public address as the host.** The router's status page
+   shows it, as the WAN or internet address. It may change from time to
+   time; a dynamic DNS name, which many routers can set up, follows it.
+4. **They compare the fingerprint,** which is the same for every address.
+   The known_hosts line and the command name the host as your own network
+   knows it.
+5. **Try it from outside,** for example with a laptop on a phone's hotspot.
+
+If the router's WAN address is not the address that a "what is my IP" site
+shows, your provider puts several customers behind one address, and
+forwarding a port cannot work. Ask the provider for a public address of your
+own, or join both computers in a VPN, such as WireGuard or Tailscale, and
+use this computer's address there as the host.
+
+A port open to the internet is tried by strangers. Without a name and its
+password or key they do not get in, and 10 failed logins within 10 minutes
+block their address for 30 minutes. Still, use keys or generated passwords,
+give each person only the access they need, and stop sharing when the files
+have arrived.
 
 ## People and folders
 
@@ -225,10 +301,6 @@ about.
   choose another port."**: another program, perhaps another SFTP server,
   listens on that port.
   Choose another **Port** and **Start sharing** again.
-- **People cannot connect**: check the host or address and port they use,
-  the firewall (on macOS, the prompt above; in System Settings, Network,
-  Firewall), and on Linux that no firewall drops the port (`sudo ufw allow
-  2022/tcp` on Ubuntu with ufw).
 - **macOS says the app is damaged or cannot be opened**: download the
   `.dmg` again and check it against `checksums.txt`, then follow the steps
   under [macOS](#macos).
@@ -239,6 +311,35 @@ about.
   gosftpd's full output below the message; the
   [operations guide](operations.md) and the
   [configuration reference](configuration.md) explain them.
+
+### People cannot connect
+
+What their program says tells you where to look. **"Connection refused"** or
+**"timed out"** means that they did not reach gosftpd:
+
+1. The bottom of the window says **Sharing on port …**. If not, press
+   **Start sharing**.
+2. They use the right port: 2022, not 22.
+3. They use an address that leads to this computer. On your own network,
+   take one of the addresses from the bottom of the window: the host name
+   does not work from every device. From elsewhere, see
+   [People on another network](#people-on-another-network).
+4. This computer's firewall lets the port in:
+   - **macOS:** in System Settings, Network, Firewall, the firewall is off or
+     its options allow gosftpd.
+   - **Ubuntu:** when `sudo ufw status` says active, run
+     `sudo ufw allow 2022/tcp`.
+   - **Fedora Workstation** lets ports above 1024 in. **Fedora Server, Rocky
+     Linux, AlmaLinux and RHEL** do not: run
+     `sudo firewall-cmd --permanent --add-port=2022/tcp`, then
+     `sudo firewall-cmd --reload`.
+   - **Debian and Arch Linux** have no firewall unless you set one up.
+
+**"Permission denied"**, **"authentication failed"** or a connection that
+closes at once means that they did reach it: the user name, the password or
+the key is not the one in the window, you disabled the person, or their
+address is blocked for 30 minutes after 10 failed logins. The app then lists
+a warning under **Activity**.
 
 The app is new in v0.6.0. Report what does not work as you expected in
 [an issue](https://github.com/o-kolomoiets/go-sftp-server/issues).
