@@ -737,6 +737,12 @@ In all four:
     unless `checksums.txt` names every expected GUI file, and unless the
     draft holds exactly these files (`gh release download` of
     `gosftpd-gui*` and `qtbase-everywhere-src-*`, compared by SHA-256).
+  - A file name has only letters, digits, `.`, `_` and `-`. GitHub
+    stores a release's file with `.` for a `~`, which nfpm writes into a
+    pre-release's deb and rpm names, so `packaging/gui/build.sh` renames
+    those: `gosftpd-gui_0.6.0.rc.2-1_amd64.deb` has the version
+    `0.6.0~rc.2`. Without that, `v0.6.0-rc.1`'s draft held names that
+    `checksums.txt` did not list, and the release job stopped there.
   - The existing attestation step covers them through `checksums.txt`.
   - Not checked, by design: gosftpd-gui itself, the packages' other files
     and the SBOMs come from the GUI job as it wrote them.
