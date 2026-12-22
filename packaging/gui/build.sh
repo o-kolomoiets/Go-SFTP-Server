@@ -2,10 +2,14 @@
 # Builds the Linux packages of gosftpd-gui into out/gui (make gui-packages;
 # ADR 0013, "Packaging and signing"):
 #
-#   gosftpd-gui_VERSION_amd64.deb          Debian 12 and later, Ubuntu 24.04
+#   gosftpd-gui_VERSION-1_amd64.deb        Debian 12 and later, Ubuntu 24.04
 #   gosftpd-gui-VERSION-1.fc44.x86_64.rpm  Fedora 44 and later
 #   gosftpd-gui-VERSION-1.el9.x86_64.rpm   EL 9 with EPEL (Qt 6 is in EPEL)
 #   gosftpd-gui-VERSION-1-x86_64.pkg.tar.zst  Arch Linux
+#
+# A pre-release's deb and rpm have "." in their names where their version
+# has "~" (0.6.0.rc.2 for 0.6.0~rc.2): GitHub stores a release's file that
+# way, and checksums.txt must list the names that users download.
 #
 # Each package carries gosftpd, built here as GoReleaser builds it, so that
 # the release can compare it with dist/'s byte for byte. The GUI binaries
@@ -226,4 +230,9 @@ package deb debian 1
 package archlinux debian 1
 package rpm fedora 1.fc$FEDORA_RELEASE
 package rpm el9 1.el9
+for f in "$out"/*~*; do
+	[ -e "$f" ] || continue
+	name=${f##*/}
+	mv -- "$f" "$out/${name//\~/.}"
+done
 (cd "$out" && files=(*) && sha256sum -- "${files[@]}" | tee SHA256SUMS)

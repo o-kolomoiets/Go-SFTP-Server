@@ -74,9 +74,10 @@ func qtVersion(t *testing.T) string {
 }
 
 // guiFiles are the files of the gui-linux and gui-macos jobs' artifacts
-// for a version (the tag without "v") whose deb, rpm and Arch versions are
-// deb, rpm and arch: the packages as nfpm names them, the .dmg, an SBOM of
-// each, and qtbase's source.
+// for a version (the tag without "v") that the names of the deb, the rpms
+// and the Arch package give as deb, rpm and arch: the packages as
+// packaging/gui/build.sh names them, the .dmg, an SBOM of each, and
+// qtbase's source.
 func guiFiles(t *testing.T, version, deb, rpm, arch string) []string {
 	t.Helper()
 	fc := fedoraRelease(t)
@@ -133,11 +134,11 @@ func TestReleaseGUICheck(t *testing.T) {
 		tag, deb, rpm, arch string
 	}{
 		{tag: "v0.6.0", deb: "0.6.0", rpm: "0.6.0", arch: "0.6.0"},
-		// A pre-release sorts below its final: after "~" in deb and rpm,
-		// and in Arch with the epoch nfpm writes.
-		{tag: "v0.6.0-rc.1", deb: "0.6.0~rc.1", rpm: "0.6.0~rc.1", arch: "0.6.0rc.1"},
+		// The deb's and the rpms' versions have "~" before a pre-release,
+		// their file names "."; see TestReleaseGUINames.
+		{tag: "v0.6.0-rc.1", deb: "0.6.0.rc.1", rpm: "0.6.0.rc.1", arch: "0.6.0rc.1"},
 		// rpm and Arch versions have no "-".
-		{tag: "v1.2.3-beta.2-x", deb: "1.2.3~beta.2-x", rpm: "1.2.3~beta.2_x", arch: "1.2.3beta.2_x"},
+		{tag: "v1.2.3-beta.2-x", deb: "1.2.3.beta.2-x", rpm: "1.2.3.beta.2_x", arch: "1.2.3beta.2_x"},
 	} {
 		t.Run(tt.tag, func(t *testing.T) {
 			t.Parallel()
@@ -161,6 +162,46 @@ func TestReleaseGUICheck(t *testing.T) {
 				t.Errorf("standard output: %q", got.stdout)
 			}
 		})
+	}
+}
+
+// TestReleaseGUINames: GitHub stores a release's file under its name with
+// "." for a character such as "~". nfpm puts a "~" into a pre-release's deb
+// and rpm names, and v0.6.0-rc.1's draft then held files that checksums.txt
+// did not list. So packaging/gui/build.sh renames them, and the release
+// takes no package under nfpm's own name.
+func TestReleaseGUINames(t *testing.T) {
+	t.Parallel()
+	nfpm := guiFiles(t, "0.6.0-rc.1", "0.6.0~rc.1", "0.6.0~rc.1", "0.6.0rc.1")
+	linux, macos := writeArtifacts(t, nfpm)
+	got := releaseGUI(t, "check", linux, macos, filepath.Join(t.TempDir(), "gui"), "v0.6.0-rc.1")
+	if want := "gosftpd-gui_0.6.0~rc.1-1_amd64.deb: an unexpected file"; got.code != 1 || !strings.Contains(got.stderr, want) {
+		t.Errorf("release-gui.sh check = exit %d, stderr:\n%s\nwant exit 1 and %q", got.code, got.stderr, want)
+	}
+
+	// build.sh's renaming, run on nfpm's names.
+	script, err := os.ReadFile(filepath.Join(root, "packaging", "gui", "build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := regexp.MustCompile(`(?m)^for f in "\$out"/\*~\*; do\n(?:\t.*\n)+done\n`).Find(script)
+	if loop == nil {
+		t.Fatal("packaging/gui/build.sh does not rename the packages with a ~ in their names")
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "-euc", string(loop))
+	cmd.Env = append(os.Environ(), "out="+linux)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build.sh's renaming: %v\n%s", err, out)
+	}
+	out := filepath.Join(t.TempDir(), "gui")
+	if got := releaseGUI(t, "check", linux, macos, out, "v0.6.0-rc.1"); got.code != 0 {
+		t.Fatalf("release-gui.sh check after build.sh's renaming = exit %d: %s", got.code, got.stderr)
+	}
+	kept := regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	for _, name := range tree(t, out) {
+		if !kept.MatchString(name) {
+			t.Errorf("%s: GitHub would store the file under another name", name)
+		}
 	}
 }
 
@@ -225,7 +266,7 @@ func TestReleaseGUICheckRefuses(t *testing.T) {
 	}
 	t.Run("the files of another tag", func(t *testing.T) {
 		t.Parallel()
-		linux, macos := writeArtifacts(t, guiFiles(t, "0.6.0-rc.1", "0.6.0~rc.1", "0.6.0~rc.1", "0.6.0rc.1"))
+		linux, macos := writeArtifacts(t, guiFiles(t, "0.6.0-rc.1", "0.6.0.rc.1", "0.6.0.rc.1", "0.6.0rc.1"))
 		got := releaseGUI(t, "check", linux, macos, filepath.Join(t.TempDir(), "gui"), "v0.6.0")
 		if got.code != 1 || !strings.Contains(got.stderr, "release-gui.sh: "+deb+" is missing") ||
 			!strings.Contains(got.stderr, "release-gui.sh: "+dmg+" is missing") {

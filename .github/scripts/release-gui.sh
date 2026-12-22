@@ -53,10 +53,12 @@ qt_version() {
 }
 
 # names TAG linux|macos: the file names of TAG's GUI files of gui-linux or
-# gui-macos, one per line: the packages as nfpm writes the version into
-# each format (a pre-release after "~" in deb and rpm, with "_" for "-" in
-# rpm, and right after the version in Arch), or the .dmg; the SBOM of
-# each; and, for macos, qtbase's source.
+# gui-macos, one per line: the packages as packaging/gui/build.sh names
+# them (a pre-release after "." in deb and rpm, whose versions have "~"
+# there, with "_" for "-" in rpm, and right after the version in Arch), or
+# the .dmg; the SBOM of each; and, for macos, qtbase's source. Only
+# letters, digits, ".", "_" and "-": GitHub stores a release's file with
+# "." for a "~", under a name that checksums.txt would not list.
 names() {
 	local tag=$1 job=$2 fedora qt version base pre
 	if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -75,7 +77,7 @@ names() {
 	pre=${pre#-}
 	local deb=$base rpm=$base arch=$base
 	if [ -n "$pre" ]; then
-		deb=$base~$pre rpm=$base~${pre//-/_} arch=$base${pre//-/_}
+		deb=$base.$pre rpm=$base.${pre//-/_} arch=$base${pre//-/_}
 	fi
 	local p
 	if [ "$job" = linux ]; then
