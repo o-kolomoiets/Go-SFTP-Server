@@ -30,7 +30,7 @@ Incompatible changes are prefixed with **BREAKING:**.
   [docs/development.md](docs/development.md) how to build and test it, and
   what CI runs.
 
-For the coming desktop GUI, `gosftpd-gui`, which runs gosftpd as a child
+For the new desktop app, `gosftpd-gui`, which runs gosftpd as a child
 process and changes the configuration only through its commands
 ([ADR 0013](docs/adr/0013-desktop-gui.md)):
 
@@ -61,8 +61,9 @@ process and changes the configuration only through its commands
   users, and the part of the configuration the GUI reads, as JSON. No
   password hash, key or webhook URL is printed.
 - `gosftpd-gui` itself, in the `gui/` module, with its first screen,
-  "Share a folder" (built from source for now with `make gui`, which
-  needs the Qt 6 development files; packages come with v0.6.0):
+  "Share a folder" (the release has packages for Linux and an app for
+  macOS; `make gui` builds it from source with the Qt 6 development
+  files):
   - choose one or more folders, each one that people may upload to or
     only read;
   - add a person with a password, typed or generated and shown once, or

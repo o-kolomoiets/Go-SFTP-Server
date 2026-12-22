@@ -162,6 +162,9 @@ The other workflows:
 - A change updates the documentation it touches, `CHANGELOG.md`
   (Unreleased) and the log in `TASKS.md`; a decision that others will ask
   about gets an ADR in `docs/adr/`.
+- At a milestone, a release candidate or a big feature, the whole
+  documentation gets a full update: README, GIFs, screenshots and every
+  page, as [docs-checklist.md](docs-checklist.md) describes.
 - Each `.go` file starts with `// SPDX-License-Identifier: Apache-2.0`.
 - Pull request titles follow Conventional Commits (`feat:`, `fix:`,
   `docs:`, `test:` …), as CONTRIBUTING.md asks.
