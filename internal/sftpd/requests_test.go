@@ -49,7 +49,7 @@ func roundTrips(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger
 	h := New(s, al, slog.New(slog.DiscardHandler), nil, 8)
 	in, client := io.Pipe()
 	resp, out := io.Pipe()
-	rs := sftp.NewRequestServer(NewGate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
+	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
 	go func() {
 		_ = rs.Serve()
 		_ = out.Close()

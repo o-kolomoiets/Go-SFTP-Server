@@ -134,7 +134,7 @@ where it cannot, raise `max_connections_per_ip` and add it to
 | `max_connections_per_ip` | `16` | Open connections from one IPv4 address or one IPv6 /64 (1–100000). Each `rclone --transfers`/`--checkers` worker is a connection. |
 | `max_preauth_connections` | `64` | Connections that have not logged in yet (1–10000), like sshd's `MaxStartups`. |
 | `max_sessions_per_conn` | `4` | SFTP sessions (channels) per SSH connection (1–64). |
-| `max_open_handles` | `64` | Open files and directories per SFTP session (1–4096). |
+| `max_open_handles` | `64` | Open files and directories per SFTP session (1–4096). gosftpd tells clients this limit (`limits@openssh.com`), and OpenSSH's `sftp` without `-R` then keeps at most as many requests in flight (and at most its default of 64): a value under 64 slows its transfers. |
 | `max_auth_tries` | `6` | Authentication attempts per connection (1–20). Keys that a client offers and the server refuses, as an SSH agent tries its keys, count only once there have been this many of them; lower values still cut off agents that offer many keys. |
 
 ## `[auth]`

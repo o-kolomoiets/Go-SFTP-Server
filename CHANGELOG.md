@@ -140,6 +140,16 @@ process and changes the configuration only through its commands
 
 ### Changed
 
+- OpenSSH's `sftp` uploads to gosftpd in requests of 255 KiB instead of
+  32 KiB without `-B`: gosftpd answers `limits@openssh.com`
+  ([ADR 0004](docs/adr/0004-limits-extension.md)), as OpenSSH's own server
+  does, with WRITEs of up to 261 120 bytes, READs of 32 KiB and the
+  session's `max_open_handles`. With `aes128-gcm@openssh.com`, a 1 GiB
+  upload went from 289 to 466 MiB/s with 37% less CPU time; 32 uploads at
+  once took about 2 MiB more memory each. OpenSSH's `sftp` without `-R`
+  also keeps at most `max_open_handles` requests in flight, so a value
+  under 64 slows its transfers.
+
 - `gosftpd init --force` checks the new file with the users it includes,
   as `config validate --check-fs` does, and writes it only if it is
   valid; otherwise it prints the problems, exits with 2 and leaves the

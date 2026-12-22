@@ -952,7 +952,7 @@ func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, pr
 
 	h := sftpd.New(vs, al, log, s.metrics, sn.cfg.MaxOpenHandles)
 	h.SetHooks(s.hooks, connID)
-	rs := sftp.NewRequestServer(sftpd.NewGate(ch), h.Handlers(), sftp.WithStartDirectory("/"))
+	rs := sftp.NewRequestServer(h.Gate(ch), h.Handlers(), sftp.WithStartDirectory("/"))
 	err := rs.Serve()
 
 	// The client may still be waiting for a host key proof; it would not

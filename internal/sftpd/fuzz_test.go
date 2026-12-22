@@ -92,7 +92,7 @@ func serve(t *testing.T, h *Handler, data []byte) []byte {
 		b, _ := io.ReadAll(resp)
 		answers <- b
 	}()
-	rs := sftp.NewRequestServer(NewGate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
+	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -211,6 +211,18 @@ func FuzzRequestServer(f *testing.F) {
 		pkt(fxpWrite, uint32(6), "1", uint64(0), "x"),
 		pkt(fxpClose, uint32(7), "1"),
 		pkt(fxpRead, uint32(8), "1", uint64(0), uint32(8)),
+	))
+
+	// The gate answers limits@openssh.com in place of pkg/sftp's refusal,
+	// in the request's turn among others.
+	f.Add(byte(0), seq(
+		pkt(fxpExtended, uint32(1), "limits@openssh.com"),
+		pkt(fxpOpen, uint32(2), "a.txt", uint32(read), noAttrs),
+		pkt(fxpExtended, uint32(3), "limits@openssh.com", "more"),
+		pkt(fxpRead, uint32(4), "1", uint64(0), uint32(8)),
+		pkt(fxpInit, uint32(3)),
+		pkt(fxpExtended, uint32(5), "limits@openssh.co"),
+		pkt(fxpClose, uint32(6), "1"),
 	))
 
 	metrics := obs.NewMetrics("fuzz") // every path counts without a panic

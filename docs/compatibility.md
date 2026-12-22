@@ -225,6 +225,9 @@ receiver sees:
 
 - **SFTP:** gosftpd speaks SFTP version 3 on the `sftp` subsystem. It
   advertises these extensions:
+  - `limits@openssh.com`, whose answer may change between versions: a
+    WRITE of up to 261 120 bytes of data, a READ answered with up to
+    32 KiB, and the session's limit of open handles;
   - `posix-rename@openssh.com`;
   - `statvfs@openssh.com`, on Linux, macOS and FreeBSD.
 - **SSH:** its identification string is `SSH-2.0-gosftpd`, without a

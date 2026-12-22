@@ -1,6 +1,6 @@
 # ADR 0004: `limits@openssh.com`
 
-- **Status:** accepted, 2026-10-09
+- **Status:** accepted, 2026-10-09; revisited 2026-12-15 and 2026-12-22 (the gate answers the extension)
 - **Context:** OpenSSH `sftp` (8.6 and newer) asks the server for
   `limits@openssh.com` and, when the server answers, sizes its reads and
   writes by the answer: up to 261 120 bytes against OpenSSH's own
@@ -68,3 +68,54 @@ extension might help some uploads with `sftp`'s defaults, while most of the
 gap to OpenSSH is in the cost per SSH packet and per request. The decision
 stands for now; whether that gain for uploads is worth protocol code of our
 own is weighed in M6-09 (TASKS.md), after the cheaper fixes.
+
+## Revisited: the gate answers it (2026-12-22)
+
+After the cheaper fixes of M6-09, the benchmarks of 2026-12-22
+([benchmarks.md](../benchmarks.md)) still showed the gain for uploads:
+with `aes128-gcm@openssh.com`, 61% more throughput in (c) than in (b) on
+the cloud VM and 34% on a GitHub-hosted runner, where (c) reached 98% of
+OpenSSH. Downloads gained 7% at most, as `pkg/sftp` answers a READ with at
+most its `maxTxPacket`, 32 KiB, whatever the client asks for.
+`pkg/sftp` v1.13.13 still neither offers nor answers the extension.
+
+**Decision:** the gate option, for writes only.
+
+- `internal/sftpd.Gate` adds `limits@openssh.com` (version `1`) to the
+  extensions of VERSION. It passes the request on to `pkg/sftp`, which
+  refuses it (`SSH_FX_OP_UNSUPPORTED`), and writes its own answer in place
+  of the refusal: `pkg/sftp` answers in request order, which the gate
+  already counts, so the answer comes in the request's turn.
+- The answer: packets of up to 256 KiB, READs of 32 KiB (`pkg/sftp`'s
+  answer, unchanged), WRITEs of 261 120 bytes (as OpenSSH's own server),
+  and the session's `max_open_handles`, which OpenSSH's `sftp` without
+  `-R` also takes as its limit of requests in flight.
+- Responses the gate does not change pass in the writes `pkg/sftp` made,
+  without a copy.
+
+**Measured** (the cloud VM, 5 runs, raw data in
+`docs/benchmarks/2026-12-22-cloud-vm-limits/`): uploads with `sftp`'s
+defaults went from 289 to 466 MiB/s with `aes128-gcm@openssh.com` (from
+50% to 73% of OpenSSH), with 37% less CPU time; with
+`chacha20-poly1305@openssh.com` and for downloads, within the spread. W4's
+32 uploads at once went from 532 to 677 MiB/s with 24% less CPU time.
+
+**Memory.** A WRITE now holds up to 255 KiB instead of 32 KiB while it
+waits in `pkg/sftp`'s queues: about 25 requests per session (two queues
+of 8 and 8 workers), so up to about 6.4 MiB instead of 0.8 MiB; the SSH
+channel's window (2 MiB) bounds what the client sends beyond them. W4's
+peak went from 171 to 237 MiB, about 2 MiB per upload, still under
+OpenSSH's 245 MiB.
+
+**Consequences.**
+
+- Protocol code of our own on the pre-handler path, as the options above
+  feared. Tests: the answer among requests sent without waiting and next
+  to an extension `pkg/sftp` refuses, every split of the responses into
+  writes, the session's handle limit, no copy of unchanged responses, a
+  fuzz seed, and `test/interop/run.sh`, which checks that OpenSSH 9.6 and
+  10.6 size their requests by the answer.
+- If `pkg/sftp` comes to offer the extension, `TestGateLimits` fails (the
+  name would be listed twice), and the gate's part goes.
+- Larger READs stay open: they would cost up to 255 KiB per READ in
+  flight for downloads that did not gain in the measurements.

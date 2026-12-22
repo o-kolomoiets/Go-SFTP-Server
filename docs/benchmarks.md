@@ -10,7 +10,7 @@ promise for others.
 
 | Workload | What |
 |---|---|
-| W1 | Upload and download of one 1 GiB file, with `aes128-gcm@openssh.com` and `chacha20-poly1305@openssh.com`, in three client settings: (a) `sftp`'s defaults, (b) `-B 32768 -R 64`, (c) `-B 261120 -R 64`. With (a), `sftp` asks the server for `limits@openssh.com`: `internal-sftp` answers, gosftpd does not ([ADR 0004](adr/0004-limits-extension.md)) |
+| W1 | Upload and download of one 1 GiB file, with `aes128-gcm@openssh.com` and `chacha20-poly1305@openssh.com`, in three client settings: (a) `sftp`'s defaults, (b) `-B 32768 -R 64`, (c) `-B 261120 -R 64`. With (a), `sftp` asks the server for `limits@openssh.com` and sizes its requests by the answer; gosftpd answers it, for uploads, since the run of the last results section ([ADR 0004](adr/0004-limits-extension.md)) |
 | W2 | 10 000 files of 4 KiB with `put -r` |
 | W3 | `ls -l` of a directory with 100 000 entries |
 | W4 | 32 clients at once, each uploading a 50 MiB file, then each downloading it |
@@ -207,13 +207,39 @@ and `-B 261120 -R 64`, and W2.
 - **Handing requests between goroutines.** `pkg/sftp` passes every request
   to a worker goroutine and its answer back; waking goroutines took about a
   quarter of W2's CPU.
-- **Larger requests** (`limits@openssh.com`, ADR 0004). With `aes128-gcm`,
-  uploads in (c) were 61% faster than in (b) here, as before; downloads
-  7%, because `pkg/sftp` answers a READ with at most 32 KiB, whatever the
-  client asks for. With `chacha20-poly1305`, neither. OpenSSH with its
-  defaults (a), where `sftp` uses the extension, was not faster than (b).
-  Whether gosftpd answers the extension is the next part of M6-09 in
-  [TASKS.md](../TASKS.md).
+- **Larger reads.** `pkg/sftp` answers a READ with at most 32 KiB,
+  whatever the client asks for, and so does gosftpd's answer to
+  `limits@openssh.com`: in the measurements above, downloads in (c) were
+  at most 7% faster than in (b), and larger READs would hold up to 255 KiB
+  each while in flight.
+
+## Larger writes: `limits@openssh.com`, 2026-12-22
+
+With `aes128-gcm`, uploads in (c) were 61% faster than in (b) on the cloud
+VM, as on 2026-12-15, and 34% on the GitHub-hosted runner; with
+`chacha20-poly1305` they were not. `sftp` with its defaults (a) asks the
+server for `limits@openssh.com` and sizes its requests by the answer,
+which gosftpd now gives ([ADR 0004](adr/0004-limits-extension.md)):
+WRITEs of up to 261 120 bytes, as OpenSSH's own server, and READs of 32
+KiB. Measured on the cloud VM with W1 and W4, 5 runs, against the run of
+2026-12-22 above (raw data:
+[results.csv](benchmarks/2026-12-22-cloud-vm-limits/results.csv)):
+
+| Measurement, gosftpd | Before | With the answer |
+|---|---|---|
+| W1 upload, `aes128-gcm`, (a): MiB/s (against OpenSSH) | 289.0 (0.50) | 465.5 (0.73) |
+| W1 upload, `aes128-gcm`, (a): CPU s | 5.12 | 3.22 |
+| W1 upload, `chacha20-poly1305`, (a): MiB/s | 231.3 | 207.9 |
+| W1 downloads, (a): MiB/s | 388.4, 241.0 | 400.6, 223.3 |
+| W4, 32 uploads: MiB/s (against OpenSSH) | 531.6 (1.74) | 676.5 (2.35) |
+| W4, 32 uploads: CPU s | 4.75 | 3.60 |
+| W4, 32 uploads: memory, MiB (lowest–highest run) | 170.6 (157.5–181.0) | 236.7 (188.0–301.7) |
+
+The `chacha20-poly1305` uploads and the downloads are within the spread
+(up to 33% for the time here). A WRITE now holds up to 255 KiB while it
+waits in `pkg/sftp`'s queues, so the 32 uploads at once took about 2 MiB
+more each, still less than OpenSSH's 245 MiB; the downloads of W4, right
+after them, start with that memory too.
 
 ## Running them
 
