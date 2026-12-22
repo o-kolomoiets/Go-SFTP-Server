@@ -173,6 +173,19 @@ process and changes the configuration only through its commands
   `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
   `internal/auth`.
 
+- Faster with many small files, lighter with large directories. Once a
+  user had 4096 recorded uploads of their own, every new file scanned the
+  whole record for the oldest entry: 12% of the CPU time of uploading
+  10 000 files of 4 KiB. That record and the one of stat redirects now find
+  it at once, and the upload takes 25% less CPU time. A directory listing no
+  longer keeps the entries it has sent until the client closes it: listing
+  100 000 entries took 58 MiB, now 19 MiB, which the idle process kept too.
+  [docs/benchmarks.md](docs/benchmarks.md) has the new measurements.
+
+- The on-demand Bench workflow runs on GitHub's runners: gosftpd had
+  refused the client key there, as a file owned by another user, and
+  exited.
+
 ### Security
 
 Found by the self-assessment against the security checklist (ROADMAP §7.2).

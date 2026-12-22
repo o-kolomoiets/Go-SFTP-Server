@@ -1,0 +1,9 @@
+date: 2026-12-22T16:03:11Z
+gosftpd: bench-d7881bd, go version go1.27.5 linux/amd64
+openssh-server: 1:10.0p1-7+deb13u4
+openssh-client: 1:10.0p1-7+deb13u4
+cpu: Intel(R) Xeon(R) 6975P-C, 4 CPUs
+memory: 15.3 GiB
+kernel: Linux 7.0.0-1018-aws
+docker: 28.0.4, cgroup v2
+runs: 5, workloads: w1 w2 w3 w4, W1 file: 1024 MiB
