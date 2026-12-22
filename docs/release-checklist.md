@@ -30,6 +30,9 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    own takes the `Unreleased` entries as its notes, which must not be
    empty then. Merge the change through a pull request: the draft's notes
    are that section, as `.github/scripts/release-notes.sh` extracts it.
+   A stable version also needs its full documentation update merged
+   ([docs-checklist.md](docs-checklist.md)); the first release candidate
+   makes it due.
 4. Locally on the merged `main`, with GoReleaser v2.19.0 (the version
    `release.yml` names), syft and a Docker daemon with buildx:
 
