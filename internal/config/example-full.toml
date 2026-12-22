@@ -92,7 +92,7 @@ access = { public = "read", inbox = "upload", home = "full" }
 [users.partner-acme]
 authorized_keys = ["<paste the partner's public key>"]
 password_hash = ""                      # from 'gosftpd user hash-password'; needs "password" in auth.methods
-expires = 2026-12-31T23:59:59Z
+expires = 2027-12-31T23:59:59Z
 disabled = false
 access = { inbox = "list,write" }
 

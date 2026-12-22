@@ -351,7 +351,7 @@ same way as a wrong key.
 | `authorized_keys_file` | none | A file with more keys, read at start. |
 | `password_hash` | none | argon2id (or imported bcrypt) hash from `gosftpd user hash-password`; used only when `auth.methods` includes `password`. |
 | `allow_from` | any | Client addresses or CIDR blocks the user may log in from. |
-| `expires` | never | TOML date-time after which logins are refused, e.g. `2026-12-31T23:59:59Z`. |
+| `expires` | never | TOML date-time after which logins are refused, e.g. `2027-12-31T23:59:59Z`. |
 | `disabled` | `false` | Refuse all logins of this user. |
 | `principals` | the user name | A certificate from a trusted CA (`auth.trusted_user_ca_keys` or `trusted_user_ca_keys_file`) must carry one of these principals to log in as this user, e.g. `["alice@corp.example"]`; `[]` keeps those CAs away from the user. |
 | `access` | none | Mount name to permissions, e.g. `{ inbox = "upload", home = "full" }`. |

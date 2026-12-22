@@ -116,7 +116,7 @@ Permissions are a preset (read, upload, readwrite, full) or a list of flags
 	f.StringVar(&o.passwordHash, "password-hash", "", "password hash from 'gosftpd user hash-password'")
 	f.BoolVar(&o.passwordStdin, "password-stdin", false, "read the password from the first line of standard input, instead of --password-hash")
 	f.StringArrayVar(&o.access, "access", nil, "MOUNT=PERMISSIONS (repeatable)")
-	f.StringVar(&o.expires, "expires", "", "account expiry: a duration from now (72h) or a date (2026-12-31, RFC 3339)")
+	f.StringVar(&o.expires, "expires", "", "account expiry: a duration from now (72h) or a date (2027-12-31, RFC 3339)")
 	f.StringArrayVar(&o.allowFrom, "allow-from", nil, "allowed client address or CIDR block (repeatable)")
 	return cmd
 }
@@ -567,7 +567,7 @@ func parseExpires(s string, now time.Time) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("--expires %q: want a duration (72h) or a date (2026-12-31 or RFC 3339)", s)
+	return time.Time{}, fmt.Errorf("--expires %q: want a duration (72h) or a date (2027-12-31 or RFC 3339)", s)
 }
 
 func newUserListCmd() *cobra.Command {

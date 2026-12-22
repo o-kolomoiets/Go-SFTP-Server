@@ -4,7 +4,9 @@ package cli
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -103,6 +105,60 @@ func TestCompatibilityDocCoversCommands(t *testing.T) {
 		name, _, _ := strings.Cut(rest, "`")
 		if cell := "gosftpd " + name; !slices.Contains(paths, cell) {
 			t.Errorf("docs/compatibility.md's table names %q, which is not a command", cell)
+		}
+	}
+}
+
+// TestDocsNameEveryFlag checks that README.md or a page of docs/ (without the
+// design records) names every flag, so that a new flag comes with its
+// documentation. Cobra's own --no-descriptions, of the completion scripts,
+// is left out.
+func TestDocsNameEveryFlag(t *testing.T) {
+	t.Parallel()
+
+	var docs strings.Builder
+	add := func(path string) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs.Write(b)
+	}
+	add("../../README.md")
+	err := filepath.WalkDir("../../docs", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && d.Name() == "adr":
+			return filepath.SkipDir
+		case strings.HasSuffix(path, ".md"):
+			add(path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	surface, _ := cliSurface(NewRootCommand())
+	flags := map[string]string{} // flag → a command that has it
+	command := ""
+	for line := range strings.SplitSeq(surface, "\n") {
+		if name, ok := strings.CutPrefix(line, "  --"); ok {
+			name, _, _ = strings.Cut(name, " ")
+			flags[name] = command
+		} else if !strings.HasPrefix(line, " ") {
+			command = line
+		}
+	}
+	if len(flags) < 30 {
+		t.Fatalf("only %d flags found: %v", len(flags), flags)
+	}
+	for name, cmd := range flags {
+		if name == "no-descriptions" {
+			continue
+		}
+		if !regexp.MustCompile("--" + regexp.QuoteMeta(name) + "(?:[^a-z-]|$)").MatchString(docs.String()) {
+			t.Errorf("no page names --%s (%s)", name, cmd)
 		}
 	}
 }
