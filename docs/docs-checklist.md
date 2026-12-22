@@ -68,10 +68,13 @@ The README is for someone who decides in a minute whether to try gosftpd.
 - **Why gosftpd, Files from strangers, A partner inbox:** what gosftpd now
   does is named; each protection it claims is in
   [security.md](security.md).
+- **From your desktop, A throwaway server:** the systems the app is
+  packaged for, what its window can do, and the sample output.
 - **Proof, not promises:** each number (coverage, checks, tests,
   benchmarks) measured again, with the version it belongs to.
-- **How it compares, Client compatibility:** the other programs' columns
-  checked against their current versions; clients as in
+- **How it compares, Client compatibility:** the other programs' rows
+  checked against their current versions, in their documentation or source,
+  and the versions compared named below the table; clients as in
   [interop.md](interop.md).
 - **Install, Released and on its way, Roadmap:** what is released, what is
   only on `main`, and what comes next, as `TASKS.md` and the Releases page
@@ -135,7 +138,9 @@ its source:
 
 On every page: no feature described as coming that is there, no limit that
 is gone, the same name for the same thing everywhere, links that lead
-somewhere, and the most common task first.
+somewhere, and the most common task first. Dates in examples (`expires`, in
+the pages, `gosftpd config example --full` and `--help`) are a year ahead:
+someone copies them long after.
 
 ### 5. Check it
 
