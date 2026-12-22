@@ -11,19 +11,48 @@ import (
 
 // SFTP v3 packet types the gate looks at.
 const (
-	typeOpen     = 3
-	typeClose    = 4
-	typeRead     = 5
-	typeWrite    = 6
-	typeFstat    = 8
-	typeFsetstat = 10
-	typeOpendir  = 11
-	typeReaddir  = 12
+	typeVersion       = 2
+	typeOpen          = 3
+	typeClose         = 4
+	typeRead          = 5
+	typeWrite         = 6
+	typeFstat         = 8
+	typeFsetstat      = 10
+	typeOpendir       = 11
+	typeReaddir       = 12
+	typeExtended      = 200
+	typeExtendedReply = 201
 )
 
 // maxPacket is pkg/sftp's limit; longer packets are passed on unread for
 // pkg/sftp to refuse.
 const maxPacket = 256 * 1024
+
+// What the gate answers to limits@openssh.com (ADR 0004). A WRITE may
+// carry as much data as OpenSSH's own server takes, 1 KiB less than the
+// longest packet, which leaves room for the rest of the request. A READ
+// is answered with at most pkg/sftp's default, 32 KiB.
+const (
+	limitsName     = "limits@openssh.com"
+	maxReadLength  = 32 * 1024
+	maxWriteLength = maxPacket - 1024
+)
+
+// limitsExtension is the name and version the gate adds to the extensions
+// of VERSION.
+var limitsExtension = func() []byte {
+	b := binary.BigEndian.AppendUint32(nil, uint32(len(limitsName)))
+	b = append(b, limitsName...)
+	b = binary.BigEndian.AppendUint32(b, 1)
+	return append(b, '1')
+}()
+
+// What the gate does with a response.
+const (
+	respPass    = iota // passes it on
+	respVersion        // adds limitsExtension to a VERSION
+	respLimits         // answers limits@openssh.com in place of pkg/sftp's refusal
+)
 
 var errGateClosed = errors.New("sftp connection closed")
 
@@ -46,6 +75,11 @@ var errGateClosed = errors.New("sftp connection closed")
 // after the CLOSE fails. Clients learn handles from the answer to their
 // OPEN and do not use them after their CLOSE, so they wait only when they
 // use another handle right after an OPEN or CLOSE.
+//
+// The gate also answers limits@openssh.com, which pkg/sftp does not know,
+// so that OpenSSH's sftp writes in larger requests (ADR 0004): it adds the
+// name to VERSION, passes the request on, and writes its answer in place of
+// pkg/sftp's refusal, which comes in the request's turn.
 type Gate struct {
 	r io.Reader
 	w io.Writer
@@ -53,10 +87,13 @@ type Gate struct {
 
 	mu       sync.Mutex
 	cond     sync.Cond
-	sent     uint64 // requests passed to the server
-	answered uint64 // answers written
-	barrier  uint64 // number of the latest OPEN, OPENDIR or CLOSE (1-based)
+	sent     uint64   // requests passed to the server
+	answered uint64   // answers written
+	barrier  uint64   // number of the latest OPEN, OPENDIR or CLOSE (1-based)
+	limits   []uint64 // numbers of the limits@openssh.com requests not yet answered
 	closed   bool
+
+	handles uint64 // the open handles a session may have, for limits@openssh.com
 
 	buf []byte // the packet being passed to the server
 	in  []byte // its unread part
@@ -64,12 +101,21 @@ type Gate struct {
 	hdr  [9]byte // length, type and id of the response being written
 	nhdr int
 	skip int // bytes of that response after hdr
+	mode int // what is done with that response
 }
 
-// NewGate wraps rwc.
+// NewGate wraps rwc, for a session that may have DefaultMaxHandles open
+// handles.
 func NewGate(rwc io.ReadWriteCloser) *Gate {
-	g := &Gate{r: rwc, w: rwc, c: rwc}
+	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles}
 	g.cond.L = &g.mu
+	return g
+}
+
+// Gate wraps the connection of h's request server.
+func (h *Handler) Gate(rwc io.ReadWriteCloser) *Gate {
+	g := NewGate(rwc)
+	g.handles = uint64(h.maxHandles) //nolint:gosec // positive, see New
 	return g
 }
 
@@ -111,16 +157,24 @@ func (g *Gate) next() error {
 		}
 		return err
 	}
-	if err := g.admit(g.buf[4]); err != nil {
+	if err := g.admit(g.buf[4], isLimits(g.buf)); err != nil {
 		return err
 	}
 	g.in = g.buf
 	return nil
 }
 
+// isLimits reports whether the request p is limits@openssh.com.
+func isLimits(p []byte) bool {
+	const at = 4 + 1 + 4 // the name, after length, type and id
+	return len(p) >= at+4+len(limitsName) && p[4] == typeExtended &&
+		binary.BigEndian.Uint32(p[at:]) == uint32(len(limitsName)) &&
+		string(p[at+4:at+4+len(limitsName)]) == limitsName
+}
+
 // admit holds an OPEN or OPENDIR until every earlier request is answered,
 // and a request with a handle until the latest OPEN, OPENDIR or CLOSE is.
-func (g *Gate) admit(typ byte) error {
+func (g *Gate) admit(typ byte, limits bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var wait func() bool
@@ -143,41 +197,121 @@ func (g *Gate) admit(typ byte) error {
 	case typeOpen, typeOpendir, typeClose:
 		g.barrier = g.sent
 	}
+	if limits {
+		g.limits = append(g.limits, g.sent)
+	}
 	return nil
 }
 
-// Write passes the server's responses on and notes which requests they
-// answer.
+// Write passes the server's responses on, notes which requests they
+// answer, and makes the changes for limits@openssh.com.
 func (g *Gate) Write(p []byte) (int, error) {
-	g.scan(p)
-	n, err := g.w.Write(p)
-	if err != nil {
-		g.shut()
+	out := g.scan(p)
+	if len(out) == 0 {
+		return len(p), nil
 	}
-	return n, err
+	if _, err := g.w.Write(out); err != nil {
+		g.shut()
+		return 0, err
+	}
+	return len(p), nil
 }
 
-func (g *Gate) scan(p []byte) {
-	for len(p) > 0 {
+// scan notes the responses in p and returns what to write in its place: p
+// itself, unless a response is changed or a header is incomplete. The bytes
+// of an incomplete header are written once it is complete and the gate
+// knows what to do with the response.
+func (g *Gate) scan(p []byte) []byte {
+	var out []byte
+	verbatim := g.nhdr == 0 // out is p[:i] so far, not yet copied
+	keep := func(i, j int) {
+		if !verbatim {
+			out = append(out, p[i:j]...)
+		}
+	}
+	replace := func(i int, b []byte) { // b follows p[:i]
+		if verbatim {
+			out = append(out, p[:i]...)
+			verbatim = false
+		}
+		out = append(out, b...)
+	}
+	for i := 0; i < len(p); {
 		if g.skip > 0 {
-			n := min(g.skip, len(p))
+			n := min(g.skip, len(p)-i)
 			g.skip -= n
-			p = p[n:]
+			if g.mode == respLimits {
+				replace(i, nil)
+			} else {
+				keep(i, i+n)
+			}
+			i += n
+			if g.skip == 0 && g.mode == respVersion {
+				replace(i, limitsExtension)
+			}
 			continue
 		}
-		n := copy(g.hdr[g.nhdr:], p)
+		held := g.nhdr
+		n := copy(g.hdr[held:], p[i:])
 		g.nhdr += n
-		p = p[n:]
 		if g.nhdr < len(g.hdr) {
-			return
+			replace(i, nil)
+			break
 		}
 		g.nhdr = 0
-		g.skip = max(int(binary.BigEndian.Uint32(g.hdr[:4]))-5, 0)
-		g.mu.Lock()
-		g.answered++
-		g.cond.Broadcast()
-		g.mu.Unlock()
+		size := int(binary.BigEndian.Uint32(g.hdr[:4]))
+		g.skip = max(size-5, 0)
+		g.mode = g.answer(g.hdr[4])
+		switch g.mode {
+		case respPass:
+			if held > 0 { // the start of the header, held from the last write
+				replace(i, g.hdr[:held])
+			}
+			keep(i, i+n)
+		case respVersion:
+			h := g.hdr
+			binary.BigEndian.PutUint32(h[:4], uint32(size+len(limitsExtension))) //nolint:gosec // a packet length
+			replace(i, h[:])
+			if g.skip == 0 {
+				replace(i+n, limitsExtension)
+			}
+		case respLimits:
+			replace(i, g.limitsReply(g.hdr[5:9]))
+		}
+		i += n
 	}
+	if verbatim {
+		return p
+	}
+	return out
+}
+
+// answer notes a response of type typ and says what to do with it.
+func (g *Gate) answer(typ byte) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.answered++
+	g.cond.Broadcast()
+	switch {
+	case len(g.limits) > 0 && g.limits[0] == g.answered:
+		g.limits = g.limits[1:]
+		return respLimits
+	case typ == typeVersion:
+		return respVersion
+	}
+	return respPass
+}
+
+// limitsReply is the answer to the limits@openssh.com request with the id
+// id.
+func (g *Gate) limitsReply(id []byte) []byte {
+	b := binary.BigEndian.AppendUint32(make([]byte, 0, 41), 1+4+4*8)
+	b = append(b, typeExtendedReply)
+	b = append(b, id...)
+	b = binary.BigEndian.AppendUint64(b, maxPacket)
+	b = binary.BigEndian.AppendUint64(b, maxReadLength)
+	b = binary.BigEndian.AppendUint64(b, maxWriteLength)
+	return binary.BigEndian.AppendUint64(b, g.handles)
 }
 
 func (g *Gate) shut() {

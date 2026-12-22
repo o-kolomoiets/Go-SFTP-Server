@@ -653,7 +653,7 @@ func TestRedirectTableFull(t *testing.T) {
 	if got := s.redirected("/f0"); got != "/f0" {
 		t.Errorf("oldest redirect kept: %q", got)
 	}
-	if n := len(tbl.users["u"].redirects); n != maxRedirects {
+	if n := tbl.users["u"].redirects.len(); n != maxRedirects {
 		t.Errorf("%d redirects", n)
 	}
 }

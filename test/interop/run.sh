@@ -273,6 +273,13 @@ BATCH
 sftp -P "$PORT" $(as reader) -b "$C/reader.batch" reader@127.0.0.1 >"$C/reader.out" 2>&1 && pass "reader: sftp batch" || { fail "reader batch"; cat "$C/reader.out" >&2; }
 cmp -s "$C/public/readme.txt" "$C/readme.got" && pass "reader: download" || fail "reader: download"
 [ ! -e "$C/public/new.txt" ] && grep -q 'Permission denied' "$C/reader.out" && pass "reader: upload denied" || fail "reader: upload not denied"
+# limits@openssh.com (ADR 0004): sftp, from OpenSSH 8.6, sizes its requests
+# by the answer: writes of 261 120 bytes, reads of 32 KiB.
+echo "get readme.txt /dev/null" >"$C/limits.batch"
+# shellcheck disable=SC2046
+sftp -vvv -P "$PORT" $(as reader) -b "$C/limits.batch" reader@127.0.0.1 >"$C/limits.out" 2>&1 || true
+grep -q 'buffer sizes 261120 / 32768; using 261120 / 32768' "$C/limits.out" && pass "sftp sizes its requests by limits@openssh.com" ||
+	fail "limits@openssh.com: $(grep -E 'limits|buffer sizes' "$C/limits.out")"
 
 # partner (upload): new files and renamed copies, no download, no delete.
 head -c 1000000 "$WORK/local/upload.bin" >"$WORK/local/half.bin"

@@ -19,8 +19,8 @@ import (
 //     "uploaded" mark (ADR 0010).
 //   - redirects: stat_redirect, see Session.Stat.
 type userState struct {
-	owned     map[userKey]ownEntry
-	redirects map[userKey]redirect
+	owned     recorded[ownEntry]
+	redirects recorded[redirect]
 }
 
 // userKey names a path in a mount directory (shared by the table
@@ -72,7 +72,7 @@ func (t *Table) state(user string) *userState {
 			return nil
 		}
 	}
-	st := &userState{owned: map[userKey]ownEntry{}, redirects: map[userKey]redirect{}}
+	st := &userState{owned: newRecorded[ownEntry](), redirects: newRecorded[redirect]()}
 	t.users[user] = st
 	return st
 }
@@ -82,7 +82,7 @@ func (t *Table) lookup(user string) *userState { return t.users[user] }
 
 // tidy drops the user's state once it holds nothing; t.umu must be held.
 func (t *Table) tidy(user string) {
-	if st := t.users[user]; st != nil && len(st.owned) == 0 && len(st.redirects) == 0 {
+	if st := t.users[user]; st != nil && st.owned.len() == 0 && st.redirects.len() == 0 {
 		delete(t.users, user)
 	}
 }
@@ -91,47 +91,9 @@ func (t *Table) tidy(user string) {
 func (t *Table) sweep() {
 	now := t.now()
 	for user, st := range t.users {
-		for k, e := range st.owned {
-			if now.After(e.until) {
-				delete(st.owned, k)
-			}
-		}
-		for k, r := range st.redirects {
-			if r.open == nil && now.After(r.until) {
-				delete(st.redirects, k)
-			}
-		}
+		deleteExpired(&st.owned, now, ownUntil)
+		deleteExpired(&st.redirects, now, redirUntil)
 		t.tidy(user)
-	}
-}
-
-// makeRoom keeps a map below max: expired entries go first, then the one
-// that expires soonest (the newest entry is the one a client is about to
-// use). until returns when an entry expires and whether an open upload
-// holds it. A held entry is never dropped, so with every entry held the
-// map grows past max, by no more than the uploads the user has open, until
-// their entries expire after the uploads ended.
-func makeRoom[V ownEntry | redirect](m map[userKey]V, limit int, now time.Time, until func(V) (time.Time, bool)) {
-	if len(m) < limit {
-		return
-	}
-	var (
-		soonest userKey
-		first   time.Time // when soonest expires
-		found   bool
-	)
-	for k, v := range m {
-		u, held := until(v)
-		switch {
-		case held:
-		case now.After(u):
-			delete(m, k)
-		case !found || u.Before(first):
-			soonest, first, found = k, u, true
-		}
-	}
-	if len(m) >= limit && found {
-		delete(m, soonest)
 	}
 }
 
@@ -150,10 +112,10 @@ func (s *Session) own(v *view, rel string, fi os.FileInfo, arrived bool) {
 		return
 	}
 	k := userKey{v.m.dir, rel}
-	if _, ok := st.owned[k]; !ok {
-		makeRoom(st.owned, maxOwned, now, ownUntil)
+	if _, ok := st.owned.get(k); !ok {
+		makeRoom(&st.owned, maxOwned, now, ownUntil)
 	}
-	st.owned[k] = ownEntry{id: identify(fi), until: now.Add(OwnTTL), arrived: arrived}
+	st.owned.set(k, ownEntry{id: identify(fi), until: now.Add(OwnTTL), arrived: arrived})
 }
 
 // isCreated reports whether rel is a file this user created and nobody has
@@ -172,7 +134,7 @@ func (s *Session) isCreated(v *view, rel string) bool {
 	)
 	if st := t.lookup(s.user); st != nil {
 		var ok bool
-		e, ok = st.owned[userKey{v.m.dir, rel}]
+		e, ok = st.owned.get(userKey{v.m.dir, rel})
 		live = ok && !t.now().After(e.until)
 	}
 	t.umu.Unlock()
@@ -201,7 +163,7 @@ func (s *Session) ownedFile(v *view, rel string, fi os.FileInfo) bool {
 	if st == nil {
 		return false
 	}
-	e, ok := st.owned[userKey{v.m.dir, rel}]
+	e, ok := st.owned.get(userKey{v.m.dir, rel})
 	return ok && !t.now().After(e.until) && e.id.matches(fi)
 }
 
@@ -213,9 +175,9 @@ func (s *Session) clearArrived(v *view, rel string) {
 	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
 		k := userKey{v.m.dir, rel}
-		if e, ok := st.owned[k]; ok && e.arrived {
+		if e, ok := st.owned.get(k); ok && e.arrived {
 			e.arrived = false
-			st.owned[k] = e
+			st.owned.replace(k, e)
 		}
 	}
 }
@@ -232,7 +194,7 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 	)
 	if st := t.lookup(s.user); st != nil {
 		var ok bool
-		e, ok = st.owned[userKey{v.m.dir, rel}]
+		e, ok = st.owned.get(userKey{v.m.dir, rel})
 		live = ok && !t.now().After(e.until)
 	}
 	t.umu.Unlock()
@@ -259,9 +221,9 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	t.umu.Lock()
 	var e ownEntry
 	if st := t.lookup(s.user); st != nil {
-		e = st.owned[userKey{v.m.dir, from}]
-		delete(st.owned, userKey{v.m.dir, from})
-		delete(st.owned, userKey{v.m.dir, to})
+		e, _ = st.owned.get(userKey{v.m.dir, from})
+		st.owned.delete(userKey{v.m.dir, from})
+		st.owned.delete(userKey{v.m.dir, to})
 		t.tidy(s.user)
 	}
 	t.umu.Unlock()
@@ -294,7 +256,7 @@ func (s *Session) forget(v *view, rel string) {
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
-		delete(st.owned, userKey{v.m.dir, rel})
+		st.owned.delete(userKey{v.m.dir, rel})
 		t.tidy(s.user)
 	}
 }
@@ -321,12 +283,12 @@ func (s *Session) redirectFor(v *view, rel string) (string, bool) {
 		return "", false
 	}
 	k := userKey{v.m.dir, rel}
-	r, ok := st.redirects[k]
+	r, ok := st.redirects.get(k)
 	if !ok {
 		return "", false
 	}
 	if r.open == nil && t.now().After(r.until) {
-		delete(st.redirects, k)
+		st.redirects.delete(k)
 		t.tidy(s.user)
 		return "", false
 	}
@@ -345,10 +307,10 @@ func (s *Session) setRedirect(v *view, requested, final string, open *WriteHandl
 		return
 	}
 	k := userKey{v.m.dir, requested}
-	if _, ok := st.redirects[k]; !ok {
-		makeRoom(st.redirects, maxRedirects, now, redirUntil)
+	if _, ok := st.redirects.get(k); !ok {
+		makeRoom(&st.redirects, maxRedirects, now, redirUntil)
 	}
-	st.redirects[k] = redirect{final: final, until: now.Add(RedirectTTL), open: open}
+	st.redirects.set(k, redirect{final: final, until: now.Add(RedirectTTL), open: open})
 }
 
 // closedRedirect starts the RedirectTTL of the redirect h held while it
@@ -366,8 +328,8 @@ func (s *Session) closedRedirect(h *WriteHandle) {
 		return
 	}
 	k := userKey{h.v.m.dir, h.requested}
-	if r, ok := st.redirects[k]; ok && r.open == h {
-		st.redirects[k] = redirect{final: r.final, until: t.now().Add(RedirectTTL)}
+	if r, ok := st.redirects.get(k); ok && r.open == h {
+		st.redirects.set(k, redirect{final: r.final, until: t.now().Add(RedirectTTL)})
 	}
 }
 
@@ -376,7 +338,7 @@ func (s *Session) clearRedirect(v *view, rel string) {
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
-		delete(st.redirects, userKey{v.m.dir, rel})
+		st.redirects.delete(userKey{v.m.dir, rel})
 		t.tidy(s.user)
 	}
 }

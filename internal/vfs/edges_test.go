@@ -223,12 +223,12 @@ func TestUserStatesFull(t *testing.T) {
 
 	tbl.umu.Lock()
 	for i := range maxUserStates {
-		st := &userState{owned: map[userKey]ownEntry{}, redirects: map[userKey]redirect{}}
+		st := &userState{owned: newRecorded[ownEntry](), redirects: newRecorded[redirect]()}
 		k := userKey{rel: "f"}
 		if i%2 == 0 {
-			st.owned[k] = ownEntry{until: now.Add(time.Minute)}
+			st.owned.set(k, ownEntry{until: now.Add(time.Minute)})
 		} else {
-			st.redirects[k] = redirect{final: "g", until: now.Add(time.Minute)}
+			st.redirects.set(k, redirect{final: "g", until: now.Add(time.Minute)})
 		}
 		tbl.users[fmt.Sprintf("u%d", i)] = st
 	}

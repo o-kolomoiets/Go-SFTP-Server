@@ -600,6 +600,74 @@ func TestListing(t *testing.T) {
 	}
 }
 
+// TestListingDropsSent: a listing keeps only the entries not yet asked
+// for, whatever the directory's size; the same offset can be asked for
+// again, one already dropped cannot.
+func TestListingDropsSent(t *testing.T) {
+	t.Parallel()
+
+	s, base := fixture(t, ConflictRename)
+	const files = 3*readDirBatch + 17
+	for i := range files {
+		mustWrite(t, filepath.Join(base, "share", "dir", fmt.Sprintf("f%04d", i)), "")
+	}
+	list := func() *dirLister {
+		t.Helper()
+		l, err := s.ReadDir("dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l.(*dirLister)
+	}
+
+	l := list()
+	seen := map[string]bool{}
+	buf := make([]os.FileInfo, 100)
+	for offset := int64(0); ; {
+		n, err := l.ListAt(buf, offset)
+		for _, fi := range buf[:n] {
+			if seen[fi.Name()] {
+				t.Fatalf("%s listed twice", fi.Name())
+			}
+			seen[fi.Name()] = true
+		}
+		if held := len(l.entries); held > readDirBatch+len(buf) {
+			t.Fatalf("the lister holds %d entries at offset %d", held, offset)
+		}
+		if offset > 0 && n > 0 {
+			// Asked again, as for a READ next to the READDIR.
+			again := make([]os.FileInfo, len(buf))
+			if m, _ := l.ListAt(again, offset); m != n || again[0].Name() != buf[0].Name() {
+				t.Fatalf("offset %d again: %d entries from %s, want %d from %s", offset, m, again[0].Name(), n, buf[0].Name())
+			}
+		}
+		offset += int64(n)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != files {
+		t.Errorf("listed %d entries, want %d", len(seen), files)
+	}
+	if _, err := l.ListAt(buf, 0); !errors.Is(err, errListingOrder) {
+		t.Errorf("an offset already dropped: %v", err)
+	}
+
+	// An offset past what was read skips ahead.
+	l = list()
+	n, err := l.ListAt(buf, files-10)
+	if n != 10 || !errors.Is(err, io.EOF) {
+		t.Errorf("the last 10 entries: %d, %v", n, err)
+	}
+	if n, err := l.ListAt(buf, files); n != 0 || !errors.Is(err, io.EOF) {
+		t.Errorf("past the end: %d, %v", n, err)
+	}
+}
+
 func TestSplitExtAndCandidate(t *testing.T) {
 	t.Parallel()
 

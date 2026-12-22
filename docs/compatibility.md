@@ -149,6 +149,9 @@ gosftpd also reads, as their usual meaning says:
   the configuration and the state directory;
 - `USER`: the default user of `gosftpd init`;
 - `TMPDIR`: where `serve --ephemeral` makes its directory;
+- `GOGC`: when set and not empty, gosftpd allocates no heap ballast and
+  leaves the garbage collector to it
+  ([operations.md](operations.md#memory-and-the-garbage-collector));
 - `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`:
   webhooks ([hooks.md](hooks.md#webhook));
 - on Windows, `AppData`, `PATHEXT` and `SystemRoot`.
@@ -225,6 +228,9 @@ receiver sees:
 
 - **SFTP:** gosftpd speaks SFTP version 3 on the `sftp` subsystem. It
   advertises these extensions:
+  - `limits@openssh.com`, whose answer may change between versions: a
+    WRITE of up to 261 120 bytes of data, a READ answered with up to
+    32 KiB, and the session's limit of open handles;
   - `posix-rename@openssh.com`;
   - `statvfs@openssh.com`, on Linux, macOS and FreeBSD.
 - **SSH:** its identification string is `SSH-2.0-gosftpd`, without a

@@ -1,8 +1,8 @@
 # Operations
 
 Everyday tasks for a gosftpd service: reload, stop and restart, rotate the
-logs, back up and restore, upgrade, and deal with a disk mounted on a mount
-directory. The commands assume the layout of the packages and of the
+logs, back up and restore, upgrade, deal with a disk mounted on a mount
+directory, and set the memory the garbage collector may use. The commands assume the layout of the packages and of the
 archive install ([install.md](install.md)): the unit `gosftpd.service`, the
 configuration in `/etc/gosftpd`, the host keys in `/var/lib/gosftpd`, the
 audit log in `/var/log/gosftpd` and the data in `/srv/sftp`. Under another
@@ -516,3 +516,42 @@ behaves differently; see
   the start ([install.md](install.md#a-data-disk-mounted-later)).
 - On a small disk, mind `min_free_space` (1 GiB by default): with less
   free space, every upload is refused.
+
+## Memory and the garbage collector
+
+gosftpd is a Go program: the memory it allocates is freed by a garbage
+collector. Go's default (`GOGC=100`) collects whenever the heap has doubled
+since the last collection, and not before it reaches 4 MiB; a transfer,
+with its live heap of 2–3 MiB, allocates that much in a few milliseconds.
+At start, gosftpd allocates 8 MiB it never uses, a ballast, which the
+collector counts as live heap: it then lets 8 MiB more garbage pile up
+between collections ([ADR 0014](adr/0014-gc-ballast.md)). On Linux and
+macOS the ballast takes no physical memory (with transparent huge pages
+set to `always`, up to 4 MiB of it can); on Windows it is committed
+memory, which job and container limits count. The heap metrics
+(`go_memstats_heap_alloc_bytes`, `go_memstats_sys_bytes`) include it. On
+the benchmarks' machine a 1 GiB upload or download took 10–44% less CPU
+time, for 7–10 MiB more memory
+([benchmarks.md](benchmarks.md#a-heap-ballast-2026-12-22)).
+
+To change it, set in gosftpd's environment:
+
+- `GOGC`: gosftpd then allocates no ballast and leaves the collector to
+  it. `GOGC=100` is Go's default: less memory, more CPU time. A larger
+  value collects less often for every size of heap. An empty `GOGC=`
+  counts as not set.
+- `GOMEMLIMIT`, such as `GOMEMLIMIT=200MiB`: as the heap nears it, the
+  collector runs more often, with or without `GOGC`; it counts the
+  ballast. It is a soft limit: gosftpd can exceed it, and then spends more
+  and more time collecting. In a container, set it below the container's
+  memory limit.
+
+With the packaged unit, add a drop-in (`sudo systemctl edit gosftpd`):
+
+```ini
+[Service]
+Environment=GOGC=100
+```
+
+then restart gosftpd (`sudo systemctl restart gosftpd`). With Docker,
+`docker run -e GOGC=100 …`.

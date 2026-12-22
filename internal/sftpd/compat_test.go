@@ -36,7 +36,7 @@ func advertised(t *testing.T) []string {
 	h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), nil, 8)
 	in, client := io.Pipe()
 	resp, out := io.Pipe()
-	rs := sftp.NewRequestServer(NewGate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
+	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
 	go func() {
 		_ = rs.Serve()
 		_ = out.Close()

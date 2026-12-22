@@ -140,6 +140,28 @@ process and changes the configuration only through its commands
 
 ### Changed
 
+- gosftpd allocates 8 MiB at start that it never uses, a heap ballast, so
+  that Go's garbage collector lets 8 MiB more garbage pile up between
+  collections ([ADR 0014](docs/adr/0014-gc-ballast.md)): in the
+  benchmarks a 1 GiB transfer took 10–44% less CPU time, most of them about
+  a fifth, and an upload with `sftp`'s defaults and
+  `aes128-gcm@openssh.com` went from 466 to 617 MiB/s. The ballast
+  takes no physical memory on Linux and macOS (on Windows it is committed
+  memory) but counts in `go_memstats_heap_alloc_bytes` and
+  `go_memstats_sys_bytes`; a transfer took 7–10 MiB more memory. With
+  `GOGC` set in the environment there is no ballast
+  ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
+
+- OpenSSH's `sftp` uploads to gosftpd in requests of 255 KiB instead of
+  32 KiB without `-B`: gosftpd answers `limits@openssh.com`
+  ([ADR 0004](docs/adr/0004-limits-extension.md)), as OpenSSH's own server
+  does, with WRITEs of up to 261 120 bytes, READs of 32 KiB and the
+  session's `max_open_handles`. With `aes128-gcm@openssh.com`, a 1 GiB
+  upload went from 289 to 466 MiB/s with 37% less CPU time; 32 uploads at
+  once took about 2 MiB more memory each. OpenSSH's `sftp` without `-R`
+  also keeps at most `max_open_handles` requests in flight, so a value
+  under 64 slows its transfers.
+
 - `gosftpd init --force` checks the new file with the users it includes,
   as `config validate --check-fs` does, and writes it only if it is
   valid; otherwise it prints the problems, exits with 2 and leaves the
@@ -172,6 +194,19 @@ process and changes the configuration only through its commands
 - CI's coverage floors for `internal/vfs`, `internal/config` and
   `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
   `internal/auth`.
+
+- Faster with many small files, lighter with large directories. Once a
+  user had 4096 recorded uploads of their own, every new file scanned the
+  whole record for the oldest entry: 12% of the CPU time of uploading
+  10 000 files of 4 KiB. That record and the one of stat redirects now find
+  it at once, and the upload takes 25% less CPU time. A directory listing no
+  longer keeps the entries it has sent until the client closes it: listing
+  100 000 entries took 58 MiB, now 19 MiB, which the idle process kept too.
+  [docs/benchmarks.md](docs/benchmarks.md) has the new measurements.
+
+- The on-demand Bench workflow runs on GitHub's runners: gosftpd had
+  refused the client key there, as a file owned by another user, and
+  exited.
 
 ### Security
 
