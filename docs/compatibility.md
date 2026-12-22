@@ -315,6 +315,8 @@ These stay as they are, so that the commands in
 - the archives `gosftpd_VERSION_OS_ARCH.tar.gz`;
 - `checksums.txt`, which lists every release file, and its signature
   bundle `checksums.txt.sigstore.json`;
+- `digests.txt`, which names the image's digest, and its signature bundle
+  `digests.txt.sigstore.json`;
 - the build provenance, `gosftpd_VERSION.intoto.jsonl`;
 - the signing identity.
 

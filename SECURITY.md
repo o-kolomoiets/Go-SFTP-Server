@@ -11,7 +11,8 @@ latest minor release receives security fixes. From 1.0, the policy in
 From v0.5.0, the release workflow signs every release with keyless
 [cosign](https://github.com/sigstore/cosign): `checksums.txt`, which lists
 every archive, package and SBOM, and the container image
-`ghcr.io/o-kolomoiets/gosftpd`, by digest. GitHub build provenance
+`ghcr.io/o-kolomoiets/gosftpd`, by digest; from v0.6.0 also `digests.txt`,
+which names that digest. GitHub build provenance
 attestations cover the same files and the image. The commands are in
 [docs/install.md](docs/install.md#verify-a-release); the release workflow
 runs them before a release is published, and again once it is.

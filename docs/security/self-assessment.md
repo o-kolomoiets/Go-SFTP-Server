@@ -29,7 +29,7 @@ Each claim gets one of four results:
 
 Rows marked "fixed" were found by this assessment and fixed with it, each
 with a test that fails without the fix. The [findings](#findings) at the
-end list what is still open.
+end list what is still open, and what is kept as it is.
 
 Test names below are checked by `test/docs`: each must exist, as must each
 file named.
@@ -100,7 +100,7 @@ file named.
 | Landlock on Linux | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md)): applied after start-up, ABI 2 or newer; `required` fails without it; `off` is logged | `internal/sandbox` | `TestLandlockServe`, `TestApply`, `TestProbeUnderSeccomp`, `TestStartOff`, `test/systemd/run.sh` |
 | Host certificates | Met: checked as OpenSSH checks them, offered only while valid | `internal/hostkey/cert.go` | `TestParseCertificate`, `TestHostCertificate` |
 | Key rotation | Met (ADR 0008): crash-safe steps; a retired key is no longer served | `internal/hostkey/rotate.go` | `TestRotation`, `TestRotationCrash`, `TestServeHostKeyRotation` |
-| Signed releases, SBOM, provenance | Met: `checksums.txt` signed with cosign; an SBOM per archive and for the image; SLSA provenance in `*.intoto.jsonl`; the image signed and attested; all verified before and after publishing | `.goreleaser.yaml`, `.github/workflows/release.yml` | `.github/workflows/verify-release.yml` |
+| Signed releases, SBOM, provenance | Met: `checksums.txt` and, since v0.6.0, `digests.txt` signed with cosign; an SBOM per archive and for the image; SLSA provenance in `*.intoto.jsonl`; the image signed and attested; all verified before and after publishing | `.goreleaser.yaml`, `.github/workflows/release.yml` | `.github/workflows/verify-release.yml` |
 | PROXY protocol only from `trusted_proxies` | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md), [configuration.md](../configuration.md#behind-a-load-balancer)): a header from any other peer ends the connection; a trusted peer must send one | `internal/server/proxy.go` | `TestProxyHeaderFromUntrustedPeer`, `TestProxyAdmission`, `TestReadProxyHeader`, `TestProxyHandshakeDeadline`, `FuzzProxyHeader` |
 | `fs.protected_hardlinks=1`, `fs.protected_symlinks=1` recommended | Met, **fixed** in the documents: [hardening.md](hardening.md#filesystem) and [security.md](../security.md#limits-of-the-protection) | | |
 
@@ -170,17 +170,27 @@ Fixed since, in M6:
    tested only as root: `TestServeRefusesRoot` gives serve uid 0, so it
    runs as any user, and checks that a refused start leaves every
    directory it could write to as it was.
+7. **`digests.txt` of a release was not signed** (low): `cosign verify` and
+   `gh attestation verify` of the image held the digest it names to the
+   release's identity. From v0.6.0 the release signs it as it signs
+   `checksums.txt`, as `digests.txt.sigstore.json`, and the documented
+   verification checks it.
+Kept as they are, and documented:
+
+1. **The janitor skips mounts that are read-only now or gone** (low):
+   their leftovers stay. It leaves `read_only` mounts alone (under
+   Landlock, one read-only since start has no right to remove files
+   there), and a mount taken out of the configuration is not known.
+   [operations.md](../operations.md#stop-restart-and-interrupted-uploads)
+   and [configuration.md](../configuration.md) say so, with the command
+   that removes them.
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
 1. **A resume can append to another user's file** in a shared mount, also
    under `on_conflict = "reject"` (low, documented as D6): `resume = "off"`
    prevents it.
-2. **`digests.txt` of a release is not signed** (low); `cosign verify` and
-   `gh attestation verify` of the image check what it names.
-3. **The janitor skips mounts that are read-only now or gone** (low): their
-   leftovers stay.
-4. **A panic in an SFTP session ends the process** (backlog item 16): only
+2. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its

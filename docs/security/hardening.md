@@ -221,8 +221,9 @@ exchange (`kex-strict-s-v00@openssh.com`) protects against Terrapin
 - Watch the repository's releases and security advisories, and update when
   a release fixes a vulnerability that is reachable in your setup.
 - Verify a release before you install it, from v0.5.0: the cosign
-  signature of `checksums.txt`, the provenance attestations, and the image
-  by its digest, which is what you then run
+  signature of `checksums.txt` (and from v0.6.0 of `digests.txt`), the
+  provenance attestations, and the image by its digest, which is what you
+  then run
   ([install.md](../install.md#verify-a-release)).
 - CI runs `govulncheck` on every change; run it against your binary too
   (`govulncheck -mode=binary "$(command -v gosftpd)"`). On a release

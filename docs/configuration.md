@@ -299,6 +299,9 @@ What happens when an upload targets an existing file (`on_conflict`):
   listings, and names starting with `.gosftpd-` (in any case) cannot be used
   by clients. Those left by a crash are removed at start and every 6 hours
   once they are 24 hours old, and when a client removes their directory.
+  Only in mounts that are writable now: remove those in a mount made
+  `read_only` or taken out of the configuration yourself
+  ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)).
 
 ### Atomic uploads
 

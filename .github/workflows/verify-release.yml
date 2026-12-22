@@ -2,8 +2,9 @@ name: Verify release
 
 # The verification commands of docs/install.md against a published release,
 # as a user sees it: the assets downloaded from the release and the image
-# pulled without credentials, by the digest digests.txt names (ADR 0012).
-# Publishing a release starts it; it can also be run for a tag.
+# pulled without credentials, by the digest digests.txt names (ADR 0012),
+# with the commands of the tag's own docs/install.md. Publishing a release
+# starts it; it can also be run for a tag.
 on:
   release:
     types: [published]
@@ -26,8 +27,16 @@ jobs:
     env:
       TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
     steps:
+      - name: A release tag
+        run: |
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
+            echo "::error::$TAG is not a release tag"; exit 1
+          fi
+      # The tag's own docs/install.md: each release is verified with the
+      # commands it shipped with (v0.5.0's have no digests.txt.sigstore.json).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
@@ -39,9 +48,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DOCKER_CONFIG: ${{ runner.temp }}/docker-anonymous
         run: |
-          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
-            echo "::error::$TAG is not a release tag"; exit 1
-          fi
           mkdir "$DOCKER_CONFIG" "$RUNNER_TEMP/verify"
           cd "$RUNNER_TEMP/verify"
           V="${TAG#v}" "$GITHUB_WORKSPACE/test/docs/run-block.sh" verify

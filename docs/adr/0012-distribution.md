@@ -420,7 +420,11 @@ release:
   the image digest. Users verify and run the image by that digest (see
   Verification by users). It is not in `checksums.txt`, which is written
   before the images are pushed; `cosign verify` with the exact identity,
-  which names the tag, is what vouches for the digest it names.
+  which names the tag, is what vouches for the digest it names. From
+  v0.6.0 the same step also signs it with `cosign sign-blob`, keyless, as
+  `digests.txt.sigstore.json`, which the verification checks first (the
+  self-assessment's finding: it was the one release file without a
+  signature).
 
 ### Workflows
 
@@ -489,7 +493,7 @@ jobs:
         with: { subject-checksums: dist/checksums.txt, create-storage-record: false }
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with: { subject-checksums: dist/digests.txt, create-storage-record: false }
-      - run: ...                 # copy the bundle to gosftpd_X.Y.Z.intoto.jsonl; gh release upload "$GITHUB_REF_NAME" it and dist/digests.txt
+      - run: ...                 # copy the bundle to gosftpd_X.Y.Z.intoto.jsonl; cosign sign-blob dist/digests.txt; gh release upload "$GITHUB_REF_NAME" the three
         env: { BUNDLE: "${{ steps.attest.outputs.bundle-path }}", GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
       - run: V="${GITHUB_REF_NAME#v}" ../test/docs/run-block.sh verify   # docs/install.md's commands, against dist/ and the pushed image
         working-directory: dist
@@ -599,9 +603,11 @@ jobs:
   has been pushed and signed, so it catches a regression before the
   attestations, the verification and `latest`, and does not replace the
   variable. After the attest steps the job uploads `.intoto.jsonl` and
-  `digests.txt`; after the verification step it runs the guard again and
-  moves `latest` for a stable version, and checks with `docker buildx
-  imagetools inspect` that `latest` names the verified digest.
+  `digests.txt`, from v0.6.0 with its cosign bundle
+  `digests.txt.sigstore.json`; after the verification step it runs the
+  guard again and moves `latest` for a stable version, and checks with
+  `docker buildx imagetools inspect` that `latest` names the verified
+  digest.
 - **BuildKit is pinned.** setup-buildx-action's default `docker-container`
   driver runs `moby/buildkit:buildx-stable-1`, a floating tag that buildx
   does not verify by default; that container builds the image, receives
@@ -616,6 +622,7 @@ jobs:
   with the literal identity
   `https://github.com/o-kolomoiets/Go-SFTP-Server/.github/workflows/release.yml@refs/tags/v$V`
   (not built from `$GITHUB_REPOSITORY`, so that the case is tested),
+  from v0.6.0 `cosign verify-blob` of `digests.txt` with the same identity,
   `cosign verify` of `ghcr.io/o-kolomoiets/gosftpd@sha256:` and the digest
   from `digests.txt` with the same identity, and `gh attestation verify`
   of the Linux amd64 archive and of `oci://` that digest with `--repo`,
@@ -1545,20 +1552,26 @@ from `SFTP_USERS` and from `/etc/sftp/users.conf`.
 ### Verification by users
 
 docs/install.md, linked from SECURITY.md ("Verifying releases"), gives
-these commands as its `verify` block; `release.yml` runs them before the
-owner publishes and `verify-release.yml` on every published release.
+these commands as its `verify` block (from v0.6.0; up to v0.5.0 without
+`digests.txt.sigstore.json` and its `verify-blob`); `release.yml` runs them
+before the owner publishes and `verify-release.yml` on every published
+release, each with the block at the release's tag.
 
 ```sh
 V=0.5.0
 ID="https://github.com/o-kolomoiets/Go-SFTP-Server/.github/workflows/release.yml@refs/tags/v$V"
 gh release download "v$V" -R o-kolomoiets/Go-SFTP-Server -p checksums.txt \
-  -p checksums.txt.sigstore.json -p digests.txt -p "gosftpd_${V}_linux_amd64.tar.gz"
+  -p checksums.txt.sigstore.json -p digests.txt -p digests.txt.sigstore.json \
+  -p "gosftpd_${V}_linux_amd64.tar.gz"
 cosign verify-blob --certificate-identity "$ID" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle checksums.txt.sigstore.json checksums.txt
 sha256sum --check --ignore-missing checksums.txt
 gh attestation verify "gosftpd_${V}_linux_amd64.tar.gz" --repo o-kolomoiets/Go-SFTP-Server \
   --signer-workflow o-kolomoiets/Go-SFTP-Server/.github/workflows/release.yml --source-ref "refs/tags/v$V"
+cosign verify-blob --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --bundle digests.txt.sigstore.json digests.txt
 IMAGE="ghcr.io/o-kolomoiets/gosftpd@sha256:$(awk -v t="ghcr.io/o-kolomoiets/gosftpd:v$V" '$2 == t { print $1 }' digests.txt)"
 cosign verify --certificate-identity "$ID" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE"
