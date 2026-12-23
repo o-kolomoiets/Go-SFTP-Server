@@ -203,7 +203,8 @@ of your own, or a script that runs `gosftpd init --force`.
   ([ADR 0016](docs/adr/0016-contain-panics.md)). The log says where it
   happened, the new metric `gosftpd_panics_total` counts it, and there is an
   alert rule for it in [docs/metrics.md](docs/metrics.md#queries-and-alerts).
-  A reload that fails this way has the reason `internal` in the audit log.
+  A reload that fails this way has the reason `internal` in the audit log,
+  and the log says to reload again if some of the new settings may be in use.
 - systemd restarts gosftpd after a crash that nothing can prevent, such as
   one inside a library's own goroutine: the packaged unit sets
   `GOTRACEBACK=crash`. With `LimitCORE=1` such a crash leaves no core dump,
@@ -292,6 +293,9 @@ Most of these were found by the check against the security checklist
   wrote to the FIFO; the connection kept its slot and a stop waited for it.
   Such requests now fail at once ("not a directory"). Clients cannot create
   FIFOs; a local user of the host who can write to a served directory can.
+- An upload of a new file was refused with "file is busy" now and then
+  although nobody else wrote to that file: another upload had just removed
+  one, and the file system had given its inode number to the new file.
 - With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
   client took while it was written went through the conflict policy at close:
   it replaced that file under `overwrite`, or landed under another name. It

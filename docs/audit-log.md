@@ -85,7 +85,9 @@ session" in the operational log, which ends that session
 ([operations.md](operations.md#internal-errors)). If it happens during a
 rename, a removal or another `modify` operation, or while the file of an
 upload is opened, nobody knows whether the change was made, so the event is
-written with the result `error`.
+written with the result `error`. An upload or download that is under way when
+its session ends this way is `aborted`, or `error` if one of its writes or
+reads was lost to the bug.
 
 Connections that end before they start to authenticate (health checks,
 port scanners, `ssh-keyscan`, clients without a common algorithm) are not

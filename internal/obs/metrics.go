@@ -108,7 +108,7 @@ func NewMetrics(version string) *Metrics {
 		Label{"type", HookKinds}, Label{"result", HookResults})
 	m.hookRetries = newCounter(r, "gosftpd_hook_retries_total", "Webhook attempts after the first.")
 	m.hooksStale = newGauge(r, "gosftpd_hooks_not_updated", "Hooks the last reload kept at their running secret or left out: because of a file problem, or exec hooks it added under Landlock.")
-	m.panics = newCounter(r, "gosftpd_panics_total", "Internal errors (panics) that ended a session, a connection or a background task instead of the server.")
+	m.panics = newCounter(r, "gosftpd_panics_total", "Internal errors (panics) that ended a session, a connection or something in the background instead of the server.")
 	m.reloadOK.Set(1)
 	m.reloadTime.Set(unixSeconds(time.Now()))
 

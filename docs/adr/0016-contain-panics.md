@@ -23,7 +23,7 @@ else goes on, and the panic is reported.
 | An operation of an SFTP session, or what serves the session | The session. Other sessions, also those of the same connection, go on. |
 | The login, the checks of a connection (idle, keepalive), its channels and requests | The connection |
 | A delivery to a hook | The delivery: it counts as failed. The hook goes on with the next event. |
-| A reload | The reload: it fails with the reason `internal`, and the running configuration stays. |
+| A reload | The reload: it fails with the reason `internal`, and the running configuration stays. Only while the server switches to the new one may parts of both be in use afterwards; the log says so, and to reload again. |
 | A background task: removing old temporary files, checking a failed audit log, watching host certificates | This run of the task |
 | A request to the admin listener | The request, with status 500 |
 | Accepting a connection | Nothing: the server tries again, as after any error of the listener. |
@@ -31,15 +31,21 @@ else goes on, and the panic is reported.
 
 ### How a session ends
 
-1. No further operation begins in the session: `internal server error` is
-   the answer to what still arrives.
-2. The answers to the requests before that are sent, for at most a second.
+1. No further operation begins in the session. Requests run side by side,
+   so this can meet some that the client sent before the one that panicked:
+   the answer is `internal server error`. What arrives later gets none.
+2. The answers that are still owed are sent, for at most a second.
 3. What the session has open is closed. An upload counts as interrupted: a
    file under its own name stays, and its user can resume it (ADR 0015); a
-   temporary file is removed. Its event has the result `aborted`, or `error`
-   if one of its writes was lost to the panic.
+   temporary file is removed. The event of an open upload or download has the
+   result `aborted`, or `error` if one of its writes or reads was lost to the
+   panic.
 4. The client gets exit status 1 and the end of the channel. OpenSSH's
    `sftp` says "Connection closed".
+
+If it is the end of an upload that panics, the file is free for others all
+the same. But its user may not be able to resume it, and a temporary file may
+stay until the next cleanup (ADR 0010).
 
 The client can open a new session at once, on the same connection if it has
 others there.
@@ -58,9 +64,9 @@ something else under a lock leaves its data in order first.
 
 ### What is reported
 
-- The log has an error, "internal error in …", with what panicked (`panic`),
-  the function and line (`at`) and the user, the operation and the path if
-  they are known. The stack comes at most once a minute, so that a client
+- The log has an error that begins with "internal error", with what panicked
+  (`panic`), the function and line (`at`) and the user, the operation and the
+  path if they are known. The stack comes at most once a minute, so that a client
   that found a way to cause the panic cannot fill the disk with stacks.
 - `gosftpd_panics_total` counts. A panic is always a bug, so an alert on any
   increase is right ([metrics.md](../metrics.md#queries-and-alerts)).
@@ -89,6 +95,8 @@ kernel writes none, and a limit of exactly 1 also keeps it from starting a
 program that collects core dumps (`core_pattern` with a pipe: apport,
 systemd-coredump). With 0 it starts that program all the same: on Linux 6.18
 the program got 89 MB of an idle gosftpd's memory, and nothing with 1.
+Since Linux 6.16 `core_pattern` can also name a socket (`@…`). No limit holds
+that back, so what listens there decides; systemd's own setting is a pipe.
 `CoredumpFilter=0`, which would leave all memory out of a dump, is no help:
 systemd 249 and 252 as Ubuntu 22.04 and EL 9 ship them do not apply it.
 

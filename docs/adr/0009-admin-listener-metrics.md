@@ -149,7 +149,7 @@ audit result of the same connection.
 | `gosftpd_config_last_reload_success_timestamp_seconds` | gauge | | the start, then each successful reload |
 | `gosftpd_audit_write_errors_total` | counter | | failed writes to the audit output, recovery probes included |
 | `gosftpd_audit_log_failing` | gauge | | 1 while writes to the audit output fail (either `on_error`), else 0 |
-| `gosftpd_panics_total` | counter | | panics that ended a session, a connection or a background task instead of the process (ADR 0016) |
+| `gosftpd_panics_total` | counter | | panics that ended a session, a connection, a reload, a hook delivery, an admin request or a background task instead of the process (ADR 0016) |
 
 Runtime and process metrics, with client_golang's names so that dashboards
 work, all without `runtime.ReadMemStats` (which stops the world):

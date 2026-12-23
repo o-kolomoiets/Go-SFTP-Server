@@ -89,7 +89,7 @@ event.
 | `gosftpd_config_last_reload_success_timestamp_seconds` | gauge | | The start, then each successful reload. |
 | `gosftpd_audit_write_errors_total` | counter | | Failed writes to the audit output, recovery probes included. |
 | `gosftpd_audit_log_failing` | gauge | | 1 while writes to the audit output fail (either `on_error`), else 0. |
-| `gosftpd_panics_total` | counter | | Internal errors (Go panics) that ended a session, a connection or a background task instead of the server ([operations.md](operations.md#internal-errors)). Each is a bug. |
+| `gosftpd_panics_total` | counter | | Internal errors (Go panics) that ended a session, a connection, a reload, a hook delivery, a request to the admin listener or a background task instead of the server ([operations.md](operations.md#internal-errors)). Each is a bug. |
 | `gosftpd_hook_deliveries_total` | counter | `type` (`exec`, `webhook`), `result` (`ok`, `failed`, `skipped`, `dropped`) | Once per event and hook, at its final outcome ([hooks.md](hooks.md)). `skipped`: an exec hook whose file changed before it ran; `dropped`: a full queue, a hook removed by a reload or no longer matching, shutdown. |
 | `gosftpd_hook_retries_total` | counter | | Webhook attempts after the first. |
 | `gosftpd_hook_queue_length` | gauge | | Hook events queued or being delivered, of all hooks; with a `delay`, normally the rate times the delay. |
