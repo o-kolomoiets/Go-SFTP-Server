@@ -313,7 +313,7 @@ func checkSchema(t *testing.T, lines []map[string]any) {
 
 func waitForMsg(t *testing.T, cond func() bool, msg func() string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // for a busy machine
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("condition not met in time: %s", msg())

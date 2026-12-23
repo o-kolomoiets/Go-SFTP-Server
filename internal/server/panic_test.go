@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,9 +47,42 @@ func (p *trap) Write(b []byte) (int, error) {
 	return p.syncBuffer.Write(b)
 }
 
+// trapListener panics, once armed, at the next connection or the next time a
+// connection is read.
+type trapListener struct {
+	net.Listener
+	accept, read atomic.Bool
+}
+
+func (l *trapListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if l.accept.CompareAndSwap(true, false) {
+		c.Close()
+		panic("test")
+	}
+	return &trapConn{c, l}, nil
+}
+
+type trapConn struct {
+	net.Conn
+	l *trapListener
+}
+
+func (c *trapConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.l.read.CompareAndSwap(true, false) {
+		panic("test")
+	}
+	return n, err
+}
+
 type trapEnv struct {
 	*env
 	trap *trap
+	ln   *trapListener
 	al   *audit.Logger
 	log  *syncBuffer
 	m    *obs.Metrics
@@ -55,8 +90,9 @@ type trapEnv struct {
 
 func startTrap(t *testing.T, tweak func(*Config)) *trapEnv {
 	t.Helper()
-	e := &trapEnv{trap: &trap{}, log: &syncBuffer{}, m: obs.NewMetrics("test")}
-	e.env = startWith(t, startOpts{policy: vfs.ConflictRename, panics: true, tweak: func(c *Config) {
+	e := &trapEnv{trap: &trap{}, ln: &trapListener{}, log: &syncBuffer{}, m: obs.NewMetrics("test")}
+	around := func(ln net.Listener) net.Listener { e.ln.Listener = ln; return e.ln }
+	e.env = startWith(t, startOpts{policy: vfs.ConflictRename, panics: true, listener: around, tweak: func(c *Config) {
 		e.al = mustAudit(t, e.trap, []string{
 			audit.CategoryConn, audit.CategoryAuth, audit.CategorySession, audit.CategoryTransfer, audit.CategoryModify, audit.CategoryDenied,
 			audit.CategoryList, audit.CategoryStat,
@@ -133,34 +169,31 @@ func TestPanicEndsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
-	for event, tc := range map[string]struct {
-		do     func(c *sftp.Client) error
-		denied bool // the event says so whatever happens
-	}{
-		"fs.mkdir":   {do: func(c *sftp.Client) error { return c.Mkdir("/dir") }},
-		"fs.rmdir":   {do: func(c *sftp.Client) error { return c.RemoveDirectory("/empty") }},
-		"fs.remove":  {do: func(c *sftp.Client) error { return c.Remove("/a.txt") }},
-		"fs.rename":  {do: func(c *sftp.Client) error { return c.Rename("/a.txt", "/b.txt") }},
-		"fs.setstat": {do: func(c *sftp.Client) error { return c.Chtimes("/a.txt", now, now) }},
-		"fs.stat":    {do: func(c *sftp.Client) error { _, err := c.Stat("/a.txt"); return err }},
-		"fs.list":    {do: func(c *sftp.Client) error { _, err := c.ReadDir("/"); return err }},
-		"fs.denied":  {do: func(c *sftp.Client) error { return c.RemoveDirectory("/") }},
-		"fs.download": {do: func(c *sftp.Client) error {
+	for event, do := range map[string]func(c *sftp.Client) error{
+		"fs.mkdir":   func(c *sftp.Client) error { return c.Mkdir("/dir") },
+		"fs.rmdir":   func(c *sftp.Client) error { return c.RemoveDirectory("/empty") },
+		"fs.remove":  func(c *sftp.Client) error { return c.Remove("/a.txt") },
+		"fs.rename":  func(c *sftp.Client) error { return c.Rename("/a.txt", "/b.txt") },
+		"fs.setstat": func(c *sftp.Client) error { return c.Chtimes("/a.txt", now, now) },
+		"fs.stat":    func(c *sftp.Client) error { _, err := c.Stat("/a.txt"); return err },
+		"fs.list":    func(c *sftp.Client) error { _, err := c.ReadDir("/"); return err },
+		"fs.denied":  func(c *sftp.Client) error { return c.RemoveDirectory("/") },
+		"fs.download": func(c *sftp.Client) error {
 			f, err := c.Open("/a.txt")
 			if err != nil {
 				return nil //nolint:nilerr // too early: the event comes at the end
 			}
 			_, _ = io.ReadAll(f)
 			return f.Close()
-		}},
-		"fs.upload": {do: func(c *sftp.Client) error {
+		},
+		"fs.upload": func(c *sftp.Client) error {
 			f, err := c.Create("/new.txt")
 			if err != nil {
 				return nil //nolint:nilerr // too early: the event comes at the end
 			}
 			_, _ = f.Write([]byte("new"))
 			return f.Close()
-		}},
+		},
 	} {
 		t.Run(event, func(t *testing.T) {
 			t.Parallel()
@@ -194,7 +227,7 @@ func TestPanicEndsOnlyItsSession(t *testing.T) {
 			}
 
 			e.trap.arm(event)
-			if err := tc.do(a); err == nil {
+			if err := do(a); err == nil {
 				t.Error("the request that panicked was answered as if it had not")
 			}
 			select {
@@ -272,7 +305,9 @@ func TestPanicEndsOnlyItsSession(t *testing.T) {
 func TestPanicEndsOnlyItsConnection(t *testing.T) {
 	t.Parallel()
 
-	for _, event := range []string{"conn.accept", "auth.success", "auth.failure", "conn.close", "conn.reject", "session.start", "session.end"} {
+	for event, user := range map[string]string{ // whom the log names: nobody before a login
+		"conn.accept": "", "auth.success": "alice", "auth.failure": "", "conn.close": "alice", "conn.reject": "", "session.start": "alice", "session.end": "alice",
+	} {
 		t.Run(event, func(t *testing.T) {
 			t.Parallel()
 			e := startTrap(t, func(c *Config) {
@@ -337,7 +372,166 @@ func TestPanicEndsOnlyItsConnection(t *testing.T) {
 			if n := e.panics(); n != rounds {
 				t.Errorf("%v panics counted, want %d:\n%s", n, rounds, e.log)
 			}
+			for _, line := range regexp.MustCompile(`msg="internal error.*`).FindAllString(e.log.String(), -1) {
+				if named := strings.Contains(line, " user=alice "); named != (user != "") {
+					t.Errorf("the log names the user %q: %s", user, line)
+				}
+			}
 		})
+	}
+}
+
+// A panic when a connection is accepted ends nothing, and one in x/crypto's
+// goroutine that reads a connection ends only that connection.
+func TestPanicInTheNetwork(t *testing.T) {
+	t.Parallel()
+
+	e := startTrap(t, func(c *Config) { c.MaxConnections = 2 })
+	other, _ := session(t, e.connect(t))
+	f, err := other.Create("/other.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		e.ln.accept.Store(true)
+		if conn, err := e.dial(t, e.userKey); err == nil {
+			conn.Close()
+			t.Error("logged in although the listener panicked")
+		}
+		conn := e.connect(t)
+		c, _ := session(t, conn)
+		e.ln.read.Store(true)
+		if _, err := c.Getwd(); err == nil {
+			t.Error("the connection goes on after a panic")
+		}
+		_ = conn.Wait()
+		if _, err := fmt.Fprintf(f, "%d", i); err != nil {
+			t.Fatalf("another connection's upload: %v", err)
+		}
+		waitFor(t, func() bool { return e.srv.openConns() == 1 })
+	}
+	if err := f.Close(); err != nil {
+		t.Errorf("another connection's upload: %v", err)
+	}
+	if got := readFile(t, filepath.Join(e.share, "other.txt")); got != "012" {
+		t.Errorf("another connection's file: %q", got)
+	}
+	if n := e.panics(); n != 6 {
+		t.Errorf("%v panics counted, want 6:\n%s", n, e.log)
+	}
+}
+
+// Each connection has goroutines of its own beside those of its sessions. A
+// panic in one ends the connection.
+func TestPanicBesideTheSessions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the watch", func(t *testing.T) {
+		t.Parallel()
+		e := startTrap(t, func(c *Config) {
+			c.Log = slog.New(panicHandler{c.Log.Handler(), "closing connection"})
+			c.IdleTimeout = 50 * time.Millisecond
+		})
+		for range 2 {
+			_ = e.connect(t).Wait()
+		}
+		waitFor(t, func() bool { return e.srv.openConns() == 0 })
+		if n := e.panics(); n != 2 {
+			t.Errorf("%v panics counted, want 2:\n%s", n, e.log)
+		}
+	})
+	t.Run("the proofs of host keys", func(t *testing.T) {
+		t.Parallel()
+		next := signer(t)
+		e := startTrap(t, func(c *Config) {
+			c.AnnouncedKeys = []ssh.Signer{panicSigner{next}}
+			c.AnnounceHostKeys = true
+		})
+		b, _ := session(t, e.connect(t))
+		c := e.dialHostKeys(t, openSSHVersion, nil)
+		c.announced(t)
+		if ok, _, err := c.conn.SendRequest(proveRequest, true, appendString(nil, next.PublicKey().Marshal())); err == nil {
+			t.Errorf("the request was answered with %v", ok)
+		}
+		if _, err := b.ReadDir("/"); err != nil {
+			t.Errorf("another connection: %v", err)
+		}
+		waitFor(t, func() bool { return e.srv.openConns() == 1 })
+		if n := e.panics(); n != 1 {
+			t.Errorf("%v panics counted, want 1:\n%s", n, e.log)
+		}
+	})
+}
+
+// panicSigner is a host key that panics when it is to sign.
+type panicSigner struct{ ssh.Signer }
+
+func (panicSigner) Sign(io.Reader, []byte) (*ssh.Signature, error) { panic("test") }
+
+// fakeConn is a connection that can only be closed.
+type fakeConn struct {
+	ssh.Conn
+	closed atomic.Bool
+}
+
+func (c *fakeConn) Close() error { c.closed.Store(true); return nil }
+
+// fakeChannel is the channel of a client that sends nothing, and closes it
+// when the server does.
+type fakeChannel struct {
+	ssh.Channel
+	in     *io.PipeReader
+	client *io.PipeWriter
+	status chan string
+}
+
+func (c *fakeChannel) Read(p []byte) (int, error) { return c.in.Read(p) }
+func (c *fakeChannel) Close() error               { return c.client.Close() }
+func (c *fakeChannel) SendRequest(name string, _ bool, payload []byte) (bool, error) {
+	c.status <- fmt.Sprintf("%s % x", name, payload)
+	return false, nil
+}
+
+// Where the server takes a connection's channels and their requests, a panic
+// ends the connection or the session. What x/crypto still sends there is
+// taken: it would wait for that before it reads on.
+func TestPanicInTheChannels(t *testing.T) {
+	t.Parallel()
+
+	e := startTrap(t, func(*Config) {})
+	sn := e.srv.snap.Load()
+	conn := &fakeConn{}
+	chans := make(chan ssh.NewChannel, 2)
+	chans <- nil // panics when it is asked anything
+	chans <- nil
+	close(chans)
+	lc := &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
+	e.srv.serveChannels(sn, lc, chans, "alice", "conn", &activity{}, &hostKeyProofs{}, e.al)
+	if !conn.closed.Load() || len(chans) > 0 {
+		t.Errorf("the connection: closed %v, and %d channels not taken", conn.closed.Load(), len(chans))
+	}
+
+	in, client := io.Pipe()
+	ch := &fakeChannel{in: in, client: client, status: make(chan string, 2)}
+	reqs := make(chan *ssh.Request, 3)
+	reqs <- &ssh.Request{Type: "subsystem", Payload: ssh.Marshal(struct{ Name string }{"sftp"})}
+	reqs <- nil
+	reqs <- &ssh.Request{Type: "env"}
+	close(reqs)
+	e.srv.serveSession(sn, ch, reqs, "alice", "conn", &hostKeyProofs{}, e.al, e.cfg.Log)
+	for range 2 { // from both that end the session
+		if st := <-ch.status; st != "exit-status 00 00 00 01" {
+			t.Errorf("the client was sent %s", st)
+		}
+	}
+	if len(reqs) > 0 {
+		t.Errorf("%d requests not taken", len(reqs))
+	}
+	if log := e.trap.String(); !regexp.MustCompile(`"event":"session.end",.*"exit_status":1`).MatchString(log) {
+		t.Errorf("the session's end is not in the audit log:\n%s", log)
+	}
+	if n := e.panics(); n != 2 {
+		t.Errorf("%v panics counted, want 2:\n%s", n, e.log)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -139,18 +140,22 @@ func TestLocksReleasedByDefer(t *testing.T) {
 // process, and with it every session.
 func TestGoroutinesContainPanics(t *testing.T) {
 	t.Parallel()
-	// What cannot panic.
+	// What cannot panic, by the function that starts it.
 	except := map[string]string{
-		"internal/config go func(": "asks the system about a directory, with stat and statfs",
-		"internal/sftpd g.shut":    "wakes a write that waits",
-		"internal/server ln.Close": "closes the listener",
+		"internal/config ask":   "asks the system about a directory, with stat and statfs",
+		"internal/sftpd settle": "wakes what waits for an answer",
+		"internal/server Serve": "closes the listener",
 	}
 	seen, goroutines := map[string]bool{}, 0
 	for _, s := range sources(t) {
 		for _, f := range s.files {
+			in := "" // the function that n is in
 			ast.Inspect(f, func(n ast.Node) bool {
 				var run ast.Expr
 				switch n := n.(type) {
+				case *ast.FuncDecl:
+					in = s.dir + " " + n.Name.Name
+					return true
 				case *ast.GoStmt:
 					run = n.Call.Fun
 				case *ast.CallExpr:
@@ -173,14 +178,11 @@ func TestGoroutinesContainPanics(t *testing.T) {
 				if s.contained(run, 0) {
 					return true
 				}
-				text := s.text(n)
-				for key := range except {
-					if dir, what, _ := strings.Cut(key, " "); dir == s.dir && strings.Contains(text, what) {
-						seen[key] = true
-						return true
-					}
+				if except[in] != "" && !seen[in] { // one of them
+					seen[in] = true
+					return true
 				}
-				t.Errorf("%s: a panic in this goroutine ends the server; let it defer obs.Metrics.Contain:\n%s", s.at(n), text)
+				t.Errorf("%s: a panic in this goroutine ends the server; let it defer obs.Metrics.Contain first:\n%s", s.at(n), s.text(n))
 				return true
 			})
 		}
@@ -195,38 +197,40 @@ func TestGoroutinesContainPanics(t *testing.T) {
 	}
 }
 
-// contained reports whether the function run defers Contain, or what
-// recovers for the methods of a session, or does nothing but call such a
-// function or wait.
+// harmless are statements that do not panic, as the program uses them: a
+// variable without a value, a function or an error for later, and what tells
+// others that a goroutine ends.
+var harmless = regexp.MustCompile(`^(` + strings.Join([]string{
+	`var [^=]*`,
+	`\w+ := (func\(.*|errors\.New\("[^"]*"\))`,
+	`defer func\(\) \{ \w+ <- [\w{} ]+ \}\(\)`,
+	`(defer )?(close\([\w.]+\)|stop\(\)|[\w.]+\.(Wait\(\)|Done\(\)|Add\(-1\)))`,
+}, "|") + `)$`)
+
+// contained reports whether no panic gets out of the function run: before
+// anything that could panic it defers Contain, or what recovers for the methods
+// of a session, or it does nothing but call such functions.
 func (s *source) contained(run ast.Expr, depth int) bool {
-	if depth > 3 {
-		return false
-	}
 	body := s.body(run)
-	if body == nil {
+	if body == nil || depth > 3 {
 		return false
 	}
-	trivial := true
 	for _, st := range body.List {
+		if harmless.MatchString(s.text(st)) {
+			continue
+		}
 		switch st := st.(type) {
 		case *ast.DeferStmt:
-			if sel, ok := st.Call.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Contain", "guard", "end"}, sel.Sel.Name) {
-				return true
-			}
+			sel, ok := st.Call.Fun.(*ast.SelectorExpr)
+			return ok && slices.Contains([]string{"Contain", "guard", "end"}, sel.Sel.Name)
 		case *ast.ExprStmt:
-			call, ok := st.X.(*ast.CallExpr)
-			if !ok {
-				return false
+			if call, ok := st.X.(*ast.CallExpr); ok && s.contained(call.Fun, depth+1) {
+				continue
 			}
-			text := s.text(call)
-			if !strings.HasPrefix(text, "close(") && !strings.HasSuffix(text, ".Wait()") && !s.contained(call.Fun, depth+1) {
-				trivial = false
-			}
-		default:
-			trivial = false
 		}
+		return false
 	}
-	return trivial
+	return true
 }
 
 // body finds the function that e names, by its name alone, or is.

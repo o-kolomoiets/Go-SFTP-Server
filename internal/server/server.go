@@ -617,11 +617,12 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 		result, audited = r, true
 		al.Event("conn.close", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.String("result", r))
 	}
-	defer s.metrics.Contain(log, connPanicked, func() {
+	panicked := func() {
 		if ca.accepted.Load() && !audited {
 			closed("error")
 		}
-	})
+	}
+	defer s.metrics.Contain(log, connPanicked, panicked)
 	cfg := ca.config(sn)
 	rc := &readConn{Conn: conn, metrics: s.metrics, log: log}
 	sconn, chans, reqs, err := ssh.NewServerConn(rc, cfg)
@@ -670,6 +671,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 		return
 	}
 	log = log.With("user", name)
+	defer s.metrics.Contain(log, connPanicked, panicked) // which names the user from here on
 
 	// The connection lives under the snapshot current now, if its login
 	// passes that: a reload since the callbacks ran may have revoked it
@@ -996,19 +998,21 @@ func (s *Server) serveChannels(sn *snapshot, lc *liveConn, chans <-chan ssh.NewC
 // accepted; shell, exec, pty-req, env and the rest are refused.
 func (s *Server) serveSession(sn *snapshot, ch ssh.Channel, reqs <-chan *ssh.Request, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger) {
 	var (
-		sftp    sync.WaitGroup
-		started bool
+		sftp     sync.WaitGroup
+		started  bool
+		panicked atomic.Bool
 	)
 	defer sftp.Wait()
 	defer s.metrics.Contain(log, sessionPanicked, func() {
-		_ = ch.Close()
+		panicked.Store(true)
+		hangUp(ch, 1)
 		ssh.DiscardRequests(reqs)
 	})
 	for req := range reqs {
 		if req.Type == "subsystem" && !started && isSFTP(req.Payload) {
 			_ = req.Reply(true, nil)
 			started = true
-			sftp.Go(func() { s.serveSFTP(sn, ch, user, connID, proofs, al, log) })
+			sftp.Go(func() { s.serveSFTP(sn, ch, user, connID, proofs, al, log, &panicked) })
 			continue
 		}
 		if req.WantReply {
@@ -1026,8 +1030,9 @@ func isSFTP(payload []byte) bool {
 }
 
 // serveSFTP serves one SFTP session. What it defers ends the session, also
-// after a panic, which ends nothing else.
-func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger) {
+// after a panic, which ends nothing else; panicked tells of one in what serves
+// the session's channel.
+func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger, panicked *atomic.Bool) {
 	defer s.metrics.Contain(log, sessionPanicked, func() { _ = ch.Close() })
 	sessionID := newID()
 	al = al.With("session_id", sessionID)
@@ -1074,7 +1079,9 @@ func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, pr
 		log.Debug("sftp session ended with error", "err", err)
 		return
 	}
-	status = 0
+	if !panicked.Load() {
+		status = 0
+	}
 }
 
 // hangUp ends a session for its client, unless it has ended.

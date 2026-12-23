@@ -223,7 +223,7 @@ func TestWebhookRetryAfterRotation(t *testing.T) {
 			}
 			return reply(http.StatusNoContent), nil
 		}}
-		d := New(Options{Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Transport: ft})
 		s := webhookSpec("notify")
 		d.Update([]Spec{s})
 		d.Notify(upload("alice", "/report.pdf"))
@@ -559,7 +559,7 @@ func TestQueueBytes(t *testing.T) {
 			<-block
 			return reply(http.StatusOK), nil
 		}}
-		d := New(Options{Metrics: m, Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Metrics: m, Transport: ft})
 		d.Update([]Spec{webhookSpec("notify")})
 		big := upload("alice", "/x")
 		big.Line = bytes.Repeat([]byte("a"), 1500)
@@ -591,7 +591,7 @@ func TestDelayAndOrder(t *testing.T) {
 			mu.Unlock()
 			return reply(http.StatusOK), nil
 		}}
-		d := New(Options{Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Transport: ft})
 		s := webhookSpec("archive")
 		s.On = []string{"fs.upload", "fs.remove"}
 		s.Delay = 2 * time.Minute
@@ -625,7 +625,7 @@ func TestUpdate(t *testing.T) {
 			mu.Unlock()
 			return reply(http.StatusOK), nil
 		}}
-		d := New(Options{Metrics: m, Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Metrics: m, Transport: ft})
 		a := webhookSpec("a")
 		a.Delay = time.Minute
 		a.Mounts = []string{"inbox", "hr"}
@@ -673,7 +673,7 @@ func TestUpdateRefiltersHeldEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) { return reply(http.StatusOK), nil }}
-		d := New(Options{Metrics: m, Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Metrics: m, Transport: ft})
 		s := webhookSpec("notify")
 		s.Delay = time.Minute
 		s.Mounts = []string{"inbox", "hr"}
@@ -705,7 +705,7 @@ func TestRemovedDuringDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) { return reply(http.StatusOK), nil }}
-		d := New(Options{Metrics: m, Transport: ft})
+		d := New(Options{Log: slog.New(testutil.NoPanics(t, nil)), Metrics: m, Transport: ft})
 		s := webhookSpec("notify")
 		s.Delay = time.Hour
 		d.Update([]Spec{s})

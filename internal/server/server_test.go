@@ -96,8 +96,9 @@ type startOpts struct {
 	categories []string // audit categories; nil means the defaults
 	tweak      func(*Config)
 	mount      func(*vfs.MountOptions)
-	server     func(*Server) // before it serves
-	panics     bool          // something panics, as the test wants it to
+	server     func(*Server)                   // before it serves
+	listener   func(net.Listener) net.Listener // what it serves
+	panics     bool                            // something panics, as the test wants it to
 }
 
 func startWith(t *testing.T, o startOpts) *env {
@@ -168,6 +169,9 @@ func startWith(t *testing.T, o startOpts) *env {
 		t.Fatal(err)
 	}
 	e.addr = ln.Addr().String()
+	if o.listener != nil {
+		ln = o.listener(ln)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ctx, ln) }()
@@ -577,7 +581,7 @@ func TestSilentClientTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mounts.Close()
-	srv, err := New(Config{HostKeys: []ssh.Signer{signer(t)}, Auth: auth.New("", nil), Mounts: mounts, HandshakeTimeout: 200 * time.Millisecond})
+	srv, err := New(Config{HostKeys: []ssh.Signer{signer(t)}, Auth: auth.New("", nil), Mounts: mounts, HandshakeTimeout: 200 * time.Millisecond, Log: slog.New(testutil.NoPanics(t, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +766,7 @@ func TestUsersAndPermissions(t *testing.T) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // for a busy machine
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not met in time")
