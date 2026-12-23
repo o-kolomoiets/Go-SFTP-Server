@@ -380,11 +380,13 @@ Otherwise the environment could:
   sharing. If someone is connected, the GUI first asks and names them.
   - Stop sends SIGTERM. The window says "Stopping: waiting up to 30 s for
     partner to disconnect" and offers "Stop now", which sends the second
-    SIGTERM that ends gosftpd at once.
-  - "Stop now", like any SIGTERM after end of file on stdin, writes
-    neither `session.end` nor `server.stop`. So the GUI clears its list
-    of connected people when the child exits, and counts only sessions
-    after the last `server.start`.
+    SIGTERM. It ends the wait, not the process: gosftpd closes the
+    connections and still writes the uploads it cut (`fs.upload` with
+    `result` `aborted`), `session.end` and `server.stop`, so the activity
+    shows whose upload was cut.
+  - A gosftpd that is killed writes none of them. So the GUI clears its
+    list of connected people when the child exits, and counts only
+    sessions after the last `server.start`.
   - The GUI quits when the child has exited.
   - There is no tray icon and no background mode in v0.6.0.
 - **Activity.** The GUI follows the audit log (JSON lines):

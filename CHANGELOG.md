@@ -154,6 +154,11 @@ RSA host key, a monitor that keeps connections open, or a script that runs
 - `gosftpd --help` and gosftpd(1) begin with how to share a folder. The help
   texts link to the migration guide instead of naming a file that the
   packages do not hold.
+- A second SIGTERM or SIGINT, given while gosftpd waits for open connections
+  to finish, closes them at once and ends the hooks, instead of ending the
+  process as it is. The audit log gets an `fs.upload` event for every upload
+  it cut, and `server.stop`; temporary upload files are removed. A third
+  signal ends the process.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
 - A wrong command line names the help of the command that was run (`Run

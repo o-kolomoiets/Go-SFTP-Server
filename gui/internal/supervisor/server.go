@@ -280,11 +280,10 @@ func (s *Server) Stop() {
 	_ = s.cmd.Process.Signal(syscall.SIGTERM)
 }
 
-// StopNow ends gosftpd at once with the second SIGTERM, which cuts the
-// connections that are still open ("Stop now"). That stop writes neither
-// session.end nor server.stop to the audit log. If gosftpd has not begun
-// to stop after a second, or still runs a few seconds later, it is
-// killed.
+// StopNow ends gosftpd's wait with the second SIGTERM, which closes the
+// connections that are still open ("Stop now"): the audit log gets the
+// uploads it cut, as at the end of the wait. If gosftpd has not begun to
+// stop after a second, or still runs a few seconds later, it is killed.
 func (s *Server) StopNow() {
 	s.Stop()
 	select {

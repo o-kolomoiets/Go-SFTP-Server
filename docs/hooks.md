@@ -333,7 +333,8 @@ get what is left of `server.shutdown_timeout`, at least 5 seconds. Then
 running programs are killed and webhook attempts cancelled; what was not
 delivered is counted as `dropped` and logged at warn with the hook, user,
 mount and path, so that it can be replayed. A restart can drop up to rate ×
-`delay` events of a delayed hook.
+`delay` events of a delayed hook. A second SIGTERM ends the hooks' time at
+once in the same way.
 
 A stop then takes up to `shutdown_timeout` + 8 seconds. With hooks, keep
 `shutdown_timeout` at least 10 seconds below Docker's `stop_grace_period`;

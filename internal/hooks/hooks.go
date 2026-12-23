@@ -294,17 +294,23 @@ func (d *Dispatcher) Close(deadline time.Time) {
 	case <-done:
 		t.Stop()
 	case <-t.C:
-		d.killed.Store(true)
-		d.kill()
-		for _, r := range runners {
-			r.wake()
-		}
+		d.Interrupt()
 		<-done
 	}
 	d.kill()
 	for _, r := range runners {
 		r.dropAll("shutdown")
 		r.flushDrops()
+	}
+}
+
+// Interrupt is the deadline of a Close that runs, or that comes, reached
+// now: it kills running programs, cancels requests and starts none.
+func (d *Dispatcher) Interrupt() {
+	d.killed.Store(true)
+	d.kill()
+	for _, r := range d.tracked() {
+		r.wake()
 	}
 }
 

@@ -643,7 +643,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	defer stop()
 	if stdin != nil {
 		// End of file on stdin stops serve as the first SIGTERM does: a
-		// signal after it terminates immediately.
+		// signal after it is the second one.
 		var stopOnEOF context.CancelFunc
 		ctx, stopOnEOF = context.WithCancel(ctx)
 		defer stopOnEOF()
@@ -763,7 +763,17 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		log.DebugContext(ctx, "sd_notify", "err", err)
 	}
 	cancel()
-	stop()            // a second signal terminates immediately
+	// A second signal ends the stop at once, and still in order: it closes
+	// the connections, whose cut transfers the audit log gets, and ends the
+	// hooks. A third one, should something of that hang, has its default
+	// action, which ends gosftpd as it is.
+	hurry, stopHurry := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
+	defer stopHurry()
+	stop()
+	defer context.AfterFunc(hurry, func() {
+		stopHurry()
+		dispatcher.Interrupt()
+	})()
 	background.Wait() // no reload runs during the shutdown
 	timeout := r.shutdownTimeout()
 	// A reload can raise shutdown_timeout, while systemd's TimeoutStopSec
@@ -777,10 +787,14 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		<-served
 	}
 	drain := time.Now()
-	sctx, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	sctx, cancelShutdown := context.WithTimeout(hurry, timeout)
 	defer cancelShutdown()
 	if err := srv.Shutdown(sctx); err != nil {
-		log.WarnContext(ctx, "closed connections that did not finish in time")
+		if hurry.Err() != nil {
+			log.InfoContext(ctx, "second signal: closed the connections that were open")
+		} else {
+			log.WarnContext(ctx, "closed connections that did not finish in time")
+		}
 	}
 	// Hooks delivered during the drain; they get what is left of the
 	// timeout, at least 5 s (ADR 0010).

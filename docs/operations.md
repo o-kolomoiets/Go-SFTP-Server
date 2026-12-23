@@ -135,14 +135,15 @@ unit allows 45 s (`TimeoutStopSec=`); gosftpd asks systemd for
 `shutdown_timeout` needs no change to the unit. `KillMode=mixed` sends
 SIGTERM to gosftpd only; running exec hooks are killed once it has exited.
 
-A second SIGTERM during the drain ends gosftpd at once, and so does
-systemd's SIGKILL when the stop takes too long. Then there is no
-`server.stop` event, and no `fs.upload` event for the transfers that were
-running.
+A second SIGTERM ends the wait: gosftpd closes the connections at once, as
+at the end of `shutdown_timeout`, ends running hooks and writes
+`server.stop`. A third one, or systemd's SIGKILL when the stop takes too
+long, ends it as it is: then there is no `server.stop` event, and no
+`fs.upload` event for the transfers that were running.
 
 What an interrupted upload leaves:
 
-| Upload | Closed at the end of the drain | Ended by a second SIGTERM or a SIGKILL |
+| Upload | Closed at the end of the drain, or by a second SIGTERM | Ended by a third SIGTERM or a SIGKILL |
 |---|---|---|
 | Written in place (the default) | The data received so far, under the name the upload got; `fs.upload` with `result` `aborted` and `bytes`. | The same data, without an `fs.upload` event. |
 | Through a temporary file (`atomic_uploads`, a conflict under `on_conflict = "version"`) | Nothing: the temporary file is removed, and the name keeps what it had. | A hidden `.gosftpd-*.part` file. gosftpd removes it once it is 24 hours old; it looks at start and every 6 hours. |

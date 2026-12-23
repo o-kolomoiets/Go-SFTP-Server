@@ -535,9 +535,9 @@ func (a *App) Exited() error {
 	return errors.New(msg)
 }
 
-// stoppedBySignal reports whether gosftpd was ended by the second SIGTERM
-// of StopNow, which it leaves to the signal's default action, or by the
-// SIGKILL StopNow falls back on.
+// stoppedBySignal reports whether gosftpd was ended by a signal of
+// StopNow: the SIGKILL it falls back on when gosftpd hangs, or a SIGTERM
+// that found gosftpd not serving yet.
 func stoppedBySignal(err error) bool {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
