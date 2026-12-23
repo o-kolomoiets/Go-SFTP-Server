@@ -46,6 +46,11 @@ With Docker, keep it in a directory and mount the directory:
   docker run ... -v ./gosftpd:/etc/gosftpd:ro ...
 See https://github.com/o-kolomoiets/Go-SFTP-Server/blob/%[2]s/docs/install.md#docker`
 
+// migratePage is the guide that the help texts name. The packages and the
+// archives do not hold docs/, so it is a link; it names main, not the
+// binary's version, so that the man pages of one commit are always the same.
+const migratePage = "https://github.com/o-kolomoiets/Go-SFTP-Server/blob/main/docs/migrate-from-atmoz.md"
+
 // hintError is a configuration file that is missing or a directory: what
 // is wrong on the first line, then what to do.
 type hintError struct {

@@ -307,10 +307,10 @@ the password nor its hash is then an argument, which other local users
 could read.
 
 The configuration is checked with the change before the file is written.
-A user that then could not log in (no key, password or certificate
-principal that auth.methods allows) is refused unless --force is given. A
-running server applies the change on reload (systemctl reload gosftpd, or
-kill -HUP); open connections keep the access they had until they end.
+Unless --force is given, a password is refused when auth.methods does not
+allow passwords and the user has no other way to log in. A running server
+applies the change on reload (systemctl reload gosftpd, or kill -HUP); open
+connections keep the access they had until they end.
 
 Permissions are a preset (read, upload, readwrite, full) or a list of flags
 (list, read, write, overwrite, delete, rename, mkdir, rmdir, setstat).`,

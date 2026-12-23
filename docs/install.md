@@ -11,6 +11,10 @@ gosftpd comes in three forms, each for amd64 and arm64:
 - [The container image](#docker) `ghcr.io/o-kolomoiets/gosftpd` runs it
   with Docker or Compose.
 
+To share a folder from a desktop without a terminal, install
+[the desktop app](gui.md#install) instead (from v0.6.0). It comes with its
+own gosftpd and needs none of these.
+
 Every release is signed: [verify it](#verify-a-release) before you
 install it. For a first look, the [Quickstart](quickstart.md) is enough;
 it puts the binary in `/usr/local/bin`. Coming from atmoz/sftp, see

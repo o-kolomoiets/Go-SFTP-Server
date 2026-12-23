@@ -147,6 +147,9 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   rename instead of truncating it. With `--force`, a user without an
   authorized_keys file and a symbolic link at `--out` are refused. See
   Upgrading.
+- `gosftpd --help` and gosftpd(1) begin with how to share a folder. The help
+  texts link to the migration guide instead of naming a file that the
+  packages do not hold.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
 - Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,

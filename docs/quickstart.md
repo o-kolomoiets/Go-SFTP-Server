@@ -5,7 +5,7 @@ From nothing to a first upload in a few minutes. You need an SSH key pair
 is used below. With Docker, skip to [With Docker](#with-docker); coming
 from atmoz/sftp, see [Migrate from atmoz/sftp](migrate-from-atmoz.md). To
 share a folder from a desktop without a terminal, use
-[the desktop app](gui.md) instead.
+[the desktop app](gui.md) instead (from v0.6.0).
 
 ## Install
 
