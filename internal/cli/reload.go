@@ -87,8 +87,19 @@ const (
 	reloadInternal    = "internal"     // a panic, which is a bug
 )
 
-// reloadPanicked is what the log says about a panic in a reload (ADR 0016).
-const reloadPanicked = "internal error in a reload, which fails; the server goes on"
+// What the log says about a reload that failed: about a panic in it (ADR
+// 0016), and about what is in use now.
+const (
+	reloadPanicked = "internal error in a reload, which fails; the server goes on"
+	reloadFailed   = "configuration reload failed; the running configuration stays"
+	reloadHalfWay  = "configuration reload failed half way; some of the new settings may be in use: reload again, or restart gosftpd"
+)
+
+// What failed reloads return after a panic.
+var (
+	errReload  = errors.New("internal error")
+	errHalfWay = errors.New("internal error while the new configuration was put in use")
+)
 
 // hupKey carries a channel that triggers reloads instead of SIGHUP, and
 // disksKey the *config.Disks to use (tests).
@@ -163,23 +174,15 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 	if r.mounts == nil {
 		return false, nil // shutting down
 	}
-	// First, and whatever the result: logrotate moved the file. A file
-	// under /dev or /proc (stderr) keeps the descriptor opened at start:
-	// under Landlock it could not be opened again.
-	if !r.ruleset.KeepsOpen(r.c.Audit.Output) {
-		if err := r.out.reopen(); err != nil {
-			r.log.ErrorContext(ctx, "cannot reopen the audit log; writing it fails until it can be opened", "err", r.ruleset.Explain(err, sandbox.WriteFile))
-		}
-	}
-	r.al.Probe()
-	for _, w := range r.ruleset.ResolverWarnings() {
-		r.log.WarnContext(ctx, "landlock", "detail", w)
-	}
-
 	restart, disconnected, reason, err := r.apply(ctx)
+	defer func() { r.metrics.Reloaded(err == nil, time.Now()) }()
 	attrs := []slog.Attr{slog.String("result", "ok")}
 	if err != nil {
-		r.log.ErrorContext(ctx, "configuration reload failed; the running configuration stays", "err", err)
+		if errors.Is(err, errHalfWay) {
+			r.log.ErrorContext(ctx, reloadHalfWay, "err", err)
+		} else {
+			r.log.ErrorContext(ctx, reloadFailed, "err", err)
+		}
 		// The error text can name host paths; the audit log never does.
 		attrs = []slog.Attr{slog.String("result", "error"), slog.String("reason", reason)}
 	} else {
@@ -196,21 +199,40 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 		attrs = append(attrs, slog.String("trigger", trigger))
 	}
 	r.al.Event("server.reload", append(attrs, slog.Int64("duration_ms", time.Since(start).Milliseconds()))...)
-	r.metrics.Reloaded(err == nil, time.Now())
 	if err != nil {
 		return false, nil
 	}
 	return true, restart
 }
 
+// reopenAudit opens the audit log again, whatever the reload comes to:
+// logrotate moved the file. A file under /dev or /proc (stderr) keeps the
+// descriptor opened at start: under Landlock it could not be opened again.
+func (r *running) reopenAudit(ctx context.Context) {
+	if !r.ruleset.KeepsOpen(r.c.Audit.Output) {
+		if err := r.out.reopen(); err != nil {
+			r.log.ErrorContext(ctx, "cannot reopen the audit log; writing it fails until it can be opened", "err", r.ruleset.Explain(err, sandbox.WriteFile))
+		}
+	}
+	r.al.Probe()
+}
+
 // apply builds the new configuration and switches to it. Everything that
 // can fail comes first; the switch cannot fail. A panic is a failure too: one
-// that comes during the switch may leave some of the new settings in use,
-// which the next reload completes.
+// that comes during the switch may leave some of the new settings in use
+// (errHalfWay), and the next reload makes the whole switch again.
 func (r *running) apply(ctx context.Context) (restart []string, disconnected int, reason string, err error) {
+	switching := false
 	defer r.metrics.Contain(r.log, reloadPanicked, func() {
-		restart, disconnected, reason, err = nil, 0, reloadInternal, errors.New("internal error")
+		restart, disconnected, reason, err = nil, 0, reloadInternal, errReload
+		if switching {
+			err = errHalfWay
+		}
 	})
+	r.reopenAudit(ctx)
+	for _, w := range r.ruleset.ResolverWarnings() {
+		r.log.WarnContext(ctx, "landlock", "detail", w)
+	}
 	c, masked, err := buildConfig(r.flags, r.opts, r.getenv, true)
 	if err != nil {
 		return nil, 0, reloadConfig, r.ruleset.Explain(err, sandbox.ReadFile)
@@ -302,6 +324,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 			return nil, 0, reloadAuditOutput, r.ruleset.Explain(err, sandbox.WriteFile)
 		}
 	}
+	switching = true
 	if disconnected, err = r.srv.Reload(serverConfig(c, authn, mounts, hostKeys)); err != nil {
 		_ = mounts.Close()
 		if auditFile != nil {
@@ -328,11 +351,14 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if was := r.pprof.Swap(c.Metrics.Pprof); r.metrics != nil && was != c.Metrics.Pprof {
 		r.log.InfoContext(ctx, "pprof changed", "enabled", c.Metrics.Pprof)
 	}
-	_ = r.mounts.Close()
-	hostKeys.logChanges(ctx, r.log, r.hostKeys)
+	// All at once, as the next reload starts from these after a panic; and
+	// before the old table is closed, from which it could not.
+	oldMounts, oldKeys := r.mounts, r.hostKeys
 	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs = c, mounts, keys, hostKeys, specsByName(hookSpecs)
 	r.tables = append(r.tables, mounts)
 	r.setInUse()
+	_ = oldMounts.Close()
+	hostKeys.logChanges(ctx, r.log, oldKeys)
 	select {
 	case r.reloaded <- struct{}{}:
 	default:

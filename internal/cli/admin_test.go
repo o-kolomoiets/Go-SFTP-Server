@@ -21,6 +21,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 func get(t *testing.T, url string) (int, string) {
@@ -350,7 +351,7 @@ func TestRecoverAudit(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			recoverAudit(ctx, al, 10*time.Millisecond, slog.New(slog.DiscardHandler), nil)
+			recoverAudit(ctx, al, 10*time.Millisecond, slog.New(testutil.NoPanics(t, nil)), nil)
 		}()
 		// Probes go on while the log fails (timers are coarse on Windows,
 		// so wait for them rather than count ticks).

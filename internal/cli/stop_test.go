@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -66,7 +67,7 @@ func TestGiveUp(t *testing.T) {
 			defer table.Close()
 			synctest.Test(t, func(t *testing.T) {
 				answer := make(chan struct{})
-				r := &running{log: slog.New(slog.DiscardHandler), disks: &config.Disks{Patience: patience, Look: func(path string) {
+				r := &running{log: slog.New(testutil.NoPanics(t, nil)), disks: &config.Disks{Patience: patience, Look: func(path string) {
 					if tc.hung != "" && filepath.Base(path) == tc.hung {
 						<-answer
 					}
