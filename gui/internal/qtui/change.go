@@ -147,6 +147,8 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 		switch {
 		case c.Reloaded:
 			text += " gosftpd read what was saved before the error, and uses it already."
+		case c.ReloadFailed == app.ReloadInternal:
+			text += " An error in gosftpd also kept it from reading the configuration to the end: parts of what was saved may apply already. To be sure, stop sharing and start it again."
 		case c.ReloadFailed != "":
 			text += fmt.Sprintf(" gosftpd also refused to read the configuration (%s) and keeps sharing as before.", c.ReloadFailed)
 		}
@@ -158,8 +160,11 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 		return
 	}
 	if c.ReloadFailed != "" {
-		w.fail(fmt.Sprintf("%s But gosftpd refused to read its configuration (%s), and shares as before: this applies when sharing starts again.", done, c.ReloadFailed),
-			joinNonEmpty(c.ReloadDetail, c.Warnings))
+		text := fmt.Sprintf("%s But gosftpd refused to read its configuration (%s), and shares as before: this applies when sharing starts again.", done, c.ReloadFailed)
+		if c.ReloadFailed == app.ReloadInternal {
+			text = done + " But an error in gosftpd kept it from reading its configuration to the end: this may not apply yet. To be sure, stop sharing and start it again."
+		}
+		w.fail(text, joinNonEmpty(c.ReloadDetail, c.Warnings))
 		return
 	}
 	w.showMore(c.Warnings)

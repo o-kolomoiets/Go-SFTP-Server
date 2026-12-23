@@ -118,6 +118,9 @@ func TestPlainRecord(t *testing.T) {
 	if got := PlainRecord(supervisor.LogRecord{Level: "ERROR", Msg: "landlock: failed"}); !strings.Contains(got, "did not start") {
 		t.Errorf("landlock failed: %q", got)
 	}
+	if got := PlainRecord(supervisor.LogRecord{Level: "ERROR", Msg: "configuration reload failed half way; some of the new settings may be in use"}); !strings.Contains(got, "may apply already") {
+		t.Errorf("a reload that failed half way: %q", got)
+	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "something new", Attrs: map[string]any{"k": "v"}}); got != "WARN something new k=v" {
 		t.Errorf("unknown: %q", got)
 	}

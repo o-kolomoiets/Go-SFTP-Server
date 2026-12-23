@@ -423,6 +423,7 @@ func (a *App) resumable(path string) bool {
 var plainWarnings = []struct{ prefix, text string }{
 	{"refusing connection: audit log unavailable", "Connections are refused: the activity log cannot be written. Is the disk full?"},
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
+	{"configuration reload failed half way", "An error in gosftpd kept it from reading the changed configuration to the end: parts of it may apply already. To be sure, stop sharing and start it again. Please report it."},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
 	{"closed connections that did not finish in time", "Stopping cut connections that did not finish in time."},
 	{"closed connections wait for a disk that does not answer", "The disk of a folder does not answer: sharing stopped without waiting for it."},

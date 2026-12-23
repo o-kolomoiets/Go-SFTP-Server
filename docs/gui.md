@@ -514,10 +514,14 @@ key, which people's programs will warn about.
 - **A shared folder on macOS shows no files to people**: macOS has not
   given the app access to it. Allow it in System Settings, Privacy &
   Security, Files and Folders, then stop and start sharing.
-- **"… because of an error in gosftpd. Please report it."**, a warning under
-  **Activity**: a bug ended somebody's connection, or something that gosftpd
-  does in the background. Sharing goes on, and they can connect again. Copy
-  the warning into [an issue](https://github.com/o-kolomoiets/go-sftp-server/issues).
+- **"… because of an error in gosftpd"**, a warning under **Activity**: a
+  bug ended somebody's connection, or something that gosftpd does in the
+  background. Sharing goes on, and they can connect again. Copy the warning
+  into [an issue](https://github.com/o-kolomoiets/go-sftp-server/issues).
+- **"An error in gosftpd kept it from reading its configuration to the
+  end"** after a change: it is saved, but nobody knows how much of it applies
+  already. **Stop sharing**, then **Start sharing**, applies all of it.
+  Please report this one too.
 - **An error from gosftpd**: the window shows it as gosftpd wrote it, with
   gosftpd's full output below the message; the
   [operations guide](operations.md) and the
