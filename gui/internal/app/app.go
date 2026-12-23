@@ -60,6 +60,10 @@ type App struct {
 	logSeq   int // the number of the last line of the log
 	warnings []warning
 	reloaded bool // the server has read its configuration again since its start
+	// itself is set while gosftpd reads its configuration again without
+	// having been asked to; itselfFrom is logSeq when that began.
+	itself     bool
+	itselfFrom int
 	// seen is what the last look found where a folder should be, by path:
 	// nil for nothing. shared is what of it gosftpd opened (Look).
 	seen, shared map[string]fs.FileInfo
@@ -385,7 +389,7 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	// server.stop, do not count. The new server's server.start and
 	// sessions follow, and may come before Start returns.
 	a.mu.Lock()
-	a.logTail, a.warnings, a.reloaded = nil, nil, false
+	a.logTail, a.warnings, a.reloaded, a.itself = nil, nil, false, false
 	a.opensLocked()
 	_ = a.pollLocked()
 	a.activity.Exited()
@@ -453,11 +457,12 @@ func (a *App) waitPrevious(ctx context.Context, waiting func(pid int)) error {
 // log keeps the last warnings and errors of gosftpd's operational log, and
 // what they say in plain words.
 func (a *App) log(r supervisor.LogRecord) {
-	if r.Text == "" && r.Level != "WARN" && r.Level != "ERROR" {
-		return
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if r.Text == "" && r.Level != "WARN" && r.Level != "ERROR" {
+		a.reloadsItselfLocked(r.Msg)
+		return
+	}
 	a.logSeq++
 	at := r.Time
 	if at.IsZero() {

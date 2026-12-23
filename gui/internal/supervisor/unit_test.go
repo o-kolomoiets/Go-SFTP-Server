@@ -480,10 +480,45 @@ func TestActivity(t *testing.T) {
 	// Another log, or a shorter one: those who were connected still are.
 	a.Apply(Event{Name: "server.start", Landlock: "v5"})
 	a.Apply(Event{Name: "session.start", ConnID: "c5", SessionID: "s1", User: "alice"})
+	a.Apply(Event{Name: "server.reload", Result: "ok", RestartRequired: "server.listen"})
 	a.Apply(Event{Name: "fs.upload"})
 	a.Reset()
-	if c := a.Connected(); len(a.Transfers) != 0 || !a.Running || a.Landlock != "v5" || len(c) != 1 || c[0].User != "alice" {
+	if c := a.Connected(); len(a.Transfers) != 0 || !a.Running || a.Landlock != "v5" || len(c) != 1 || c[0].User != "alice" || !slices.Equal(a.Pending, []string{"server.listen"}) {
 		t.Errorf("after Reset: %+v", a)
+	}
+}
+
+// What waits for a restart is what the last reload that succeeded named,
+// until gosftpd starts again.
+func TestActivityPending(t *testing.T) {
+	reload := func(keys string) Event {
+		return Event{Name: "server.reload", Result: "ok", RestartRequired: keys, Trigger: "disk"}
+	}
+	var a Activity
+	for _, tc := range []struct {
+		what string
+		e    Event
+		want []string
+	}{
+		{"a reload", reload("mounts.a.path,mounts.b.path"), []string{"mounts.a.path", "mounts.b.path"}},
+		{"one that failed", Event{Name: "server.reload", Result: "error", Reason: "config"}, []string{"mounts.a.path", "mounts.b.path"}},
+		{"another", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"one that says nothing waits", reload(""), nil},
+		{"another", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"a start, after one that was killed", Event{Name: "server.start"}, nil},
+		{"a reload", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"a stop", Event{Name: "server.stop"}, nil},
+	} {
+		if a.Apply(tc.e); !slices.Equal(a.Pending, tc.want) {
+			t.Errorf("after %s: %q, want %q", tc.what, a.Pending, tc.want)
+		}
+	}
+	a.Apply(reload("mounts.b.path"))
+	if a.Reset(); len(a.Pending) != 1 {
+		t.Errorf("after the log was emptied: %q", a.Pending)
+	}
+	if a.Exited(); a.Pending != nil {
+		t.Errorf("after the exit: %q", a.Pending)
 	}
 }
 

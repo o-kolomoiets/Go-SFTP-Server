@@ -5,6 +5,7 @@
 package supervisor
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -659,6 +660,32 @@ func TestServe(t *testing.T) {
 	}
 	if _, err := s.Reload(ctx, g.Layout.AuditLog()); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("Reload after the exit: %v", err)
+	}
+}
+
+// A reload that gosftpd makes by itself does not answer the GUI's: the
+// configuration may have changed after it was read.
+func TestReloadSkipsItsOwn(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "audit.jsonl")
+	const reloads = `trap 'echo "{\"event\":\"server.reload\",\"result\":\"ok\",\"trigger\":\"disk\"}" >>"$0"
+echo "{\"event\":\"server.reload\",\"result\":\"ok\",\"disconnected\":2}" >>"$0"' HUP
+echo ready
+while :; do sleep 0.01; done`
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", reloads, log)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cmd: cmd, done: make(chan struct{})}
+	if r, err := s.Reload(t.Context(), log); err != nil || !r.OK || r.Disconnected != 2 {
+		t.Errorf("Reload = %+v, %v", r, err)
 	}
 }
 

@@ -7,6 +7,7 @@ package qtui
 import (
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -143,6 +144,28 @@ func TestErrorHoldsRestart(t *testing.T) {
 		access("upload")
 	})
 	waitFor(t, "the restart after the next change", func() bool { return w.state == sharing && w.shown.PID != pid })
+}
+
+// gosftpd reads its configuration again by itself once a disk that did not
+// answer does. What waits for a restart then, the window takes up as after a
+// change.
+func TestRestartWithoutChange(t *testing.T) {
+	w, a, inbox := newWindow(t, Options{})
+	end := connect(t, w, "partner", share(t, w, inbox))
+	pid := on(func() int { return w.shown.PID })
+	log, err := os.OpenFile(a.G.Layout.AuditLog(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if _, err := log.WriteString(`{"event":"server.reload","result":"ok","restart_required":"mounts.Inbox.path","trigger":"disk"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the window to say what waits", func() bool {
+		return strings.HasPrefix(w.waiting.Text(), "The server has to start again to share the folder Inbox. It does so by itself once nobody is connected.") && w.restartNow.IsVisible()
+	})
+	end()
+	waitFor(t, "the restart", func() bool { return w.state == sharing && w.shown.PID != pid && w.waiting.Text() == "" })
 }
 
 // needsRestart changes a setting by hand that gosftpd takes up only when it

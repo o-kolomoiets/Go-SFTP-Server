@@ -604,6 +604,32 @@ func TestWarningsAfterReload(t *testing.T) {
 	recheck(atStart, happened)
 	warn("landlock", "at a reload")
 	recheck(atStart, happened)
+
+	// So does one that gosftpd makes by itself.
+	info := func(msg string) { a.log(supervisor.LogRecord{Time: time.Now(), Level: "INFO", Msg: msg}) }
+	texts := func() (out []string) {
+		t.Helper()
+		for _, w := range warnings(t, a, "") {
+			out = append(out, w.Text)
+		}
+		return out
+	}
+	warn("configuration", "before")
+	info(hasReloaded) // the last line of the reload before, which comes late
+	const before, during = "WARN configuration detail=before", "WARN configuration detail=during"
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, before}) {
+		t.Errorf("warnings before gosftpd reloads by itself: %q", got)
+	}
+	info(reloadsItself + "; and more")
+	warn("configuration", "during")
+	info("something else")
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, before, during}) {
+		t.Errorf("warnings while gosftpd reloads by itself: %q", got)
+	}
+	info(hasReloaded)
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, during}) {
+		t.Errorf("warnings after gosftpd reloaded by itself: %q", got)
+	}
 }
 
 // Failed logins of the people of the configuration are listed, a series

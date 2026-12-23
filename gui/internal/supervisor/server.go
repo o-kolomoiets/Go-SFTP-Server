@@ -283,7 +283,8 @@ func (s *Server) Stop() {
 // StopNow ends gosftpd's wait with the second SIGTERM, which closes the
 // connections that are still open ("Stop now"): the audit log gets the
 // uploads it cut, as at the end of the wait. If gosftpd has not begun to
-// stop after a second, or still runs a few seconds later, it is killed.
+// stop after a second, or still runs ten later, it is killed: it takes six
+// when a disk does not answer.
 func (s *Server) StopNow() {
 	s.Stop()
 	select {
@@ -295,7 +296,7 @@ func (s *Server) StopNow() {
 	_ = s.cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-s.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		s.Kill()
 	}
 }
@@ -313,7 +314,9 @@ var ErrNotRunning = errors.New("gosftpd is not running")
 // Reload asks gosftpd to read its configuration again (SIGHUP, ADR 0005)
 // and waits, until ctx ends, for its server.reload event in the audit log
 // at auditLog. One reload runs at a time: two quick signals could give
-// one reload. A failed reload keeps the running configuration; its text
+// one reload. One that gosftpd makes by itself meanwhile, as it does when a
+// disk answers again, may have begun before the signal: the one for the
+// signal follows. A failed reload keeps the running configuration; its text
 // is in the operational log, since the audit log never names host paths.
 func (s *Server) Reload(ctx context.Context, auditLog string) (ReloadResult, error) {
 	s.reload.Lock()
@@ -345,7 +348,7 @@ func (s *Server) Reload(ctx context.Context, auditLog string) (ReloadResult, err
 			return ReloadResult{}, err
 		}
 		for _, e := range events {
-			if e.Name == "server.reload" {
+			if e.Name == "server.reload" && e.Trigger == "" {
 				return e.reloadResult(), nil
 			}
 		}

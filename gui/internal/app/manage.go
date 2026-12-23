@@ -155,10 +155,8 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	c.RestartRequired = r.RestartRequired
 	c.Disconnected = r.Disconnected
 	if r.OK {
-		// What still holds of the configuration's warnings, this reload
-		// logged again.
 		a.mu.Lock()
-		a.warnings = slices.DeleteFunc(a.warnings, func(w warning) bool { return w.state && w.seq <= mark })
+		a.saidAgainLocked(mark)
 		a.mu.Unlock()
 	} else {
 		c.ReloadFailed = r.Reason

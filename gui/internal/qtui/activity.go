@@ -71,7 +71,7 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 }
 
 // readActivity reads what gosftpd wrote to the audit log since the last
-// time: who is connected, and the activity.
+// time: who is connected, what waits for a restart, and the activity.
 func (w *Window) readActivity() {
 	snap, err := w.app.Activity()
 	if err != nil {
@@ -88,6 +88,9 @@ func (w *Window) readActivity() {
 		has[s.ConnID] = access
 	}
 	w.has = has
+	if w.state == sharing {
+		w.pending = snap.Pending
+	}
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who

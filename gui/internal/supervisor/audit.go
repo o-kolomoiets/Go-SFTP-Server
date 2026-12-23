@@ -36,6 +36,7 @@ type Event struct {
 	Result          string    `json:"result"`
 	Reason          string    `json:"reason"`
 	RestartRequired string    `json:"restart_required"`
+	Trigger         string    `json:"trigger"` // of a reload that gosftpd made by itself: disk
 	Disconnected    int       `json:"disconnected"`
 	Landlock        string    `json:"landlock"`
 	Attempts        int       `json:"attempts"`
@@ -215,6 +216,9 @@ type Activity struct {
 	Sessions  map[string]Session
 	Transfers []Event // the newest last
 	Dropped   bool    // there were more transfers, older ones
+	// Pending are the settings that wait for a restart: what the last
+	// reload named, also one that gosftpd made by itself.
+	Pending []string
 	// Known are the people of the configuration. Failed logins of others
 	// are not listed: anyone who finds the server tries names.
 	Known map[string]bool
@@ -238,11 +242,14 @@ func (a *Activity) Apply(e Event) {
 	case e.Name == "server.start":
 		// Only sessions after the last server.start count: a stop that
 		// was cut short wrote no session.end.
-		a.Running, a.Landlock = true, e.Landlock
+		a.Running, a.Landlock, a.Pending = true, e.Landlock, nil
 		clear(a.Sessions)
+	case e.Name == "server.reload":
+		if r := e.reloadResult(); r.OK { // else it serves what it did
+			a.Pending = r.RestartRequired
+		}
 	case e.Name == "server.stop":
-		a.Running = false
-		clear(a.Sessions)
+		a.Exited()
 	case e.Name == "session.start":
 		a.Sessions[key] = Session{ConnID: e.ConnID, SessionID: e.SessionID, User: e.User, RemoteAddr: e.RemoteAddr, Since: e.Time}
 	case e.Name == "session.end":
@@ -300,15 +307,15 @@ func (a *Activity) Clear() { a.Transfers, a.Dropped = nil, false }
 // stop that wrote neither session.end nor server.stop (Stop now, or a
 // stop after the GUI died).
 func (a *Activity) Exited() {
-	a.Running = false
+	a.Running, a.Pending = false, nil
 	clear(a.Sessions)
 }
 
 // Reset forgets the transfers: the log became another file or shorter, and
-// Poll reads it again from its start. Who is connected stays: that log
-// does not tell of those who connected before.
+// Poll reads it again from its start. Who is connected stays, and what
+// waits for a restart: that log does not tell of what came before.
 func (a *Activity) Reset() {
-	*a = Activity{Running: a.Running, Landlock: a.Landlock, Sessions: a.Sessions, Known: a.Known}
+	*a = Activity{Running: a.Running, Landlock: a.Landlock, Sessions: a.Sessions, Pending: a.Pending, Known: a.Known}
 }
 
 // Connected returns the sessions, the oldest first.

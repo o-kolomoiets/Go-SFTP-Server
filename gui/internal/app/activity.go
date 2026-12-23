@@ -215,6 +215,10 @@ type Snapshot struct {
 	Entries   []Entry              // the newest first
 	Older     bool                 // the log has older entries, which are not listed
 	Warnings  []Warning            // the newest last
+	// Pending are the settings that apply only once gosftpd starts again
+	// (Restart), as the last reload named them. That may be one that
+	// gosftpd made by itself, because a disk answered again.
+	Pending []string
 }
 
 // Warning is a warning or error of gosftpd, in plain words.
@@ -232,7 +236,7 @@ func (a *App) Activity() (Snapshot, error) {
 	defer a.mu.Unlock()
 	s := Snapshot{Sharing: a.srv != nil, Connected: connected}
 	if s.Sharing {
-		s.Landlock = a.activity.Landlock
+		s.Landlock, s.Pending = a.activity.Landlock, a.activity.Pending
 	}
 	s.Older = a.activity.Dropped || a.skipped
 	for _, e := range slices.Backward(a.activity.Transfers) {
@@ -269,6 +273,32 @@ func (a *App) warnLocked(at time.Time, r supervisor.LogRecord) {
 	if len(a.warnings) > maxWarnings {
 		a.warnings = a.warnings[len(a.warnings)-maxWarnings:]
 	}
+}
+
+// What gosftpd logs when it begins to read its configuration again by
+// itself, because a disk that did not answer does, and once it has.
+const (
+	reloadsItself = "a disk that did not answer does now"
+	hasReloaded   = "configuration reloaded"
+)
+
+// reloadsItselfLocked follows, by the messages gosftpd logs, a reload that
+// nobody asked for. a.mu is held.
+func (a *App) reloadsItselfLocked(msg string) {
+	switch {
+	case strings.HasPrefix(msg, reloadsItself):
+		a.itself, a.itselfFrom, a.reloaded = true, a.logSeq, true
+	case msg == hasReloaded && a.itself:
+		a.itself = false
+		a.saidAgainLocked(a.itselfFrom)
+	}
+}
+
+// saidAgainLocked drops the warnings about the configuration up to the line
+// from of the log: a reload has succeeded that began after it, and what of
+// them still holds, it logged again. a.mu is held.
+func (a *App) saidAgainLocked(from int) {
+	a.warnings = slices.DeleteFunc(a.warnings, func(w warning) bool { return w.state && w.seq <= from })
 }
 
 // repeated reports whether a reload that succeeds logs r again while it

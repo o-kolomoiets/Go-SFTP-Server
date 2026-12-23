@@ -135,6 +135,11 @@ func TestPlainWarningsAreGosftpds(t *testing.T) {
 			t.Errorf("gosftpd writes no message that begins with %q", w.prefix)
 		}
 	}
+	for _, msg := range []string{reloadsItself, hasReloaded} {
+		if !strings.Contains(source.String(), `"`+msg) {
+			t.Errorf("gosftpd writes no message that begins with %q", msg)
+		}
+	}
 }
 
 func TestPrefs(t *testing.T) {
