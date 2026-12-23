@@ -1,4 +1,4 @@
-# GoReleaser v2.19.0 configuration (ADR 0012): archives for Linux, macOS and
+# GoReleaser v2.20.7 configuration (ADR 0012): archives for Linux, macOS and
 # FreeBSD with their SBOMs, deb, rpm and Arch packages, checksums.txt and its
 # signature, the signed image ghcr.io/o-kolomoiets/gosftpd and a draft
 # GitHub release. Windows follows once the isolation tests pass there (M3b).
@@ -166,7 +166,7 @@ nfpms:
         # 12 lacks.
         dependencies: [procps]
       archlinux:
-        # nfpm v2.48.0 puts the pre-release into an Arch pkgver only with an
+        # nfpm v2.49.2 puts the pre-release into an Arch pkgver only with an
         # epoch: without one v0.5.0-rc.1 would be 0.5.0-1, the final's. Epoch
         # 0 is what pacman assumes without one: 0:0.5.0rc.1-1 sorts below
         # 0:0.5.0-1.

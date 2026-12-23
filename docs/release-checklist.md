@@ -33,7 +33,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    A stable version also needs its full documentation update merged
    ([docs-checklist.md](docs-checklist.md)); the first release candidate
    makes it due.
-4. Locally on the merged `main`, with GoReleaser v2.19.0 (the version
+4. Locally on the merged `main`, with GoReleaser v2.20.7 (the version
    `release.yml` names), syft and a Docker daemon with buildx:
 
    ```sh

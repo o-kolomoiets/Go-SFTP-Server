@@ -314,7 +314,7 @@ This adds up to 9 direct runtime dependencies (`goleak` is test-only). Every new
 
 **Not used:** `afero` (`BasePathFs` does not isolate), `gliderlabs/ssh`, `charm.land/ssh`, `github.com/drakkan/crypto` (the fork is outdated, SFTPGo moved off it in v2.7.0, the repository returns 404), `pkg/sftp/v2` (alpha), viper, OpenTelemetry, `go-systemd`, `gopkg.in/yaml.v3` (archived 2025-04-01).
 
-**Tools:** golangci-lint v2.14.0, staticcheck v0.8.1 (`honnef.co/go/tools`), govulncheck v1.8.0 (`golang.org/x/vuln`), gosec v2.29.0, goreleaser v2.19.0 (not v2.18.2, whose `dockers_v2` digest is wrong; ADR 0012), cosign v3.1.4, syft v1.55.0, actionlint v1.7.12, gotestsum v1.13.0, `github.com/google/go-licenses/v2` v2.0.1. How the tools are run: in CI, `golang/govulncheck-action@v1` and golangci-lint v2.14.0, which already bundles staticcheck v0.8.1 and gosec v2.29.0; actionlint and go-licenses run via `go tool -modfile=tools/go.mod actionlint|go-licenses` both in CI and locally. Locally: `go tool -modfile=tools/go.mod govulncheck|staticcheck|gotestsum` via the Makefile; a separate `tools/go.mod` keeps the tools out of the user's module graph. golangci-lint is installed as a binary: its documentation does not recommend `go install` or `go tool`.
+**Tools:** golangci-lint v2.14.0, staticcheck v0.8.1 (`honnef.co/go/tools`), govulncheck v1.8.0 (`golang.org/x/vuln`), gosec v2.29.0, goreleaser v2.20.7 (not v2.18.2, whose `dockers_v2` digest is wrong; ADR 0012), cosign v3.1.4, syft v1.55.0, actionlint v1.7.12, gotestsum v1.13.0, `github.com/google/go-licenses/v2` v2.0.1. How the tools are run: in CI, `golang/govulncheck-action@v1` and golangci-lint v2.14.0, which already bundles staticcheck v0.8.1 and gosec v2.29.0; actionlint and go-licenses run via `go tool -modfile=tools/go.mod actionlint|go-licenses` both in CI and locally. Locally: `go tool -modfile=tools/go.mod govulncheck|staticcheck|gotestsum` via the Makefile; a separate `tools/go.mod` keeps the tools out of the user's module graph. golangci-lint is installed as a binary: its documentation does not recommend `go install` or `go tool`.
 
 ### 4.6 Go version policy
 
@@ -1338,7 +1338,7 @@ Upstream does not fuzz the server side of `pkg/sftp`: OSS-Fuzz and CIFuzz run on
 | Vulnerabilities | `golang/govulncheck-action` v1; weekly on `main`; `govulncheck -mode=binary` for the release binary | PR + cron | yes |
 | CodeQL (default setup), `actions/dependency-review-action` v5 | CodeQL: the ruleset rule "Require code scanning results"; dependency review: job `deps-review` | PR | yes |
 | Minimum coverage thresholds | security packages, a step in job `test` | PR, from M3 | yes |
-| `goreleaser release --snapshot --clean --skip=sign`: the archives, packages, SBOMs and both images, checked | job `goreleaser-check` (GoReleaser v2.19.0, syft, BuildKit pinned by digest) | PR, from M2; packages, SBOMs and images from M5 | yes |
+| `goreleaser release --snapshot --clean --skip=sign`: the archives, packages, SBOMs and both images, checked | job `goreleaser-check` (GoReleaser v2.20.7, syft, BuildKit pinned by digest) | PR, from M2; packages, SBOMs and images from M5 | yes |
 | Reproducible builds | two cold snapshot builds compared, job `reproducible` (ADR 0012) | PR, from M5 | yes |
 | Packages | deb, rpm and Arch installed, reloaded, upgraded and removed under systemd, job `packages` (`test/packages/`) | PR, from M5 | yes |
 | Container image | the documented Docker commands and the atmoz/sftp examples against the image, job `docker` (`test/docker/`) | PR, from M5 | yes |
