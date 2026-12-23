@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -50,6 +51,10 @@ var ignoredOptions = map[string]bool{
 	"no-user-rc":          true,
 }
 
+// opensshBody begins the base64 body of an OpenSSH private key: it is
+// "openssh-key-v1".
+const opensshBody = "b3BlbnNzaC1rZXktdjE"
+
 // OtherKeyFormat says what s is, and what to give instead, when s begins as a
 // key in another format than authorized_keys: a private key (OpenSSH, PEM or
 // PuTTY), or a public key as PuTTYgen saves it. It returns "" for anything
@@ -59,7 +64,7 @@ func OtherKeyFormat(s string) string {
 	switch {
 	case strings.HasPrefix(s, "-----BEGIN ") && strings.Contains(s, "PRIVATE KEY-----"),
 		strings.HasPrefix(s, "PuTTY-User-Key-File-"),
-		strings.HasPrefix(s, "b3BlbnNzaC1rZXktdjE"): // "openssh-key-v1" in base64: pasted without the BEGIN line
+		strings.HasPrefix(s, opensshBody): // pasted without the BEGIN line
 		return "this is a private key, which must stay with its owner: give the public key instead, the file ending in .pub"
 	case strings.HasPrefix(s, "---- BEGIN SSH2 PUBLIC KEY"):
 		return "this is a public key in the SSH2 format, as PuTTYgen saves it: convert it with 'ssh-keygen -i -f FILE'"
@@ -67,11 +72,14 @@ func OtherKeyFormat(s string) string {
 	return ""
 }
 
-// endsOtherKey reports whether line is the last of a key that OtherKeyFormat
-// recognized by its first line.
-func endsOtherKey(line []byte) bool {
-	return bytes.Contains(line, []byte("-----END ")) || bytes.Contains(line, []byte("---- END "))
-}
+var (
+	// otherKeyLine matches the lines below the first one of a key that
+	// OtherKeyFormat recognized: base64, a header ("Comment: x") or the last
+	// line. No line of authorized_keys has any of these forms.
+	otherKeyLine = regexp.MustCompile(`^(?:[A-Za-z0-9+/=]+|[A-Za-z0-9-]+:.*|-----END .*|---- END .*)$`)
+	// otherKeyEnd matches its last line, or the whole key on one line.
+	otherKeyEnd = regexp.MustCompile(`-----END |---- END |^Private-MAC:`)
+)
 
 // ParseAuthorizedKeys parses authorized_keys data. Lines with unsupported key
 // types or options are skipped and reported in warnings, as "source:line: reason";
@@ -85,17 +93,19 @@ func ParseAuthorizedKeys(data []byte, source string) (keys []Key, warnings []str
 			continue
 		}
 		where := fmt.Sprintf("%s:%d", source, n+1)
-		if what := OtherKeyFormat(string(line)); what != "" && !other {
+		body := other && bytes.HasPrefix(line, []byte(opensshBody))
+		if what := OtherKeyFormat(string(line)); what != "" && !body {
 			warnings = append(warnings, where+": "+what)
-			other = !endsOtherKey(line)
+			other = !otherKeyEnd.Match(line)
+			continue
+		}
+		if other = other && otherKeyLine.Match(line); other {
+			other = !otherKeyEnd.Match(line)
 			continue
 		}
 		k, err := parseLine(line)
 		if err != nil {
-			if !other {
-				warnings = append(warnings, where+": "+err.Error())
-			}
-			other = other && !endsOtherKey(line)
+			warnings = append(warnings, where+": "+err.Error())
 			continue
 		}
 		k.Source = where

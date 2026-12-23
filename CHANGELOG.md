@@ -237,10 +237,11 @@ Most of these were found by the check against the security checklist
   filesystem) sent the client the error's text, which names the host path;
   it now gets "operation failed", as for other errors.
 - A private key given by mistake to `gosftpd user add --key` was repeated in
-  the error, on the terminal and in the logs of whatever ran the command. A
-  private key is now refused, there and in an `authorized_keys` file or
-  setting, with what to give instead, and never repeated. A public key in
-  the SSH2 format, as PuTTYgen saves it, gets the command that converts it.
+  the error, on the terminal and in the logs of whatever ran the command. The
+  error no longer repeats what `--key` was given unless it names a file, and
+  a private key is refused, there and in an `authorized_keys` file or
+  setting, with what to give instead. A public key in the SSH2 format, as
+  PuTTYgen saves it, gets the command that converts it.
 - When every password hash in the configuration had the same parameters, and
   those were cheaper than gosftpd's own, such as hashes imported from
   another system, an unknown user name took longer to refuse than a wrong

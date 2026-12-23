@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -525,11 +526,17 @@ func keyLines(arg string) ([]string, error) {
 		return []string{line}, nil
 	}
 	if len(arg) > maxKeyFileName || strings.ContainsAny(arg, "\r\n") {
-		return nil, errors.New("--key: neither a public key (ssh-ed25519 AAAA...) nor the name of a file that holds one")
+		return nil, errNoKey
 	}
 	data, err := os.ReadFile(arg)
-	if err != nil {
-		return nil, fmt.Errorf("--key: %w", err)
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err // without the name, which may be a piece of a private key
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errNoKey
+	case err != nil:
+		return nil, fmt.Errorf("--key: cannot read the file: %w", err)
 	}
 	if what := auth.OtherKeyFormat(string(data)); what != "" {
 		return nil, fmt.Errorf("--key %s: %s", arg, what)
@@ -554,6 +561,9 @@ func keyLines(arg string) ([]string, error) {
 	}
 	return lines, nil
 }
+
+// errNoKey is the error for a --key that is neither. It does not repeat it.
+var errNoKey = errors.New("--key: neither a public key (ssh-ed25519 AAAA...) nor the name of an existing file")
 
 // maxKeyFileName bounds the file name --key takes: a key pasted by mistake is
 // longer than most paths.

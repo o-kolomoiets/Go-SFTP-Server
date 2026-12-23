@@ -182,10 +182,25 @@ func TestPrivateKeyRefused(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Error("init wrote a configuration that cannot start")
 	}
-	// Text that is no key and too long for a file name is not repeated either.
-	junk := strings.Repeat("QyNTUxOQ", 200)
-	if code, _, stderr := execute(t, "user", "add", "alice", "--access", "a=read", "--key", junk); code != exitUsage || strings.Contains(stderr, "QyNTUxOQ") {
-		t.Errorf("a long text: exit %d; stderr %s", code, stderr)
+	// Text that is no key as a whole may be a piece of one: it is not
+	// repeated either.
+	const body = "QyNTUxOQAAACBSzZnOrrk2WwG"
+	for name, arg := range map[string]string{
+		"a line of base64":       body,
+		"in quotes":              `"` + private + `"`,
+		"in quotes, on one line": `"` + strings.ReplaceAll(private, "\n", " ") + `"`,
+		"from its third line on": body + " -----END OPENSSH PRIVATE KEY-----",
+		"below PuTTY's header":   "Encryption: none Private-Lines: 1 " + body,
+		"too long for a name":    strings.Repeat(body, 60),
+	} {
+		code, stdout, stderr := execute(t, "user", "add", "alice", "--access", "a=read", "--key", arg)
+		if code != exitUsage || !strings.Contains(stderr, "Error: --key: ") || strings.Contains(stdout+stderr, body[:12]) || strings.Contains(stdout+stderr, secret[:20]) {
+			t.Errorf("%s: exit %d; stderr %s", name, code, stderr)
+		}
+	}
+	// A file that is there and cannot be read says why, not where.
+	if code, _, stderr := execute(t, "user", "add", "alice", "--access", "a=read", "--key", dir); code != exitUsage || !strings.Contains(stderr, "--key: cannot read the file: ") || strings.Contains(stderr, dir) {
+		t.Errorf("a directory: exit %d; stderr %s", code, stderr)
 	}
 }
 
