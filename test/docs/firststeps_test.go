@@ -210,7 +210,9 @@ func newReader(t *testing.T) *reader {
 	tool := map[string]string{}
 	for _, name := range []string{"bash", "sftp", "ssh-keygen"} {
 		path, err := exec.LookPath(name)
-		if err != nil {
+		if err != nil && os.Getenv("CI") != "" {
+			t.Fatalf("%s is not installed: in CI this test must run", name)
+		} else if err != nil {
 			t.Skipf("%s is not installed", name)
 		}
 		tool[name] = path
