@@ -153,7 +153,8 @@ func (l *Logger) Event(event string, attrs ...slog.Attr) {
 	// The handler returns this event's own write error; the shared failure
 	// flag may already have been cleared by another event's write.
 	if err := l.l.Handler().Handle(context.Background(), r); err != nil {
-		args := append(append([]any(nil), l.attrs...), slog.String("event", event))
+		args := append([]any{slog.String("audit_err", err.Error())}, l.attrs...)
+		args = append(args, slog.String("event", event))
 		for _, a := range attrs {
 			args = append(args, a)
 		}

@@ -44,19 +44,25 @@ func FuzzAuthorizedKeys(f *testing.F) {
 		`environment="A=B" ` + key,
 		"# comment\n\n" + key + "\r\n" + key,
 		"ssh-dss AAAA",
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----\n" + key,
+		"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n" + key,
+		"---- BEGIN SSH2 PUBLIC KEY ----\nAAAA\n---- END SSH2 PUBLIC KEY ----\nAAAA",
 	} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		keys, warnings := ParseAuthorizedKeys(data, "fuzz")
-		lines := 0
+		lines, other := 0, false
 		for l := range bytes.SplitSeq(data, []byte("\n")) {
 			if l = bytes.TrimSpace(l); len(l) > 0 && l[0] != '#' {
 				lines++
+				other = other || OtherKeyFormat(string(l)) != ""
 			}
 		}
-		if len(keys)+len(warnings) != lines {
-			t.Fatalf("%d keys and %d warnings for %d lines", len(keys), len(warnings), lines)
+		// Every line is a key or has a warning; a key in another format has
+		// one for all its lines.
+		if n := len(keys) + len(warnings); n > lines || n < lines && !other || other && len(warnings) == 0 {
+			t.Fatalf("%d keys and %d warnings for %d lines (another format: %v)", len(keys), len(warnings), lines, other)
 		}
 		all := bytes.Split(data, []byte("\n"))
 		for _, k := range keys {

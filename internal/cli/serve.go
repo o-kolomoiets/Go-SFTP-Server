@@ -461,6 +461,8 @@ func checkConfig(c *config.Config, checkFS bool) ([]string, error) {
 }
 
 func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv func(string) string, stderr, stdout io.Writer) (err error) {
+	catchSIGPIPE()
+
 	// With --print-details, a start that fails says why on stdout too,
 	// last, with the final error; once serving has started, an error is
 	// no failed start.
@@ -500,9 +502,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		if stdin, err = stopStdin(ctx); err != nil {
 			return err
 		}
-		// The program that holds stdin's other end may hold the readers
-		// of stdout and stderr too: when it exits, they go with it.
-		catchSIGPIPE()
 	}
 	mode, modeWarns, err := selectMode(flags, o, getenv)
 	if err != nil {
@@ -524,9 +523,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 				err = errors.Join(err, rerr)
 			}
 		}()
-		// A write to a stdout or stderr whose reader has gone must not
-		// kill the process before that clean-up.
-		catchSIGPIPE()
 		modeWarns = append(modeWarns, eph.warnings...)
 	case modeAtmoz:
 		if c, atm, err = newAtmoz(flags, o, getenv); err != nil {

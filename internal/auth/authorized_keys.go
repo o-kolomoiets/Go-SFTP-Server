@@ -50,19 +50,52 @@ var ignoredOptions = map[string]bool{
 	"no-user-rc":          true,
 }
 
+// OtherKeyFormat says what s is, and what to give instead, when s begins as a
+// key in another format than authorized_keys: a private key (OpenSSH, PEM or
+// PuTTY), or a public key as PuTTYgen saves it. It returns "" for anything
+// else, and never a part of s.
+func OtherKeyFormat(s string) string {
+	s = strings.TrimSpace(s)
+	switch {
+	case strings.HasPrefix(s, "-----BEGIN ") && strings.Contains(s, "PRIVATE KEY-----"),
+		strings.HasPrefix(s, "PuTTY-User-Key-File-"),
+		strings.HasPrefix(s, "b3BlbnNzaC1rZXktdjE"): // "openssh-key-v1" in base64: pasted without the BEGIN line
+		return "this is a private key, which must stay with its owner: give the public key instead, the file ending in .pub"
+	case strings.HasPrefix(s, "---- BEGIN SSH2 PUBLIC KEY"):
+		return "this is a public key in the SSH2 format, as PuTTYgen saves it: convert it with 'ssh-keygen -i -f FILE'"
+	}
+	return ""
+}
+
+// endsOtherKey reports whether line is the last of a key that OtherKeyFormat
+// recognized by its first line.
+func endsOtherKey(line []byte) bool {
+	return bytes.Contains(line, []byte("-----END ")) || bytes.Contains(line, []byte("---- END "))
+}
+
 // ParseAuthorizedKeys parses authorized_keys data. Lines with unsupported key
 // types or options are skipped and reported in warnings, as "source:line: reason";
-// a line is never accepted with an option silently dropped.
+// a line is never accepted with an option silently dropped. A key in another
+// format (OtherKeyFormat) gets one warning for all its lines.
 func ParseAuthorizedKeys(data []byte, source string) (keys []Key, warnings []string) {
+	other := false // in a key in another format, which has its warning
 	for n, line := range bytes.Split(data, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
 		where := fmt.Sprintf("%s:%d", source, n+1)
+		if what := OtherKeyFormat(string(line)); what != "" && !other {
+			warnings = append(warnings, where+": "+what)
+			other = !endsOtherKey(line)
+			continue
+		}
 		k, err := parseLine(line)
 		if err != nil {
-			warnings = append(warnings, where+": "+err.Error())
+			if !other {
+				warnings = append(warnings, where+": "+err.Error())
+			}
+			other = other && !endsOtherKey(line)
 			continue
 		}
 		k.Source = where

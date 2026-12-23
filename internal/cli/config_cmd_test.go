@@ -362,7 +362,7 @@ func TestConfigShowJSONErrors(t *testing.T) {
 		{
 			name:  "argument",
 			extra: []string{"extra"},
-			want:  "Error: unknown command \"extra\" for \"gosftpd config show\"\nRun 'gosftpd --help' for usage.\n",
+			want:  "Error: unknown command \"extra\" for \"gosftpd config show\"\nRun 'gosftpd config show --help' for usage.\n",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

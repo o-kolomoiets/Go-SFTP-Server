@@ -125,6 +125,11 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 			}
 		} else if !fileExists(keysFile) {
 			return usageError{fmt.Errorf("--authorized-keys %s does not exist", keysFile)}
+		} else if data, err := os.ReadFile(keysFile); err == nil {
+			// Not written into a configuration that could not start.
+			if what := auth.OtherKeyFormat(string(data)); what != "" {
+				return usageError{fmt.Errorf("--authorized-keys %s: %s", keysFile, what)}
+			}
 		}
 		if keysFile != "" {
 			keysFile = absPath(keysFile)
@@ -241,10 +246,14 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 	}
 	cfgFlag := ""
 	if o.out != config.LocalFile {
-		cfgFlag = " --config " + o.out // not the file that serve finds by itself
+		cfgFlag = " --config " + shellQuote(o.out) // not the file that serve finds by itself
+	}
+	access := mounts[0].name + "=upload"
+	if mounts[0].readOnly {
+		access = mounts[0].name + "=read"
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
-	fmt.Fprintf(w, "  gosftpd user add NAME --key FILE --access %s=upload --write%s\n", mounts[0].name, cfgFlag)
+	fmt.Fprintf(w, "  gosftpd user add NAME --key FILE --access %s --write%s\n", shellQuote(access), cfgFlag)
 	fmt.Fprintf(w, "  gosftpd config validate --check-fs%s\n", cfgFlag)
 	fmt.Fprintf(w, "  gosftpd serve%s\n", cfgFlag)
 	return nil
