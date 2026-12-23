@@ -93,23 +93,18 @@ func (w *Window) addPersonRow(p supervisor.Person) {
 	l.SetContentsMargins(0, 0, 0, 0)
 	r.w.SetLayout(l.QLayout)
 	l.AddWidget2(newLabel(personText(p)).QWidget, 1)
-	r.access = qt.NewQPushButton3("Access…")
+	r.access = newButton("Access…", func() { w.editAccess(r.p) })
 	r.access.SetAccessibleName("Access of " + p.Name)
-	r.access.OnClicked(func() { w.editAccess(r.p) })
-	r.password = qt.NewQPushButton3("Password…")
+	r.password = newButton("Password…", func() { w.newPassword(r.p) })
 	r.password.SetAccessibleName("New password for " + p.Name)
-	r.password.OnClicked(func() { w.newPassword(r.p) })
+	toggle := "Disable"
 	if p.Status == "disabled" {
-		r.toggle = qt.NewQPushButton3("Enable")
-		r.toggle.SetAccessibleName("Enable " + p.Name)
-	} else {
-		r.toggle = qt.NewQPushButton3("Disable")
-		r.toggle.SetAccessibleName("Disable " + p.Name)
+		toggle = "Enable"
 	}
-	r.toggle.OnClicked(func() { w.toggle(r.p) })
-	r.remove = qt.NewQPushButton3("Remove")
+	r.toggle = newButton(toggle, func() { w.toggle(r.p) })
+	r.toggle.SetAccessibleName(toggle + " " + p.Name)
+	r.remove = newButton("Remove", func() { w.removePerson(r.p) })
 	r.remove.SetAccessibleName("Remove " + p.Name)
-	r.remove.OnClicked(func() { w.removePerson(r.p) })
 	for _, b := range []*qt.QPushButton{r.access, r.password, r.toggle, r.remove} {
 		l.AddWidget(b.QWidget)
 	}
@@ -278,47 +273,78 @@ func (w *Window) applyAccess(p supervisor.Person, access map[string]string) {
 	}})
 }
 
-// newPassword asks for a new password for the person, typed or generated.
-func (w *Window) newPassword(p supervisor.Person) {
-	dlg := qt.NewQDialog(w.win.QWidget)
-	dlg.SetWindowTitle("New password for " + p.Name)
+// passwordForm is the dialog that asks for a new password for a person,
+// typed or generated.
+type passwordForm struct {
+	dlg    *qt.QDialog
+	intro  *qt.QLabel
+	field  *qt.QLineEdit
+	warned bool // it says that OK may end their connection
+}
+
+func (w *Window) newPasswordForm(p supervisor.Person) *passwordForm {
+	f := &passwordForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit2(), warned: p.Password && slices.Contains(w.who, p.Name)}
+	f.dlg.SetWindowTitle("New password for " + p.Name)
 	l := qt.NewQVBoxLayout2()
-	dlg.SetLayout(l.QLayout)
-	l.AddWidget(newLabel(fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name)).QWidget)
+	f.dlg.SetLayout(l.QLayout)
+	intro := fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name)
+	if f.warned {
+		intro += fmt.Sprintf(" %s is connected: if they signed in with the old password, OK ends their connection at once, and a transfer under way is cut off.", p.Name)
+	}
+	f.intro = newLabel(intro)
+	l.AddWidget(f.intro.QWidget)
 	row := qt.NewQHBoxLayout2()
-	field := qt.NewQLineEdit2()
-	field.SetEchoMode(qt.QLineEdit__Password)
-	field.SetAccessibleName("New password")
-	gen := qt.NewQPushButton3("Generate…")
-	gen.SetAccessibleName("Generate a password")
-	gen.OnClicked(func() {
+	f.field.SetEchoMode(qt.QLineEdit__Password)
+	f.field.SetAccessibleName("New password")
+	gen := newButton("Generate…", func() {
 		pw := supervisor.GeneratePassword()
-		field.SetText(pw)
+		f.field.SetText(pw)
 		w.showGenerated(p.Name, pw)
 	})
-	row.AddWidget(field.QWidget)
+	gen.SetAccessibleName("Generate a password")
+	row.AddWidget(f.field.QWidget)
 	row.AddWidget(gen.QWidget)
 	l.AddLayout(row.QLayout)
-	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, dlg.QWidget)
-	buttons.OnAccepted(dlg.Accept)
-	buttons.OnRejected(dlg.Reject)
+	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, f.dlg.QWidget)
+	buttons.OnAccepted(f.dlg.Accept)
+	buttons.OnRejected(f.dlg.Reject)
 	l.AddWidget(buttons.QWidget)
-	ok := w.exec(dlg) == int(qt.QDialog__Accepted)
-	pw := field.Text()
-	field.SetText("")
-	dlg.DeleteLater()
-	if ok {
-		w.applyPassword(p, pw)
+	return f
+}
+
+// newPassword asks for a new password for the person.
+func (w *Window) newPassword(p supervisor.Person) {
+	f := w.newPasswordForm(p)
+	ok := w.exec(f.dlg) == int(qt.QDialog__Accepted)
+	pw := f.field.Text()
+	f.field.SetText("")
+	f.dlg.DeleteLater()
+	if !ok {
+		w.oldPassword(p)
+		return
+	}
+	w.applyPassword(p, pw, f.warned)
+}
+
+// oldPassword says that the person has no new password: they may have
+// been sent the one that was generated.
+func (w *Window) oldPassword(p supervisor.Person) {
+	if p.Password {
+		w.setStatus(fmt.Sprintf("Nothing was changed: %s signs in with the old password.", p.Name))
+	} else {
+		w.setStatus(fmt.Sprintf("Nothing was changed: %s has no password.", p.Name))
 	}
 }
 
-// applyPassword gives the person a new password.
-func (w *Window) applyPassword(p supervisor.Person, pw string) {
+// applyPassword gives the person a new password. warned is whether the
+// window said already that this may end their connection.
+func (w *Window) applyPassword(p supervisor.Person, pw string, warned bool) {
 	if err := supervisor.CheckPassword(pw); err != nil {
 		w.fail(err.Error(), "")
 		return
 	}
-	if p.Password && !w.mayCut(p.Name, "Change the password of "+p.Name+"?", " if they signed in with the old password") {
+	if p.Password && !warned && !w.mayCut(p.Name, "Change the password of "+p.Name+"?", " if they signed in with the old password") {
+		w.oldPassword(p)
 		return
 	}
 	w.do(change{

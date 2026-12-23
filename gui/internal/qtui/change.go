@@ -56,6 +56,7 @@ func (w *Window) do(c change) {
 		cur.Drop = true
 	}
 	w.readActivity() // the people connected have the access of before
+	before := w.now()
 	w.busy = true
 	wasSharing := w.state == sharing
 	w.updateEnabled()
@@ -66,7 +67,6 @@ func (w *Window) do(c change) {
 		return func() {
 			w.busy = false
 			w.readActivity() // those who connected meanwhile, too
-			before := w.cur
 			if loadErr == nil {
 				w.show(after)
 			}
@@ -116,9 +116,9 @@ func (w *Window) afterChange() {
 }
 
 // changed shows what a change did: an error, a reload gosftpd refused, or
-// done, with who has it only later. before is the configuration it
-// changed; wasSharing is whether gosftpd shared when it began.
-func (w *Window) changed(done string, before app.Current, c app.Change, err error, wasSharing bool) {
+// done, with who has it only later. before is what was served when it
+// began; wasSharing is whether gosftpd shared then.
+func (w *Window) changed(done string, before served, c app.Change, err error, wasSharing bool) {
 	if c.Reloaded {
 		w.pending, w.held = c.RestartRequired, false
 	}
@@ -223,31 +223,63 @@ func effective(cur app.Current, name string) (access map[string]string, ok bool)
 	}
 	access = maps.Clone(cur.People[i].Access)
 	for _, f := range cur.Settings.Folders {
-		if perm, has := access[f.Name]; has && f.ReadOnly {
-			switch perm {
-			case "read":
-			case "readwrite", "full":
-				access[f.Name] = "read"
-			case "upload":
-				delete(access, f.Name)
-			default: // by hand
-				access[f.Name] = "read only: " + perm
-			}
+		if f.ReadOnly {
+			onlyRead(access, f.Name)
 		}
 	}
 	return access, true
 }
 
+// onlyRead lowers access to a folder to what a read-only one allows.
+func onlyRead(access map[string]string, folder string) {
+	switch perm := access[folder]; perm {
+	case "", "upload":
+		delete(access, folder)
+	case "read", "readwrite", "full":
+		access[folder] = "read"
+	default: // by hand
+		access[folder] = "read only: " + perm
+	}
+}
+
+// served is what gosftpd serves: a configuration, less what of it waits for
+// a restart (pending) and the folders that are missing.
+type served struct {
+	cur     app.Current
+	pending []string
+}
+
+// now is what is served now.
+func (w *Window) now() served { return served{w.cur, w.pending} }
+
+// to is what the person named name gets when they connect: folder name to
+// permissions. ok is false for someone who may not sign in.
+func (v served) to(name string) (access map[string]string, ok bool) {
+	access, ok = effective(v.cur, name)
+	for _, folder := range v.cur.Missing {
+		delete(access, folder)
+	}
+	for _, k := range v.pending {
+		switch folder, key := mountOf(k); key {
+		case "path":
+			delete(access, folder)
+		case "read_only":
+			onlyRead(access, folder)
+		}
+	}
+	return access, ok
+}
+
 // keepers are the people who are connected and may do more on a
-// connection than the configuration gives them now: a connection keeps the
-// access it began with (ADR 0005).
+// connection than on one they would make now: a connection keeps the
+// access it began with (ADR 0005), and a folder that was moved since.
 func (w *Window) keepers() []string {
 	// A reload ends the connections of people who may not sign in any
 	// more, unless that was turned off by hand.
 	ends := !slices.Contains(w.cur.ByHand, "reload.disconnect_removed_users")
 	var names []string
 	for _, s := range w.snap.Connected {
-		now, ok := effective(w.cur, s.User)
+		now, ok := w.now().to(s.User)
 		if !ok && ends || slices.Contains(names, s.User) {
 			continue
 		}
@@ -258,13 +290,13 @@ func (w *Window) keepers() []string {
 	return names
 }
 
-// gain are the people who are connected and may do more now than with
-// before, once they connect again.
-func (w *Window) gain(before app.Current) []string {
+// gain are the people who are connected and may do more now than before,
+// once they connect again.
+func (w *Window) gain(before served) []string {
 	var names []string
 	for _, name := range w.who {
-		had, _ := effective(before, name)
-		if now, _ := effective(w.cur, name); narrows(now, had) {
+		had, _ := before.to(name)
+		if now, _ := w.now().to(name); narrows(now, had) {
 			names = append(names, name)
 		}
 	}
@@ -292,12 +324,15 @@ func (n waits) text() string {
 		case n.held:
 			out = append(out, "Press Restart now to have it do so.")
 		case len(n.who) > 0:
-			out = append(out, fmt.Sprintf("It does so by itself once nobody is connected. %s connected now: Restart now does not wait, and may cut their transfers.", isAre(n.who)))
+			out = append(out, fmt.Sprintf("It does so by itself once nobody is connected. %s connected now: Restart now gives their transfers up to 30 s.", isAre(n.who)))
 		}
 	}
 	if len(n.keep) > 0 {
 		out = append(out, fmt.Sprintf("%s keep%s the access they had until they disconnect.", listed(n.keep), s(n.keep)))
-		if len(n.pending) == 0 && len(n.missing) == 0 {
+		switch {
+		case len(n.missing) > 0:
+			out = append(out, "Stop sharing ends their connections.")
+		case len(n.pending) == 0:
 			out = append(out, "Restart now ends their connections.")
 		}
 	}
@@ -307,17 +342,25 @@ func (n waits) text() string {
 // mountKey matches a mount's key: $1 or $2 is the mount's name, $3 the key.
 var mountKey = regexp.MustCompile(`^mounts\.(?:"(.+)"|(.+))\.([a-z_]+)$`)
 
+// mountOf returns the name of the folder and the key that k, a key of the
+// configuration, sets; "" for one that is not a folder's.
+func mountOf(k string) (folder, key string) {
+	if m := mountKey.FindStringSubmatch(k); m != nil {
+		return m[1] + m[2], m[3]
+	}
+	return "", ""
+}
+
 // restartDoes says what a restart applies, for the keys of the
 // configuration that gosftpd names (restart_required).
 func restartDoes(keys []string) string {
 	var share, upload, other []string
 	for _, k := range keys {
-		m := mountKey.FindStringSubmatch(k)
-		switch {
-		case m != nil && m[3] == "path":
-			share = append(share, m[1]+m[2])
-		case m != nil && m[3] == "read_only":
-			upload = append(upload, m[1]+m[2])
+		switch folder, key := mountOf(k); key {
+		case "path":
+			share = append(share, folder)
+		case "read_only":
+			upload = append(upload, folder)
 		default:
 			other = append(other, k)
 		}
@@ -399,8 +442,7 @@ func (w *Window) restartClicked() {
 		w.setStatus("Restarting now…")
 		return
 	}
-	if len(w.who) > 0 && !w.confirm("Restart now?",
-		isAre(w.who)+" connected. The server waits up to 30 s for them to finish, then cuts their transfers.") {
+	if len(w.who) > 0 && !w.confirm("Restart now?", isAre(w.who)+" connected. "+waits30) {
 		return
 	}
 	if w.state != sharing || w.busy { // gosftpd exited while the question was open

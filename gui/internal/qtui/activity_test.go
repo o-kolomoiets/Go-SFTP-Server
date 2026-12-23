@@ -5,6 +5,7 @@
 package qtui
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -87,7 +88,7 @@ func TestActivityView(t *testing.T) {
 		if w.actFilter.AccessibleName() == "" || w.actTable.AccessibleName() == "" || w.actTable.TabKeyNavigation() {
 			t.Error("the activity's controls: no accessible name, or Tab moves inside the table")
 		}
-		if !w.actEmpty.IsVisible() || w.actTable.IsVisible() || w.actState.Text() != "Not sharing." {
+		if !w.actNote.IsVisible() || w.actTable.IsVisible() || w.actState.Text() != "Not sharing." {
 			t.Errorf("before the first share: state %q", w.actState.Text())
 		}
 		w.AddFolder(share)
@@ -114,16 +115,19 @@ func TestActivityView(t *testing.T) {
 		for c := range activityColumns {
 			row = append(row, w.actTable.Item(0, c).Text())
 		}
-		if row[1] != "partner" || row[2] != "Uploaded" || row[3] != "48.0 kB" || row[4] != "/two.pdf" {
+		if row[1] != "partner" || row[2] != "Uploaded" || row[3] != "48.0 kB" || row[4] != "Inbox" || row[5] != "/two.pdf" {
 			t.Errorf("newest row: %q", row)
 		}
+		if w.actNote.IsVisible() {
+			t.Errorf("a note below a list of everything: %q", w.actNote.Text())
+		}
 		w.actFilter.SetText("one")
-		if w.actTable.RowCount() != 1 || w.actTable.Item(0, 4).Text() != "/one.pdf" {
+		if w.actTable.RowCount() != 1 || w.actTable.Item(0, 5).Text() != "/one.pdf" {
 			t.Errorf("filter one: %d rows", w.actTable.RowCount())
 		}
 		w.actFilter.SetText("nothing like it")
-		if w.actTable.IsVisible() || w.actEmpty.Text() != "Nothing matches the filter." {
-			t.Errorf("filter nothing: table visible %v, %q", w.actTable.IsVisible(), w.actEmpty.Text())
+		if w.actTable.IsVisible() || !w.actNote.IsVisible() || w.actNote.Text() != "Nothing matches the filter." {
+			t.Errorf("filter nothing: table visible %v, %q", w.actTable.IsVisible(), w.actNote.Text())
 		}
 		w.actFilter.SetText("")
 		w.actClear.Click()
@@ -136,11 +140,58 @@ func TestActivityView(t *testing.T) {
 	}
 	gosftpdtest.SFTP(t, host, port, known, "partner", key, "put "+file+" /three.pdf\n")
 	waitFor(t, "the third upload alone", func() bool {
-		return w.actTable.IsVisible() && w.actTable.RowCount() == 1 && w.actTable.Item(0, 4).Text() == "/three.pdf"
+		return w.actTable.IsVisible() && w.actTable.RowCount() == 1 && w.actTable.Item(0, 5).Text() == "/three.pdf"
 	})
-	mainthread.Wait(func() { w.stop.Click() })
-	waitFor(t, "the stop", func() bool { return w.state == idle && w.actState.Text() == "Not sharing." })
+	stop(t, w)
+	waitFor(t, "the stop", func() bool { return w.actState.Text() == "Not sharing." })
 	if n := on(func() int { return w.actTable.RowCount() }); n != 1 {
 		t.Errorf("after the stop the table lists %d entries, want the upload still", n)
 	}
+}
+
+func TestActivityNote(t *testing.T) {
+	one := []app.Entry{{User: "alice"}}
+	for _, tc := range []struct {
+		shown int
+		s     app.Snapshot
+		want  string
+	}{
+		{0, app.Snapshot{}, "Nothing yet: uploads, downloads and changes appear here once they finish."},
+		{1, app.Snapshot{Entries: one}, ""},
+		{0, app.Snapshot{Entries: one}, "Nothing matches the filter."},
+		{1, app.Snapshot{Entries: one, Older: true}, "Only the latest entries are here. The activity log has all of them: /st/audit.jsonl."},
+		{0, app.Snapshot{Entries: one, Older: true}, "Nothing matches the filter. Only the latest entries are here. The activity log has all of them: /st/audit.jsonl."},
+	} {
+		if got := activityNote(tc.shown, tc.s, "/st/audit.jsonl"); got != tc.want {
+			t.Errorf("%d of %d entries, older ones %v: %q, want %q", tc.shown, len(tc.s.Entries), tc.s.Older, got, tc.want)
+		}
+	}
+}
+
+// A full table is filtered at once: Qt measures the columns after every
+// cell set in one that is shown, which took seconds.
+func TestActivityFilterFast(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		w.poll.Stop()
+		for i := range supervisor.MaxTransfers {
+			w.snap.Entries = append(w.snap.Entries, app.Entry{Time: time.Now(), User: "anna", What: "Uploaded", Bytes: 1, Folder: "Photos", File: fmt.Sprintf("/2026/IMG_%04d.jpg", i)})
+		}
+		w.showActivity(true)
+	})
+	mainthread.Wait(func() {
+		if !w.actTable.IsVisible() || w.actTable.RowCount() != supervisor.MaxTransfers {
+			t.Errorf("%d rows, visible %v", w.actTable.RowCount(), w.actTable.IsVisible())
+		}
+		began := time.Now()
+		for _, text := range []string{"a", "an", "ann", "anna"} {
+			w.actFilter.SetText(text)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("typing four letters into the filter took %v", took)
+		}
+		if n := w.actTable.HorizontalHeader().SectionSize(5); n < w.actTable.FontMetrics().HorizontalAdvance("/2026/IMG_0000.jpg") {
+			t.Errorf("the column of the files is %d wide, narrower than one", n)
+		}
+	})
 }

@@ -7,6 +7,7 @@ package qtui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,54 @@ func TestFolders(t *testing.T) {
 	})
 }
 
+// A folder whose own name cannot be used gets one that the person chooses.
+func TestFolderNameAsked(t *testing.T) {
+	w, _, inbox := newWindow(t, Options{})
+	dir := filepath.Join(filepath.Dir(inbox), "Übergabe 2026")
+	mkdirs(t, dir)
+	mainthread.Wait(func() {
+		name, ok, asked := "", false, 0
+		w.askName = func(path, suggested string, taken []string) (string, bool) {
+			asked++
+			if path != dir || suggested != "Ubergabe 2026" || !slices.Equal(taken, []string{"Inbox"}) {
+				t.Errorf("asked for the name of %s with %q, taken %q", path, suggested, taken)
+			}
+			return name, ok
+		}
+		w.AddFolder(inbox) // no question
+		w.AddFolder(dir)
+		if folderNames(w) != "Inbox" || w.status.Text() != "Nothing was changed." {
+			t.Errorf("after Cancel: folders %s, status %q", folderNames(w), w.status.Text())
+		}
+		name, ok = "Uebergabe", true
+		w.AddFolder(dir)
+		if folderNames(w) != "Inbox,Uebergabe" || asked != 2 || w.status.Text() != "Added "+dir+" as Uebergabe." {
+			t.Errorf("folders %s, asked %d times, status %q", folderNames(w), asked, w.status.Text())
+		}
+
+		f := w.newNameForm(dir, "Ubergabe 2026", []string{"Inbox"})
+		defer f.dlg.DeleteLater()
+		for _, tc := range []struct {
+			text string
+			ok   bool
+			note string
+		}{
+			{"Ubergabe 2026", true, folderRule},
+			{" Uebergabe ", true, folderRule},
+			{"", false, folderRule},
+			{"inbox", false, "Another folder has this name. Try inbox 2."},
+			{"Übergabe", false, "This name cannot be used. " + folderRule + " Try Ubergabe."},
+			{"a/b", false, "This name cannot be used. " + folderRule + " Try b."},
+			{"NUL", false, "This name cannot be used. " + folderRule + " Try Folder NUL."},
+		} {
+			f.field.SetText(tc.text)
+			if f.ok.IsEnabled() != tc.ok || f.note.Text() != tc.note || f.field.AccessibleDescription() != tc.note {
+				t.Errorf("%q: OK enabled %v, %q", tc.text, f.ok.IsEnabled(), f.note.Text())
+			}
+		}
+	})
+}
+
 // A folder made read-only leaves people who may only upload with nothing:
 // the window names them.
 func TestReadOnly(t *testing.T) {
@@ -156,7 +205,7 @@ func TestFindFolder(t *testing.T) {
 		w.start.Click()
 	})
 	settled(t, w, "the start to fail", idle)
-	if s := status(w); !strings.HasPrefix(s, "Error: The folders Docs and Inbox were not found.") {
+	if s := status(w); !strings.HasPrefix(s, "Error: Sharing did not start. The folders Docs and Inbox were not found.") {
 		t.Errorf("status after Start sharing: %q", s)
 	}
 	find(t, w, "Inbox", "") // cancelled
@@ -256,6 +305,74 @@ func TestFolderGoesAway(t *testing.T) {
 	waitFor(t, "Docs to be back", func() bool { return !w.busy && w.state == sharing && len(w.cur.Missing) == 0 })
 	if s := status(w); !strings.HasPrefix(s, "The folder Docs is there again.") {
 		t.Errorf("status after Find… of a folder that is back: %q", s)
+	}
+}
+
+// gosftpd keeps the directories it shares open, wherever they are moved
+// to. A folder that was moved is shared no more all the same, except with
+// those connected, and one that takes its place is shared instead.
+func TestMovedFolderIsNotShared(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, docs)
+	w, _, _ := newWindow(t, Options{})
+	key := share(t, w, inbox, docs)
+	put := func(name string) error {
+		_, err := sftp(t, w, "partner", key, "put "+key+" /Docs/"+name+"\n")
+		return err
+	}
+	in := func(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+	if err := put("one"); err != nil || !in(docs, "one") {
+		t.Fatalf("an upload to Docs: %v", err)
+	}
+	end := connect(t, w, "partner", key)
+
+	rename(t, docs, docs+".away")
+	look(t, w)
+	if err := put("two"); err == nil || in(docs+".away", "two") {
+		t.Errorf("an upload to Docs after it was moved: %v", err)
+	}
+	if _, err := sftp(t, w, "partner", key, "put "+key+" /Inbox/two\n"); err != nil {
+		t.Errorf("an upload to Inbox once Docs was moved: %v", err)
+	}
+	mainthread.Wait(func() {
+		if s := w.status.Text(); !strings.HasPrefix(s, "The folder Docs was not found at "+docs+".") || !strings.HasSuffix(s, "to share without it, press Remove.") {
+			t.Errorf("status: %q", s)
+		}
+		if got := w.waiting.Text(); got != "partner keeps the access they had until they disconnect. Stop sharing ends their connections." || w.restartNow.IsVisible() {
+			t.Errorf("waiting %q, Restart now visible %v", got, w.restartNow.IsVisible())
+		}
+	})
+	end()
+	waitFor(t, "partner to be gone", func() bool { return len(w.who) == 0 && !w.waiting.IsVisible() })
+
+	// Back: where Landlock confines gosftpd, a directory that is not the
+	// one it began with needs a restart, which comes by itself.
+	shared := func(name, dir string) {
+		t.Helper()
+		look(t, w)
+		waitFor(t, name+" in Docs", func() bool { return w.state == sharing && !w.busy && !w.waiting.IsVisible() })
+		if err := put(name); err != nil || !in(dir, name) {
+			t.Errorf("an upload to Docs: %v (status %q)", err, status(w))
+		}
+	}
+	rename(t, docs+".away", docs)
+	shared("three", docs)
+
+	// Another one of the same name takes its place between two looks.
+	rename(t, docs, docs+".old")
+	mkdirs(t, docs)
+	shared("four", docs)
+	if in(docs+".old", "four") {
+		t.Error("an upload to Docs went to the one of before")
+	}
+	if s := status(w); !strings.HasPrefix(s, "Docs is another folder now, of the same name and place: that one is shared from now on.") {
+		t.Errorf("status: %q", s)
+	}
+	mainthread.Wait(func() { w.setStatus("read") })
+	look(t, w)
+	if s := status(w); s != "read" {
+		t.Errorf("told again: %q", s)
 	}
 }
 

@@ -54,10 +54,9 @@ func (w *Window) buildDetails() *qt.QGroupBox {
 			// A screen reader takes what it is for from its label (addRow).
 			label.SetBuddy(w.userBox.QWidget)
 			row.AddWidget2(w.userBox.QWidget, 1)
-			w.copyAll = qt.NewQPushButton3("Copy all")
+			w.copyAll = newButton("Copy all", w.copyDetails)
 			w.copyAll.SetAccessibleName("Copy all details")
 			w.copyAll.SetAccessibleDescription("Copies all that this person needs to connect, except a password")
-			w.copyAll.OnClicked(w.copyDetails)
 			row.AddWidget(w.copyAll.QWidget)
 			w.detailControls = append(w.detailControls, w.userBox.QWidget, w.copyAll.QWidget)
 			text = func() string { return w.user }
@@ -70,9 +69,7 @@ func (w *Window) buildDetails() *qt.QGroupBox {
 			w.fields[d.key] = field
 			text = field.Text
 		}
-		copyButton := qt.NewQPushButton3("Copy")
-		copyButton.SetAccessibleName("Copy " + lower)
-		copyButton.OnClicked(func() {
+		copyButton := newButton("Copy", func() {
 			t := text()
 			if t == "" {
 				w.setStatus("There is nothing to copy.")
@@ -81,6 +78,7 @@ func (w *Window) buildDetails() *qt.QGroupBox {
 			qt.QGuiApplication_Clipboard().SetText(t)
 			w.setStatus(fmt.Sprintf("Copied the %s. Other programs can read what you copy.", strings.TrimPrefix(lower, "this ")))
 		})
+		copyButton.SetAccessibleName("Copy " + lower)
 		row.AddWidget(copyButton.QWidget)
 		w.detailControls = append(w.detailControls, copyButton.QWidget)
 		form.AddRow2(label.QWidget, row.QLayout)

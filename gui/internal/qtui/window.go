@@ -9,6 +9,7 @@
 package qtui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,7 +86,7 @@ type Window struct {
 	actFilter    *qt.QLineEdit
 	actClear     *qt.QPushButton
 	actTable     *qt.QTableWidget
-	actEmpty     *qt.QLabel
+	actNote      *qt.QLabel
 	actWarnings  *qt.QPlainTextEdit
 	actWarnLabel *qt.QLabel
 	snap         app.Snapshot // the activity, as last read
@@ -143,6 +144,9 @@ type Window struct {
 	// askFolder asks for a folder and returns its path, "" for none
 	// (tests replace it).
 	askFolder func(title string) string
+	// askName asks for the name of a folder that cannot have its own
+	// (askNameForm; tests replace it).
+	askName func(path, suggested string, taken []string) (name string, ok bool)
 	// quit ends the program (tests replace it).
 	quit func()
 }
@@ -158,6 +162,7 @@ func New(a *app.App, opts Options) *Window {
 	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}}
 	w.confirm = w.askYesNo
 	w.askAccess = w.askAccessForm
+	w.askName = w.askNameForm
 	w.askFolder = func(title string) string {
 		w.dialogs++
 		defer func() { w.dialogs-- }()
@@ -166,7 +171,7 @@ func New(a *app.App, opts Options) *Window {
 	}
 	w.quit = qt.QCoreApplication_Quit
 	w.win = qt.NewQMainWindow2()
-	w.win.SetWindowTitle("gosftpd: share a folder")
+	w.win.SetWindowTitle("Share a folder") // on Linux, Qt adds the app's name
 
 	page := qt.NewQVBoxLayout2()
 	page.AddWidget(newLabel("Share folders on this computer with people you choose. " +
@@ -213,16 +218,12 @@ func New(a *app.App, opts Options) *Window {
 }
 
 func (w *Window) buildButtons() *qt.QHBoxLayout {
-	w.start = qt.NewQPushButton3("Start sharing")
-	w.start.OnClicked(w.startSharing)
-	w.stop = qt.NewQPushButton3("Stop sharing")
-	w.stop.OnClicked(func() { w.stopSharing(false) })
-	w.stopNow = qt.NewQPushButton3("Stop now")
+	w.start = newButton("Start sharing", w.startSharing)
+	w.stop = newButton("Stop sharing", w.stopClicked)
+	w.stopNow = newButton("Stop now", func() { w.stopSharing(true) })
 	w.stopNow.SetAccessibleDescription("Ends the connections still open")
-	w.stopNow.OnClicked(func() { w.stopSharing(true) })
-	w.restartNow = qt.NewQPushButton3("Restart now")
+	w.restartNow = newButton("Restart now", w.restartClicked)
 	w.restartNow.SetAccessibleDescription("Starts the server again, to apply what waits for that")
-	w.restartNow.OnClicked(w.restartClicked)
 	buttons := qt.NewQHBoxLayout2()
 	for _, b := range []*qt.QPushButton{w.start, w.stop, w.stopNow, w.restartNow} {
 		buttons.AddWidget(b.QWidget)
@@ -240,8 +241,7 @@ func (w *Window) buildFolders() *qt.QGroupBox {
 	w.folderRows = qt.NewQVBoxLayout2()
 	l.AddLayout(w.folderRows.QLayout)
 	l.AddWidget(newLabel("A person with one folder sees its files at the top. A person with more sees each folder as a directory with the name shown.").QWidget)
-	w.addFolder = qt.NewQPushButton3("Add folder…")
-	w.addFolder.OnClicked(w.chooseFolder)
+	w.addFolder = newButton("Add folder…", w.chooseFolder)
 	row := qt.NewQHBoxLayout2()
 	row.AddWidget(w.addFolder.QWidget)
 	row.AddStretch()
@@ -284,9 +284,8 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	w.password = qt.NewQLineEdit2()
 	w.password.SetEchoMode(qt.QLineEdit__Password)
 	w.password.SetAccessibleName("Password")
-	w.generate = qt.NewQPushButton3("Generate…")
+	w.generate = newButton("Generate…", w.generatePassword)
 	w.generate.SetAccessibleName("Generate a password")
-	w.generate.OnClicked(w.generatePassword)
 	pw.AddWidget(w.password.QWidget)
 	pw.AddWidget(w.generate.QWidget)
 	form.AddRow4("Password:", pw.QLayout)
@@ -296,9 +295,8 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	w.key.SetPlaceholderText("ssh-ed25519 AAAA… (their public key, never a private key)")
 	form.AddRow3("Public key:", w.key.QWidget)
 	l.AddLayout(form.QLayout)
-	w.addPersonB = qt.NewQPushButton3("Add person")
+	w.addPersonB = newButton("Add person", w.addPerson)
 	w.addPersonB.SetAccessibleDescription("Adds the person at once. With several folders, it first asks what they may do in each")
-	w.addPersonB.OnClicked(w.addPerson)
 	row := qt.NewQHBoxLayout2()
 	row.AddWidget(w.addPersonB.QWidget)
 	row.AddStretch()
@@ -563,7 +561,7 @@ func (w *Window) startSharing() {
 func (w *Window) startFailed(err error, before, warnings string) {
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
 		w.setMissing(me.Names)
-		w.fail(before+notFound(w.cur.Settings.Folders, me.Names), warnings)
+		w.fail(cmp.Or(before, "Sharing did not start. ")+notFound(w.cur.Settings.Folders, me.Names), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
@@ -629,6 +627,17 @@ func (w *Window) started(d supervisor.Details, user, msg string) {
 	}
 }
 
+// waits30 is what gosftpd does with the connections when it stops.
+const waits30 = "The server waits up to 30 s for them to finish, then cuts their transfers."
+
+// stopClicked is Stop sharing: with people connected it asks first and
+// names them.
+func (w *Window) stopClicked() {
+	if len(w.who) == 0 || w.confirm("Stop sharing?", isAre(w.who)+" connected. "+waits30) {
+		w.stopSharing(false)
+	}
+}
+
 // stopSharing stops gosftpd: at once with now, else after the open
 // connections end, for up to 30 s.
 func (w *Window) stopSharing(now bool) {
@@ -675,7 +684,7 @@ func (w *Window) exited() {
 // asking first when someone is connected.
 func (w *Window) closeEvent(super func(*qt.QCloseEvent), ev *qt.QCloseEvent) {
 	if w.state == sharing && len(w.who) > 0 {
-		if !w.confirm("Stop sharing?", isAre(w.who)+" connected. Closing the window stops sharing and may cut their transfers.") {
+		if !w.confirm("Stop sharing?", isAre(w.who)+" connected. Closing the window stops sharing. "+waits30) {
 			ev.Ignore()
 			return
 		}

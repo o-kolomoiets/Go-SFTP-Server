@@ -60,10 +60,9 @@ func (w *Window) addRow(f supervisor.Folder) {
 	r.w.SetLayout(l.QLayout)
 	r.label = newLabel("")
 	l.AddWidget2(r.label.QWidget, 1)
-	r.find = qt.NewQPushButton3("Find…")
+	r.find = newButton("Find…", func() { w.findFolder(r) })
 	r.find.SetAccessibleName("Find " + f.Name)
 	r.find.SetAccessibleDescription("Asks where the folder is now. The people who may use it keep their access")
-	r.find.OnClicked(func() { w.findFolder(r) })
 	l.AddWidget(r.find.QWidget)
 	w.markFound(r)
 	r.access = newComboBox()
@@ -78,15 +77,14 @@ func (w *Window) addRow(f supervisor.Folder) {
 	r.label.SetBuddy(r.access.QWidget)
 	r.access.OnActivated(func(int) { w.folderAccessChanged(r) })
 	l.AddWidget(r.access.QWidget)
-	r.remove = qt.NewQPushButton3("Remove")
-	r.remove.SetAccessibleName("Remove " + f.Name)
-	r.remove.OnClicked(func() {
+	r.remove = newButton("Remove", func() {
 		if w.cur.Configured {
 			w.removeSharedFolder(r)
 		} else {
 			w.removeRow(r)
 		}
 	})
+	r.remove.SetAccessibleName("Remove " + f.Name)
 	l.AddWidget(r.remove.QWidget)
 	w.folderRows.AddWidget(r.w)
 	r.w.Show() // at once, for giveFocus: Qt would show it later
@@ -133,18 +131,34 @@ func (w *Window) setMissing(names []string) {
 
 // notFound says that the folders of names are missing, and what to do.
 func notFound(folders []supervisor.Folder, names []string) string {
-	if len(names) != 1 {
-		return fmt.Sprintf("The folders %s were not found. If you moved or renamed them, press Find… next to each; "+
-			"if they are on a disk that is not connected, connect it.", listed(names))
-	}
-	path := ""
-	for _, f := range folders {
-		if f.Name == names[0] {
-			path = " at " + f.Dir()
+	text, them := "", "them"
+	if len(names) == 1 {
+		path := ""
+		for _, f := range folders {
+			if f.Name == names[0] {
+				path = " at " + f.Dir()
+			}
 		}
+		them = "it"
+		text = fmt.Sprintf("The folder %s was not found%s. If you moved or renamed it, press Find… next to it; "+
+			"if it is on a disk that is not connected, connect it", names[0], path)
+	} else {
+		text = fmt.Sprintf("The folders %s were not found. If you moved or renamed them, press Find… next to each; "+
+			"if they are on a disk that is not connected, connect it", listed(names))
 	}
-	return fmt.Sprintf("The folder %s was not found%s. If you moved or renamed it, press Find… next to it; "+
-		"if it is on a disk that is not connected, connect it.", names[0], path)
+	if len(folders) > len(names) { // one has to stay
+		text += "; to share without " + them + ", press Remove"
+	}
+	return text + "."
+}
+
+// replaced says that other directories stand where the folders of names
+// were.
+func replaced(names []string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("%s is another folder now, of the same name and place: that one is shared from now on.", names[0])
+	}
+	return fmt.Sprintf("%s are other folders now, of the same names and places: those are shared from now on.", listed(names))
 }
 
 // there says that the folders of names are back.
@@ -195,7 +209,15 @@ func (w *Window) AddFolder(path string) {
 		}
 		names = append(names, r.folder.Name)
 	}
-	f := supervisor.Folder{Name: app.FolderName(path, names), Path: path}
+	name := app.FolderName(path, names)
+	if name != filepath.Base(path) {
+		var ok bool
+		if name, ok = w.askName(path, name, names); !ok {
+			w.setStatus("Nothing was changed.")
+			return
+		}
+	}
+	f := supervisor.Folder{Name: name, Path: path}
 	added := fmt.Sprintf("Added %s as %s.", path, f.Name)
 	if !w.cur.Configured {
 		w.addRow(f)
@@ -208,6 +230,74 @@ func (w *Window) AddFolder(path string) {
 		added += " Nobody may use it yet: press Access… next to a name."
 	}
 	w.setFolders(append(w.listedFolders(), f), added)
+}
+
+// nameForm is a dialog that asks for the name of a folder whose own one
+// cannot be used.
+type nameForm struct {
+	dlg   *qt.QDialog
+	field *qt.QLineEdit
+	note  *qt.QLabel
+	ok    *qt.QPushButton
+}
+
+// newNameForm builds the dialog for the folder at path, with the name
+// suggested; taken are those of the other folders.
+func (w *Window) newNameForm(path, suggested string, taken []string) *nameForm {
+	f := &nameForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit3(suggested), note: newLabel("")}
+	f.dlg.SetWindowTitle("Name of the folder")
+	l := qt.NewQVBoxLayout2()
+	f.dlg.SetLayout(l.QLayout)
+	l.AddWidget(newLabel(fmt.Sprintf("The name that people see for %s:", path)).QWidget)
+	f.field.SetAccessibleName("Name of the folder")
+	f.field.SelectAll()
+	l.AddWidget(f.field.QWidget)
+	l.AddWidget(f.note.QWidget)
+	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, f.dlg.QWidget)
+	buttons.OnAccepted(f.dlg.Accept)
+	buttons.OnRejected(f.dlg.Reject)
+	l.AddWidget(buttons.QWidget)
+	f.ok = buttons.Button(qt.QDialogButtonBox__Ok)
+	check := func(string) {
+		hint := folderHint(f.name(), taken)
+		f.ok.SetEnabled(hint == folderRule && f.name() != "")
+		if hint != f.note.Text() {
+			f.note.SetText(hint)
+			f.field.SetAccessibleDescription(hint)
+			announce(f.note.QObject)
+		}
+	}
+	f.field.OnTextChanged(check)
+	check("")
+	return f
+}
+
+func (f *nameForm) name() string { return strings.TrimSpace(f.field.Text()) }
+
+const folderRule = "A folder's name has " + app.FolderNameRule + "."
+
+// folderHint is folderRule, or what is wrong with name; taken are the
+// names of the other folders.
+func folderHint(name string, taken []string) string {
+	try := app.FolderName(name, taken)
+	switch {
+	case name == "" || try == name:
+		return folderRule
+	case app.FolderName(name, nil) == name:
+		return fmt.Sprintf("Another folder has this name. Try %s.", try)
+	}
+	return fmt.Sprintf("This name cannot be used. %s Try %s.", folderRule, try)
+}
+
+// askNameForm asks with a nameForm: Window.askName, which tests replace.
+// ok is false when the person cancelled.
+func (w *Window) askNameForm(path, suggested string, taken []string) (name string, ok bool) {
+	f := w.newNameForm(path, suggested, taken)
+	defer f.dlg.DeleteLater()
+	if w.exec(f.dlg) != int(qt.QDialog__Accepted) {
+		return "", false
+	}
+	return f.name(), true
 }
 
 // listedFolders are the folders as the rows show them.
@@ -293,15 +383,16 @@ func (w *Window) findFolder(r *folderRow) {
 	w.busy = true
 	w.updateEnabled()
 	w.run(func(context.Context) func() {
-		back := len(w.app.Missing([]supervisor.Folder{r.folder})) == 0
+		found := w.app.Look([]supervisor.Folder{r.folder})
 		return func() {
 			w.busy = false
 			w.updateEnabled()
 			switch {
 			case w.quitDone: // the window was closed meanwhile
 				w.afterChange()
-			case back:
-				w.foldersChecked(slices.DeleteFunc(slices.Clone(w.cur.Missing), func(n string) bool { return n == r.folder.Name }))
+			case len(found.Missing) == 0: // it is back
+				found.Missing = without(w.cur.Missing, []string{r.folder.Name})
+				w.foldersChecked(found)
 			default:
 				where := "Where is the folder " + r.folder.Name + " now?"
 				if r.folder.PerPerson() {
@@ -353,36 +444,42 @@ func (w *Window) checkFolders() {
 	shown := w.shows
 	folders := w.cur.Settings.Folders
 	w.run(func(context.Context) func() {
-		missing := w.app.Missing(folders)
+		found := w.app.Look(folders)
 		return func() {
 			w.checking = false
 			// Otherwise something else is under way, or was done
 			// meanwhile, which looked too.
 			if w.quiet() && w.shows == shown {
-				w.foldersChecked(missing)
+				w.foldersChecked(found)
 			}
 		}
 	})
 }
 
 // foldersChecked shows which folders are missing now, and tells of those
-// that were there before, or are there again. gosftpd shares those once it
-// has read its configuration again.
-func (w *Window) foldersChecked(missing []string) {
-	gone, back := without(missing, w.cur.Missing), without(w.cur.Missing, missing)
-	if len(gone) == 0 && len(back) == 0 {
+// that were there before, are there again or are others now. While
+// sharing, it has gosftpd look too.
+func (w *Window) foldersChecked(found app.Found) {
+	gone, back := without(found.Missing, w.cur.Missing), without(w.cur.Missing, found.Missing)
+	if len(gone) == 0 && len(back) == 0 && !found.Stale {
 		return
 	}
-	w.setMissing(missing)
+	w.setMissing(found.Missing)
 	var said []string
 	if len(back) > 0 {
 		said = append(said, there(back))
+	}
+	if len(found.Replaced) > 0 {
+		said = append(said, replaced(found.Replaced))
+	}
+	if len(gone) == 0 && len(said) == 0 { // a disk that gave no answer has given one
+		gone = found.Missing
 	}
 	if len(gone) > 0 {
 		said = append(said, notFound(w.cur.Settings.Folders, gone))
 	}
 	done := strings.Join(said, " ")
-	if len(back) > 0 && w.state == sharing {
+	if w.state == sharing && (found.Stale || len(back) > 0) {
 		w.do(change{done: done, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return w.app.Recheck(ctx) }})
 		return
 	}

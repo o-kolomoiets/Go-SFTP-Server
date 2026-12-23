@@ -389,7 +389,7 @@ func SuggestName(name string) string {
 			return '.'
 		}
 		return -1
-	}, strings.ToLower(strings.TrimSpace(name)))
+	}, strings.ToLower(Latin(strings.TrimSpace(name))))
 	n = strings.TrimLeft(n, "._-")
 	n = strings.TrimRight(n[:min(len(n), 32)], "._-")
 	if !validName.MatchString(n) {

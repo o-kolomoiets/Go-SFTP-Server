@@ -5,11 +5,13 @@
 package app
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/gosftpdtest"
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
@@ -24,6 +26,7 @@ func TestDescribe(t *testing.T) {
 	}{
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r.pdf", Bytes: 7, Result: "ok"}, "Uploaded", "/r.pdf", false},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r (1).pdf", Conflict: "renamed", Result: "ok"}, "Uploaded under another name: /r.pdf existed", "/r (1).pdf", false},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r.pdf", Conflict: "none", Bytes: 7, StartOffset: 9, Result: "ok"}, "Uploaded, added to the end of the file", "/r.pdf", false},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "overwritten", Result: "ok"}, "Uploaded, replacing the file", "/r.pdf", false},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r (1).pdf", Conflict: "renamed", Bytes: 7, Result: "aborted"}, "Upload cut off: the file may be incomplete", "/r (1).pdf", true},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "none", Result: "aborted"}, "Upload cut off: nothing arrived", "/r.pdf", true},
@@ -38,7 +41,7 @@ func TestDescribe(t *testing.T) {
 		{supervisor.Event{Name: "fs.denied", Op: "write", Path: "/docs/x", Reason: "read_only"}, "Refused to write: read only", "/docs/x", true},
 		{supervisor.Event{Name: "fs.denied", Op: "fs.remove", Path: "/photo.jpg", Reason: "permission_denied"}, "Refused to delete: permission denied", "/photo.jpg", true},
 		{supervisor.Event{Name: "fs.denied", Op: "chown", Path: "/x", Reason: "unsupported"}, "Refused (chown): unsupported", "/x", true},
-		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: the folder cannot be opened", "Inbox", true},
+		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: the folder cannot be opened", "", true},
 		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "file exists (on_conflict=reject)"}, "Refused to upload: a file of this name exists", "/r.pdf", true},
 		{supervisor.Event{Name: "auth.failure", RemoteAddr: "192.0.2.7:4022", Attempts: 3}, "Could not sign in: wrong password or key", "from 192.0.2.7", true},
 		{supervisor.Event{Name: "auth.failure", RemoteAddr: "[2001:db8::7]:4022", Reason: "disabled", Attempts: 1, Times: 12}, "Could not sign in: they are disabled (12 times)", "from 2001:db8::7", true},
@@ -48,18 +51,22 @@ func TestDescribe(t *testing.T) {
 		if en.What != tc.what || en.File != tc.file || en.Failed != tc.failed {
 			t.Errorf("Describe(%+v) = %+v, want %q %q %v", tc.e, en, tc.what, tc.file, tc.failed)
 		}
+		if en.Folder != tc.e.Mount {
+			t.Errorf("Describe(%+v) names the folder %q", tc.e, en.Folder)
+		}
 	}
 }
 
 func TestFilter(t *testing.T) {
 	es := []Entry{
-		{User: "alice", What: "Uploaded", File: "/Inbox/report.pdf"},
-		{User: "bob", What: "Downloaded", File: "/Docs/plan.odt"},
-		{User: "bob", What: "Refused to write: read only", File: "/Docs/x", Failed: true},
+		{User: "alice", What: "Uploaded", Folder: "Inbox", File: "/report.pdf"},
+		{User: "bob", What: "Downloaded", Folder: "Docs", File: "/Docs/plan.odt"},
+		{User: "bob", What: "Refused to write: read only", Folder: "Docs", File: "/Docs/x", Failed: true},
 	}
 	for text, want := range map[string]int{
 		"": 3, " ": 3, "BOB": 2, "report": 1, "refused": 1, "/docs": 2, "nobody": 0,
 		"alice report": 1, "report  Alice": 1, "bob /docs refused": 1, "alice plan": 0,
+		"inbox": 1, "alice inbox": 1, // someone with one folder sees its files at the top
 	} {
 		if got := Filter(es, text); len(got) != want {
 			t.Errorf("Filter(%q) = %d entries, want %d", text, len(got), want)
@@ -71,8 +78,13 @@ func TestPlainRecord(t *testing.T) {
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": `mount "Docs" is unavailable: open /srv/docs: no such file or directory`}}); !strings.HasPrefix(got, "The folder Docs cannot be opened: ") {
 		t.Errorf("mount unavailable: %q", got)
 	}
-	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "banning source after repeated login failures", Attrs: map[string]any{"source": "192.0.2.7"}}); !strings.HasSuffix(got, "repeated failed logins: 192.0.2.7.") {
-		t.Errorf("ban: %q", got)
+	for source, want := range map[string]string{"192.0.2.7/32": "192.0.2.7", "2001:db8::/64": "2001:db8::/64"} {
+		for d, long := range map[time.Duration]string{30 * time.Minute: "30 min", 90 * time.Second: "1m30s"} {
+			r := supervisor.LogRecord{Level: "WARN", Msg: "banning source after repeated login failures", Attrs: map[string]any{"source": source, "duration": float64(d)}}
+			if got := PlainRecord(r); !strings.HasPrefix(got, want+" is blocked for "+long+" after") {
+				t.Errorf("ban: %q", got)
+			}
+		}
 	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable for this session", Attrs: map[string]any{"user": "bob", "mount": "Docs", "err": "open /srv/docs: no such file or directory"}}); got != "bob could not use the folder Docs: it cannot be opened." {
 		t.Errorf("a session without a folder: %q", got)
@@ -171,6 +183,33 @@ func TestActivity(t *testing.T) {
 	}
 	upload("two.pdf")
 	waitFor(t, "the second upload", func() bool { es := entries(); return len(es) == 1 && es[0].File == "/two.pdf" })
+
+	// A log longer than the GUI reads is listed from later on, which the
+	// view says.
+	if s, _ := (&App{G: a.G}).Activity(); s.Older || len(s.Entries) != 2 {
+		t.Errorf("the whole log: %d entries, older ones: %v; want both uploads", len(s.Entries), s.Older)
+	}
+	long := &App{G: supervisor.Gosftpd{Bin: a.G.Bin, Layout: supervisor.Layout{Dir: t.TempDir()}}}
+	logged, err := os.ReadFile(a.G.Layout.AuditLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(long.G.Layout.AuditLog()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	padded := append(append(bytes.Clone(logged), bytes.Repeat([]byte("{}\n"), maxActivityRead/3)...), logged...)
+	if err := os.WriteFile(long.G.Layout.AuditLog(), padded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := long.Activity(); err != nil || !s.Older || len(s.Entries) != 2 {
+		t.Errorf("a long log: %d entries, older ones: %v, %v; want the two uploads of its end", len(s.Entries), s.Older, err)
+	}
+	if err := long.ClearActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := long.Activity(); s.Older {
+		t.Error("after Clear activity the view speaks of older entries")
+	}
 
 	// The next GUI starts where Clear activity left the view.
 	next := &App{G: a.G, PrefsPath: a.PrefsPath}

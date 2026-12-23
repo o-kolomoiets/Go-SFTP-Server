@@ -42,34 +42,44 @@ func TestKeepersAndGain(t *testing.T) {
 	in, docs := supervisor.Folder{Name: "In"}, supervisor.Folder{Name: "Docs"}
 	readOnly := in
 	readOnly.ReadOnly = true
-	config := func(byHand []string, folders []supervisor.Folder, status string, access map[string]string) app.Current {
-		return app.Current{ByHand: byHand, Settings: supervisor.Settings{Folders: folders}, People: []supervisor.Person{{Name: "amy", Status: status, Access: access}}}
+	config := func(byHand []string, folders []supervisor.Folder, status string, access map[string]string) served {
+		return served{cur: app.Current{ByHand: byHand, Settings: supervisor.Settings{Folders: folders}, People: []supervisor.Person{{Name: "amy", Status: status, Access: access}}}}
 	}
+	waiting := func(v served, keys ...string) served { v.pending = keys; return v }
+	missing := func(v served, names ...string) served { v.cur.Missing = names; return v }
+	two := []supervisor.Folder{in, docs}
 	both := map[string]string{"In": "upload", "Docs": "read"}
+	all := config(nil, two, "active", both)
+	one := config(nil, two, "active", map[string]string{"In": "upload"})
 	for _, tc := range []struct {
-		what       string
-		now        app.Current
-		keep, gain bool
+		what        string
+		before, now served
+		keep, gain  bool
 	}{
-		{"nothing", config(nil, []supervisor.Folder{in, docs}, "active", both), false, false},
-		{"less access", config(nil, []supervisor.Folder{in, docs}, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
-		{"more access", config(nil, []supervisor.Folder{in, docs}, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
-		{"a folder taken away", config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
-		{"a folder made read-only", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
-		{"disabled", config(nil, []supervisor.Folder{in, docs}, "disabled", both), false, false}, // the reload ends it
-		{"disabled, and the reload ends nothing", config([]string{"reload.disconnect_removed_users"}, []supervisor.Folder{in, docs}, "disabled", both), true, false},
+		{"nothing", all, all, false, false},
+		{"less access", all, config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
+		{"more access", all, config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
+		{"a folder taken away", all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
+		{"a folder made read-only", all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
+		{"disabled", all, config(nil, two, "disabled", both), false, false}, // the reload ends it
+		{"disabled, and the reload ends nothing", all, config([]string{"reload.disconnect_removed_users"}, two, "disabled", both), true, false},
+		{"another folder", one, all, false, true},
+		{"another folder, shared only after a restart", one, waiting(all, "mounts.Docs.path"), false, false},
+		{"uploads, let only after a restart", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), waiting(all, "mounts.In.read_only"), false, false},
+		{"a folder that went missing", all, missing(all, "Docs"), true, false},
+		{"a folder that is back", missing(all, "Docs"), all, false, true},
+		{"another setting that waits", all, waiting(all, "metrics.listen"), false, false},
 	} {
-		before := config(nil, []supervisor.Folder{in, docs}, "active", both)
-		had, _ := effective(before, "amy")
+		had, _ := tc.before.to("amy")
 		w := &Window{
-			cur: tc.now, who: []string{"amy"}, has: map[string]map[string]string{"c1": had, "c2": had},
+			cur: tc.now.cur, pending: tc.now.pending, who: []string{"amy"}, has: map[string]map[string]string{"c1": had, "c2": had},
 			snap: app.Snapshot{Connected: []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}},
 		}
 		if got := slices.Equal(w.keepers(), []string{"amy"}); got != tc.keep {
 			t.Errorf("%s: keepers %q", tc.what, w.keepers())
 		}
-		if got := slices.Equal(w.gain(before), []string{"amy"}); got != tc.gain {
-			t.Errorf("%s: gain %q", tc.what, w.gain(before))
+		if got := slices.Equal(w.gain(tc.before), []string{"amy"}); got != tc.gain {
+			t.Errorf("%s: gain %q", tc.what, w.gain(tc.before))
 		}
 	}
 }
@@ -84,12 +94,12 @@ func TestWaits(t *testing.T) {
 		{waits{who: []string{"amy"}, missing: []string{"In"}}, ""},
 		{waits{pending: path}, "The server has to start again to share the folder Docs."},
 		{waits{pending: path, who: []string{"amy", "bob"}}, "The server has to start again to share the folder Docs. It does so by itself once nobody is connected. " +
-			"amy and bob are connected now: Restart now does not wait, and may cut their transfers."},
+			"amy and bob are connected now: Restart now gives their transfers up to 30 s."},
 		{waits{pending: path, held: true}, "The server has to start again to share the folder Docs. Press Restart now to have it do so."},
 		{waits{pending: upload, missing: []string{"In"}}, "The server has to start again to share the folders In and Docs, let people upload to My files and use the new metrics.listen. " +
 			"It cannot while the folder In is missing: find or remove what is missing first."},
 		{waits{keep: []string{"amy"}, who: []string{"amy"}}, "amy keeps the access they had until they disconnect. Restart now ends their connections."},
-		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect."},
+		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect. Stop sharing ends their connections."},
 	} {
 		if got := tc.n.text(); got != tc.want {
 			t.Errorf("%+v:\n got %s\nwant %s", tc.n, got, tc.want)
@@ -132,7 +142,7 @@ func TestSettingsByHand(t *testing.T) {
 			"Add folder…":                     func() { w.AddFolder(docs) },
 			"on_conflict":                     func() { w.onConflict.SetCurrentIndex(1); w.setOnConflict(1) },
 			"Read only":                       func() { w.folders[0].access.SetCurrentIndex(accessRead); w.folderAccessChanged(w.folders[0]) },
-			"Password…":                       func() { w.applyPassword(person(w, "partner").p, "correct horse") },
+			"Password…":                       func() { w.applyPassword(person(w, "partner").p, "correct horse", false) },
 			"Add person":                      func() { bob("bob", "correct horse"); w.addPersonB.Click(); bob("", "") },
 			"Start sharing with a new person": func() { bob("bob", "correct horse"); w.start.Click(); bob("", "") },
 			"Start sharing on another port":   func() { w.port.SetValue(port + 1); w.start.Click() },
@@ -215,14 +225,14 @@ func TestChangedAfterExit(t *testing.T) {
 	mainthread.Wait(func() {
 		w.state = idle
 		w.setStatus("Error: gosftpd stopped unexpectedly: signal: killed")
-		w.changed("Uploads to an existing file: refuse the upload.", app.Current{}, app.Change{Reloaded: true, RestartRequired: []string{"mounts.Docs.path"}}, nil, true)
+		w.changed("Uploads to an existing file: refuse the upload.", served{}, app.Change{Reloaded: true, RestartRequired: []string{"mounts.Docs.path"}}, nil, true)
 		if s := w.status.Text(); s != "Error: gosftpd stopped unexpectedly: signal: killed" || w.restartNow.IsVisible() || w.waiting.IsVisible() || w.state != idle {
 			t.Errorf("status %q, Restart now visible %v, state %d", s, w.restartNow.IsVisible(), w.state)
 		}
 		if !strings.Contains(w.more.ToPlainText(), "applies when sharing starts again") {
 			t.Errorf("details: %q", w.more.ToPlainText())
 		}
-		w.changed("Added bob.", app.Current{}, app.Change{ReloadFailed: "config", ReloadDetail: "ERROR no"}, nil, false)
+		w.changed("Added bob.", served{}, app.Change{ReloadFailed: "config", ReloadDetail: "ERROR no"}, nil, false)
 		if s := w.status.Text(); s != "Error: Added bob. But gosftpd refused to read its configuration (config), and shares as before: this applies when sharing starts again." || w.more.ToPlainText() != "ERROR no" {
 			t.Errorf("status after a reload that failed: %q", s)
 		}

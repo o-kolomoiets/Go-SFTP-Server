@@ -32,6 +32,7 @@ type Event struct {
 	Mount           string    `json:"mount"`
 	Conflict        string    `json:"conflict"`
 	Bytes           int64     `json:"bytes"`
+	StartOffset     int64     `json:"start_offset"` // of an upload that added to a file
 	Result          string    `json:"result"`
 	Reason          string    `json:"reason"`
 	RestartRequired string    `json:"restart_required"`
@@ -204,15 +205,16 @@ type Session struct {
 }
 
 // MaxTransfers is how many transfers Activity keeps.
-const MaxTransfers = 200
+const MaxTransfers = 2000
 
 // Activity is what the audit log says now: whether gosftpd serves, who
-// is connected and the latest transfers, newest first.
+// is connected and the latest transfers.
 type Activity struct {
 	Running   bool
 	Landlock  string // server.start's landlock: v2 to v5, off, unavailable, ...
 	Sessions  map[string]Session
-	Transfers []Event
+	Transfers []Event // the newest last
+	Dropped   bool    // there were more transfers, older ones
 	// Known are the people of the configuration. Failed logins of others
 	// are not listed: anyone who finds the server tries names.
 	Known map[string]bool
@@ -258,9 +260,9 @@ func (a *Activity) Apply(e Event) {
 		}
 		// Programs try again and again: one entry for a series from one
 		// address, so that it does not push the transfers out.
-		if len(a.Transfers) > 0 && sameLogin(a.Transfers[0], e) {
-			e.Times = max(a.Transfers[0].Times, 1) + 1
-			a.Transfers[0] = e
+		if n := len(a.Transfers); n > 0 && sameLogin(a.Transfers[n-1], e) {
+			e.Times = max(a.Transfers[n-1].Times, 1) + 1
+			a.Transfers[n-1] = e
 			return
 		}
 		a.list(e)
@@ -271,9 +273,9 @@ func (a *Activity) Apply(e Event) {
 
 // list adds e to the transfers, which keep the newest.
 func (a *Activity) list(e Event) {
-	a.Transfers = slices.Insert(a.Transfers, 0, e)
-	if len(a.Transfers) > MaxTransfers {
-		a.Transfers = a.Transfers[:MaxTransfers]
+	a.Transfers = append(a.Transfers, e)
+	if n := len(a.Transfers) - MaxTransfers; n > 0 {
+		a.Transfers, a.Dropped = a.Transfers[n:], true
 	}
 }
 
@@ -290,6 +292,9 @@ func (e Event) RemoteHost() string {
 	}
 	return e.RemoteAddr
 }
+
+// Clear forgets the transfers so far.
+func (a *Activity) Clear() { a.Transfers, a.Dropped = nil, false }
 
 // Exited is gosftpd's exit: nobody is connected any more, also after a
 // stop that wrote neither session.end nor server.stop (Stop now, or a

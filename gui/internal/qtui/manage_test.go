@@ -182,7 +182,7 @@ func TestRestartOnceGone(t *testing.T) {
 	settled(t, w, "partner's access", sharing)
 	mainthread.Wait(func() {
 		want := "The server has to start again to use the new server.host_key_auto_generate. It does so by itself once nobody is connected. " +
-			"partner is connected now: Restart now does not wait, and may cut their transfers."
+			"partner is connected now: Restart now gives their transfers up to 30 s."
 		if w.waiting.Text() != want || !w.restartNow.IsVisible() || w.shown.PID != pid {
 			t.Errorf("waiting: %q, Restart now visible %v", w.waiting.Text(), w.restartNow.IsVisible())
 		}
@@ -299,6 +299,45 @@ func TestAccessForm(t *testing.T) {
 		if got := f.choice(); len(got) != 0 || !f.ok.IsEnabled() {
 			t.Errorf("bob with no folder: %v, OK enabled %v", got, f.ok.IsEnabled())
 		}
+	})
+}
+
+// A new password says beforehand that it ends the connection of someone
+// connected, and a cancelled one that the old one stays.
+func TestNewPassword(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	amy := supervisor.Person{Name: "amy", Password: true}
+	mainthread.Wait(func() {
+		for _, tc := range []struct {
+			what   string
+			who    []string
+			p      supervisor.Person
+			warned bool
+		}{
+			{"not connected", []string{"bob"}, amy, false},
+			{"connected", []string{"bob", "amy"}, amy, true},
+			{"connected, with a key", []string{"amy"}, supervisor.Person{Name: "amy", Keys: 1}, false},
+		} {
+			w.who = tc.who
+			f := w.newPasswordForm(tc.p)
+			if says := strings.Contains(f.intro.Text(), "OK ends their connection"); f.warned != tc.warned || says != tc.warned {
+				t.Errorf("%s: warned %v, %q", tc.what, f.warned, f.intro.Text())
+			}
+			f.dlg.DeleteLater()
+		}
+
+		// Someone who connected while the dialog was open: it asks.
+		var asked []string
+		w.confirm = func(question, _ string) bool { asked = append(asked, question); return false }
+		w.applyPassword(amy, "correct horse", false)
+		if s := w.status.Text(); !slices.Equal(asked, []string{"Change the password of amy?"}) || w.busy || s != "Nothing was changed: amy signs in with the old password." {
+			t.Errorf("asked %q, status %q", asked, s)
+		}
+		w.oldPassword(supervisor.Person{Name: "bob", Keys: 1})
+		if s := w.status.Text(); s != "Nothing was changed: bob has no password." {
+			t.Errorf("status %q", s)
+		}
+		w.who = nil
 	})
 }
 
@@ -438,7 +477,8 @@ func TestNameHint(t *testing.T) {
 	for name, want := range map[string]string{
 		"": rule, "amy": rule,
 		"Amy": "This name cannot be used. " + rule + " Try amy.",
-		"Ян":  "This name cannot be used. " + rule,
+		"Ян":  "This name cannot be used. " + rule + " Try yan.",
+		"小林":  "This name cannot be used. " + rule,
 	} {
 		if got := nameHint(name); got != want {
 			t.Errorf("nameHint(%q) = %q, want %q", name, got, want)

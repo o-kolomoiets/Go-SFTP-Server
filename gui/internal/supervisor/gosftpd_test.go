@@ -569,7 +569,7 @@ func TestServe(t *testing.T) {
 		}
 		return len(a.Transfers) == 2
 	})
-	if !a.Running || a.Transfers[0].FinalPath != "/report (1).pdf" || a.Transfers[0].Conflict != "renamed" || a.Transfers[0].User != "partner" {
+	if last := a.Transfers[1]; !a.Running || last.FinalPath != "/report (1).pdf" || last.Conflict != "renamed" || last.User != "partner" || last.Mount != "Inbox" {
 		t.Errorf("activity: %+v", a)
 	}
 	if runtime.GOOS == "linux" && a.Landlock == "" {

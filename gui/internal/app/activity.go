@@ -27,6 +27,7 @@ type Entry struct {
 	Time   time.Time
 	User   string
 	What   string // what happened, in plain words
+	Folder string // the shared folder it was in, "" for a failed login
 	File   string // the path the person saw; for a rename, from → to; for a failed login, the address it came from
 	Bytes  int64  // uploads and downloads
 	Failed bool   // a refusal, or a result other than ok
@@ -35,7 +36,7 @@ type Entry struct {
 
 // Describe puts an audit event of a transfer or change in plain words.
 func Describe(e supervisor.Event) Entry {
-	en := Entry{Time: e.Time, User: e.User, File: e.Path, Times: max(e.Times, 1)}
+	en := Entry{Time: e.Time, User: e.User, Folder: e.Mount, File: e.Path, Times: max(e.Times, 1)}
 	switch e.Name {
 	case "auth.failure":
 		why, ok := loginReasons[e.Reason]
@@ -51,13 +52,17 @@ func Describe(e supervisor.Event) Entry {
 		if e.FinalPath != "" {
 			en.File = e.FinalPath
 		}
-		switch e.Conflict {
-		case "renamed":
+		switch {
+		case e.Conflict == "renamed":
 			en.What = "Uploaded under another name: " + e.Path + " existed"
-		case "overwritten":
+		case e.Conflict == "overwritten":
 			en.What = "Uploaded, replacing the file"
-		case "versioned":
+		case e.Conflict == "versioned":
 			en.What = "Uploaded, the old file kept as a version"
+		case e.StartOffset > 0:
+			// The rest of an upload that broke off, or not: a program may
+			// add to any file. The event does not tell which.
+			en.What = "Uploaded, added to the end of the file"
 		default:
 			en.What = "Uploaded"
 		}
@@ -86,9 +91,6 @@ func Describe(e supervisor.Event) Entry {
 		}
 		if e.Reason != "" {
 			en.What += ": " + plainReason(e.Reason)
-		}
-		if en.File == "" {
-			en.File = e.Mount
 		}
 	default:
 		en.What = e.Name
@@ -187,8 +189,8 @@ var opVerbs = map[string]string{
 }
 
 // Filter keeps the entries that contain every word of text in their
-// person, file or description, ignoring case; all of them for an empty
-// text.
+// person, folder, file or description, ignoring case; all of them for an
+// empty text.
 func Filter(entries []Entry, text string) []Entry {
 	words := strings.Fields(strings.ToLower(text))
 	if len(words) == 0 {
@@ -196,7 +198,7 @@ func Filter(entries []Entry, text string) []Entry {
 	}
 	var out []Entry
 	for _, e := range entries {
-		all := strings.ToLower(e.User + "\n" + e.File + "\n" + e.What)
+		all := strings.ToLower(e.User + "\n" + e.Folder + "\n" + e.File + "\n" + e.What)
 		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(all, w) }) {
 			out = append(out, e)
 		}
@@ -210,6 +212,7 @@ type Snapshot struct {
 	Landlock  string               // v2 to v5, off, unavailable; "" before server.start
 	Connected []supervisor.Session // the oldest first; none when not sharing
 	Entries   []Entry              // the newest first
+	Older     bool                 // the log has older entries, which are not listed
 	Warnings  []Warning            // the newest last
 }
 
@@ -230,7 +233,8 @@ func (a *App) Activity() (Snapshot, error) {
 	if s.Sharing {
 		s.Landlock = a.activity.Landlock
 	}
-	for _, e := range a.activity.Transfers {
+	s.Older = a.activity.Dropped || a.skipped
+	for _, e := range slices.Backward(a.activity.Transfers) {
 		s.Entries = append(s.Entries, Describe(e))
 	}
 	for _, w := range a.warnings {
@@ -281,7 +285,8 @@ func (a *App) ClearActivity() error {
 	a.mu.Lock()
 	f := a.followerLocked()
 	pos := f.Position()
-	a.activity.Transfers = nil
+	a.activity.Clear()
+	a.skipped = false
 	a.warnings = nil
 	a.mu.Unlock()
 	if a.PrefsPath == "" {
@@ -354,6 +359,7 @@ func (a *App) followerLocked() *supervisor.Follower {
 	if err := a.follower.Last(maxActivityRead); err != nil {
 		a.follower = supervisor.NewFollower(path)
 	}
+	a.skipped = a.follower.Offset() > 0
 	return a.follower
 }
 
@@ -385,7 +391,6 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"refusing connection: audit log unavailable", "Connections are refused: the activity log cannot be written. Is the disk full?"},
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
-	{"banning source after repeated login failures", "An address is blocked for a while after repeated failed logins"},
 	{"closed connections that did not finish in time", "Stopping cut connections that did not finish in time."},
 	{"landlock: not available", "This system cannot confine gosftpd with Landlock: it shares without that protection."},
 	{"landlock: failed", "gosftpd could not confine itself with Landlock, and did not start."},
@@ -427,6 +432,8 @@ func PlainRecord(r supervisor.LogRecord) string {
 		detail, _ = r.Attrs["err"].(string)
 	case "mount unavailable for this session":
 		return fmt.Sprintf("%v could not use the folder %v: it cannot be opened.", r.Attrs["user"], r.Attrs["mount"])
+	case "banning source after repeated login failures":
+		return blocked(r)
 	}
 	if detail != "" {
 		for _, d := range plainDetails {
@@ -437,11 +444,21 @@ func PlainRecord(r supervisor.LogRecord) string {
 	}
 	for _, w := range plainWarnings {
 		if strings.HasPrefix(r.Msg, w.prefix) {
-			if src, ok := r.Attrs["source"]; ok && w.prefix == "banning source after repeated login failures" {
-				return fmt.Sprintf("%s: %v.", w.text, src)
-			}
 			return w.text
 		}
 	}
 	return FormatRecord(r)
+}
+
+// blocked says which address gosftpd blocks, for how long, and what ends
+// that.
+func blocked(r supervisor.LogRecord) string {
+	source, _ := r.Attrs["source"].(string) // a CIDR block
+	source = strings.TrimSuffix(source, "/32")
+	ns, _ := r.Attrs["duration"].(float64)
+	long := time.Duration(ns).String()
+	if d := time.Duration(ns); d%time.Minute == 0 {
+		long = fmt.Sprintf("%d min", d/time.Minute)
+	}
+	return fmt.Sprintf("%s is blocked for %s after repeated failed logins. To let it in at once, stop sharing and start again.", source, long)
 }

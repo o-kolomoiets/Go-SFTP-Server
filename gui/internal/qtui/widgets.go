@@ -23,6 +23,15 @@ func newLabel(text string) *qt.QLabel {
 	return l
 }
 
+// newButton is a button that calls does when it is pressed: by Enter too,
+// which Qt has only the buttons of a dialog take.
+func newButton(text string, does func()) *qt.QPushButton {
+	b := qt.NewQPushButton3(text)
+	b.SetAutoDefault(true)
+	b.OnClicked(does)
+	return b
+}
+
 // newComboBox is a combo box that the mouse wheel leaves alone: it scrolls
 // the page. Qt's own changes its choice under a wheel that passes over it,
 // and so what people may do.
@@ -103,19 +112,17 @@ func (w *Window) newGenerated(who, p string) *generated {
 	g.field.SetReadOnly(true)
 	g.field.SetAccessibleName("Generated password")
 	g.field.SetMinimumWidth(g.field.FontMetrics().HorizontalAdvance(p) + 40)
-	g.copy = qt.NewQPushButton3("Copy password")
-	g.copy.SetAutoDefault(false)
-	row.AddWidget(g.field.QWidget)
-	row.AddWidget(g.copy.QWidget)
-	l.AddLayout(row.QLayout)
-	g.note = newLabel("Send it to them in a safe way. It is shown only now: gosftpd keeps only a hash of it.")
-	l.AddWidget(g.note.QWidget)
-	g.copy.OnClicked(func() {
+	g.copy = newButton("Copy password", func() {
 		qt.QGuiApplication_Clipboard().SetText(p)
 		g.note.SetText(fmt.Sprintf("Copied. Paste it into the message to %s before you copy anything else, and before you close this: "+
 			"it is shown only now. Other programs can read what you copy.", who))
 		announce(g.note.QObject)
 	})
+	row.AddWidget(g.field.QWidget)
+	row.AddWidget(g.copy.QWidget)
+	l.AddLayout(row.QLayout)
+	g.note = newLabel("Send it to them in a safe way. It is shown only now: gosftpd keeps only a hash of it.")
+	l.AddWidget(g.note.QWidget)
 	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Close, g.dlg.QWidget)
 	buttons.OnRejected(g.dlg.Reject)
 	l.AddWidget(buttons.QWidget)

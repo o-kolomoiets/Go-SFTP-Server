@@ -89,6 +89,7 @@ func open(t *testing.T, a *app.App, opts Options) *Window {
 			t.Errorf("asked what %s may do", name)
 			return nil, false
 		}
+		w.askName = func(_, suggested string, _ []string) (string, bool) { return suggested, true }
 		w.Show()
 		return w
 	})
@@ -166,6 +167,7 @@ func started(t *testing.T, w *Window) {
 
 func stop(t *testing.T, w *Window) {
 	t.Helper()
+	waitFor(t, "everyone to be gone", func() bool { return len(w.who) == 0 })
 	mainthread.Wait(func() { w.stop.Click() })
 	settled(t, w, "the stop", idle)
 }
@@ -210,6 +212,25 @@ func TestAccessibleNames(t *testing.T) {
 		}
 		if got := w.folders[0].access.AccessibleName(); got != "Access to Inbox" {
 			t.Errorf("access combo box: %q", got)
+		}
+	})
+}
+
+// Enter presses the button that has the focus, as Space does.
+func TestEnterPresses(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		asked := 0
+		w.askFolder = func(string) string { asked++; return "" }
+		w.addFolder.SetFocus()
+		for n, k := range []qt.Key{qt.Key_Return, qt.Key_Enter, qt.Key_Space} {
+			for _, typ := range []qt.QEvent__Type{qt.QEvent__KeyPress, qt.QEvent__KeyRelease} {
+				ev := qt.NewQKeyEvent(typ, int(k), qt.NoModifier)
+				qt.QCoreApplication_SendEvent(w.addFolder.QObject, ev.QEvent)
+			}
+			if asked != n+1 {
+				t.Errorf("key %#x: Add folder… was pressed %d times, want %d", k, asked, n+1)
+			}
 		}
 	})
 }
@@ -403,6 +424,26 @@ func TestStartSharingAtLaunch(t *testing.T) {
 	if s := status(again); s != "Sharing stopped." {
 		t.Errorf("status after Stop now: %q", s)
 	}
+}
+
+// Stop sharing asks when people are connected, and names them.
+func TestStopAsks(t *testing.T) {
+	w, _, inbox := newWindow(t, Options{})
+	end := connect(t, w, "partner", share(t, w, inbox))
+	var asked []string
+	mainthread.Wait(func() {
+		w.confirm = func(question, text string) bool { asked = append(asked, question+" "+text); return len(asked) > 1 }
+		w.stop.Click()
+		if w.state != sharing {
+			t.Error("stopped after No")
+		}
+		w.stop.Click()
+		if want := "Stop sharing? partner is connected. The server waits up to 30 s for them to finish, then cuts their transfers."; w.state != stopping || len(asked) != 2 || asked[0] != want {
+			t.Errorf("state %d, asked %q", w.state, asked)
+		}
+	})
+	end()
+	settled(t, w, "the stop", idle)
 }
 
 // byHand edits config.toml, as a person with an editor would.

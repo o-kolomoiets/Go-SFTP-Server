@@ -84,7 +84,8 @@ func (a *App) SetFolders(ctx context.Context, cur Current, folders []supervisor.
 }
 
 // Recheck changes nothing: while sharing, gosftpd reads its configuration
-// again, and with it shares a folder that was missing and is back.
+// again, and with it looks for its folders. It shares one that is back,
+// and no longer one that is gone.
 func (a *App) Recheck(ctx context.Context) (Change, error) {
 	return a.change(ctx, func(context.Context) (string, error) { return "", nil })
 }
@@ -126,6 +127,7 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	srv, stopping := a.srv, a.stopping
 	if srv != nil {
 		a.reloaded = true
+		a.opensLocked()
 	}
 	a.mu.Unlock()
 	if srv == nil || stopping {

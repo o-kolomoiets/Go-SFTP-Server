@@ -127,7 +127,9 @@ func TestCheckName(t *testing.T) {
 		"":                      "give the person a name",
 		"Anna":                  "for example anna",
 		"Ben Miller":            "for example ben.miller",
-		" -Zoë K-":              "for example zo.k",
+		" -Zoë K-":              "for example zoe.k",
+		"Jörg Müller":           "for example jorg.muller",
+		"Оля":                   "for example olya",
 		strings.Repeat("x", 33): "for example " + strings.Repeat("x", 32),
 		"_x":                    "for example x",
 	} {
@@ -135,8 +137,39 @@ func TestCheckName(t *testing.T) {
 			t.Errorf("CheckName(%q) = %v, want %q", name, err, want)
 		}
 	}
-	if err := CheckName("Оля"); err == nil || strings.Contains(err.Error(), "for example") {
+	if err := CheckName("小林"); err == nil || strings.Contains(err.Error(), "for example") {
 		t.Errorf("a name with nothing to keep: %v", err)
+	}
+}
+
+func TestLatin(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "Reports 2026/x": "Reports 2026/x",
+		"Übergabe 2026":       "Ubergabe 2026",
+		"U\u0308bergabe 2026": "Ubergabe 2026", // as macOS writes it
+		"Straße, Œuvre, Þór":  "Strasse, Oeuvre, Thor",
+		"İzmir, Łódź, Žižkov": "Izmir, Lodz, Zizkov",
+		"Съёмка Объектов":     "Semka Obektov",
+		"Щёлково, Їжак, Ґанок, Юлія, Чернівці": "Shchelkovo, Izhak, Ganok, Yuliya, Chernivtsi",
+		"小林": "小林",
+	} {
+		if got := Latin(in); got != want {
+			t.Errorf("Latin(%q) = %q, want %q", in, got, want)
+		}
+	}
+	seen := map[rune]string{}
+	for out, letters := range latin {
+		for _, r := range letters {
+			if other, ok := seen[r]; ok {
+				t.Errorf("%c is written as %q and as %q", r, out, other)
+			}
+			seen[r] = out
+		}
+	}
+	for r := 'а'; r <= 'я'; r++ {
+		if _, ok := seen[r]; !ok {
+			t.Errorf("%c is not known", r)
+		}
 	}
 }
 
@@ -408,8 +441,8 @@ func TestActivity(t *testing.T) {
 	if c := a.Connected(); len(c) != 2 || c[0].User != "alice" || c[1].User != "bob" {
 		t.Errorf("connected: %+v", c)
 	}
-	if len(a.Transfers) != 2 || a.Transfers[0].Name != "fs.download" {
-		t.Errorf("transfers, newest first: %+v", a.Transfers)
+	if len(a.Transfers) != 2 || a.Transfers[1].Name != "fs.download" {
+		t.Errorf("transfers, newest last: %+v", a.Transfers)
 	}
 	a.Apply(Event{Name: "session.end", ConnID: "c1", SessionID: "s1"})
 	a.Apply(Event{Name: "conn.close", ConnID: "c2"})
@@ -430,12 +463,21 @@ func TestActivity(t *testing.T) {
 		t.Errorf("after the exit: %+v", a)
 	}
 
-	for range MaxTransfers + 10 {
-		a.Apply(Event{Name: "fs.upload"})
+	for i := range MaxTransfers - 2 {
+		a.Apply(Event{Name: "fs.upload", Bytes: int64(i)})
 	}
-	if len(a.Transfers) != MaxTransfers {
-		t.Errorf("%d transfers kept", len(a.Transfers))
+	if len(a.Transfers) != MaxTransfers || a.Dropped {
+		t.Errorf("%d transfers kept, some dropped: %v; want all of them", len(a.Transfers), a.Dropped)
 	}
+	a.Apply(Event{Name: "fs.remove"})
+	if n := len(a.Transfers); n != MaxTransfers || !a.Dropped || a.Transfers[n-1].Name != "fs.remove" || a.Transfers[0].Name != "fs.download" {
+		t.Errorf("one too many: %d transfers kept, some dropped: %v, from %s to %s; want the newest", n, a.Dropped, a.Transfers[0].Name, a.Transfers[n-1].Name)
+	}
+	a.Clear()
+	if len(a.Transfers) != 0 || a.Dropped {
+		t.Errorf("Clear kept %d transfers, some dropped: %v", len(a.Transfers), a.Dropped)
+	}
+	a.Apply(Event{Name: "fs.upload"})
 	a.Reset()
 	if len(a.Transfers) != 0 {
 		t.Error("Reset kept the transfers")

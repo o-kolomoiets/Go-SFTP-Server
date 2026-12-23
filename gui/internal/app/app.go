@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os/exec"
 	"path/filepath"
@@ -50,11 +51,15 @@ type App struct {
 	srv      *supervisor.Server
 	stopping bool
 	follower *supervisor.Follower
+	skipped  bool // the follower began after older entries of the log
 	activity supervisor.Activity
 	logTail  []logEntry
 	logSeq   int // the number of the last line of the log
 	warnings []warning
 	reloaded bool // the server has read its configuration again since its start
+	// seen is what the last look found where a folder should be, by path:
+	// nil for nothing. shared is what of it gosftpd opened (Look).
+	seen, shared map[string]fs.FileInfo
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -378,6 +383,7 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	// sessions follow, and may come before Start returns.
 	a.mu.Lock()
 	a.logTail, a.warnings, a.reloaded = nil, nil, false
+	a.opensLocked()
 	_, _, _ = a.followerLocked().Poll()
 	a.activity.Exited()
 	a.mu.Unlock()
@@ -602,6 +608,7 @@ func (a *App) Poll() (connected []supervisor.Session, err error) {
 	events, reset, err := a.followerLocked().Poll()
 	if reset {
 		a.activity.Reset()
+		a.skipped = false
 		a.forgetClearedLocked()
 	}
 	for _, e := range events {

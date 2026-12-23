@@ -21,7 +21,7 @@ import (
 // the audit log with a filter, and gosftpd's warnings in plain words.
 
 // activityColumns are the columns of the activity table.
-var activityColumns = []string{"Time", "Person", "What", "Size", "File"}
+var activityColumns = []string{"Time", "Person", "What", "Size", "Folder", "File"}
 
 func (w *Window) buildActivity() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Activity")
@@ -33,13 +33,12 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	row := qt.NewQHBoxLayout2()
 	w.actFilter = qt.NewQLineEdit2()
 	w.actFilter.SetAccessibleName("Filter activity")
-	w.actFilter.SetPlaceholderText("Filter by person, file or what happened")
+	w.actFilter.SetPlaceholderText("Filter by person, folder, file or what happened")
 	w.actFilter.OnTextChanged(func(string) { w.showActivity(true) })
-	w.actClear = qt.NewQPushButton3("Clear activity")
+	w.actClear = newButton("Clear activity", w.clearActivity)
 	clears := "Hides every entry so far, also those that the filter leaves out. The activity log keeps them"
 	w.actClear.SetAccessibleDescription(clears)
 	w.actClear.SetToolTip(clears)
-	w.actClear.OnClicked(w.clearActivity)
 	row.AddWidget(w.actFilter.QWidget)
 	row.AddWidget(w.actClear.QWidget)
 	l.AddLayout(row.QLayout)
@@ -56,8 +55,8 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
-	w.actEmpty = newLabel("Nothing yet: uploads, downloads and changes appear here once they finish.")
-	l.AddWidget(w.actEmpty.QWidget)
+	w.actNote = newLabel("")
+	l.AddWidget(w.actNote.QWidget)
 
 	warnLabel := newLabel("Warnings:")
 	l.AddWidget(warnLabel.QWidget)
@@ -84,7 +83,7 @@ func (w *Window) readActivity() {
 	for _, s := range snap.Connected {
 		access, known := w.has[s.ConnID]
 		if !known {
-			access, _ = effective(w.cur, s.User)
+			access, _ = w.now().to(s.User)
 		}
 		has[s.ConnID] = access
 	}
@@ -125,25 +124,12 @@ func (w *Window) showActivity(force bool) {
 	key := time.Now().Format("2006-01-02 ") + entriesKey(entries)
 	if force || key != w.actShown {
 		w.actShown = key
-		w.actTable.SetRowCount(len(entries))
-		now := time.Now()
-		for i, e := range entries {
-			cells := []string{when(e.Time, now), e.User, e.What, size(e.Bytes, e.What), e.File}
-			for j, c := range cells {
-				item := qt.NewQTableWidgetItem2(c)
-				item.SetToolTip(plainToolTip(c))
-				w.actTable.SetItem(i, j, item)
-			}
-		}
+		w.fillActivity(entries)
 	}
 	w.actTable.SetVisible(len(entries) > 0)
-	switch {
-	case len(s.Entries) == 0:
-		w.actEmpty.SetText("Nothing yet: uploads, downloads and changes appear here once they finish.")
-	case len(entries) == 0:
-		w.actEmpty.SetText("Nothing matches the filter.")
-	}
-	w.actEmpty.SetVisible(len(entries) == 0)
+	note := activityNote(len(entries), s, w.app.G.Layout.AuditLog())
+	w.actNote.SetText(note)
+	w.actNote.SetVisible(note != "")
 	warnings := s.Warnings
 	if len(warnings) > 10 {
 		warnings = warnings[len(warnings)-10:]
@@ -161,6 +147,42 @@ func (w *Window) showActivity(force bool) {
 	}
 	w.actWarnings.SetVisible(text != "")
 	w.actWarnLabel.SetVisible(text != "")
+}
+
+// activityNote is what stands below the table when it lists shown entries
+// of s: why it is empty, and that the log, the file at path, has more.
+func activityNote(shown int, s app.Snapshot, path string) string {
+	var note []string
+	switch {
+	case len(s.Entries) == 0:
+		note = append(note, "Nothing yet: uploads, downloads and changes appear here once they finish.")
+	case shown == 0:
+		note = append(note, "Nothing matches the filter.")
+	}
+	if s.Older {
+		note = append(note, fmt.Sprintf("Only the latest entries are here. The activity log has all of them: %s.", path))
+	}
+	return strings.Join(note, " ")
+}
+
+// fillActivity lists the entries in the table.
+func (w *Window) fillActivity(entries []app.Entry) {
+	// Columns that fit their contents are measured again after every cell
+	// that changes, over all the rows: seconds for a full table. So once,
+	// at the end.
+	header := w.actTable.HorizontalHeader()
+	header.SetSectionResizeMode(qt.QHeaderView__Fixed)
+	w.actTable.SetRowCount(len(entries))
+	now := time.Now()
+	for i, e := range entries {
+		cells := []string{when(e.Time, now), e.User, e.What, size(e.Bytes, e.What), e.Folder, e.File}
+		for j, c := range cells {
+			item := qt.NewQTableWidgetItem2(c)
+			item.SetToolTip(plainToolTip(c))
+			w.actTable.SetItem(i, j, item)
+		}
+	}
+	header.SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
 }
 
 // plainToolTip is a tooltip that shows text as it is. Qt takes a tooltip
