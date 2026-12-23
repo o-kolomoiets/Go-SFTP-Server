@@ -112,11 +112,10 @@ func (r *runner) next() (*item, bool) {
 			r.exitLocked()
 			return nil, false
 		}
-		if len(r.queue) > 0 {
-			it := r.queue[0]
-			r.queue[0] = nil
-			r.queue = r.queue[1:]
-			r.bytes -= it.size
+		if queue := r.queue; len(queue) > 0 {
+			it := queue[0]
+			r.queue, r.bytes = queue[1:], r.bytes-it.size
+			queue[0] = nil // which the array would keep
 			r.inflight++
 			return it, true
 		}
