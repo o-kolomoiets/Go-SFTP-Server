@@ -154,7 +154,8 @@ reload triggers exactly one more. Once serving: `READY=1`. For every reload:
 `READY=1` with `STATUS=` saying whether it worked (a failed reload is still
 finished). At shutdown: `STOPPING=1` first, then the reload loop is stopped
 and waited for, connections drain (`shutdown_timeout` of the current
-configuration), the current table is released, and the audit output is
+configuration; since v0.6.0 only those that have logged in, the others are
+closed at once), the current table is released, and the audit output is
 closed last; SIGHUP is ignored, not reset, so a reload sent during the drain
 cannot kill the process. Tests trigger reloads through a channel.
 

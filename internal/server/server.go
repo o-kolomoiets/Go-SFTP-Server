@@ -122,10 +122,11 @@ type Server struct {
 	rmu  sync.Mutex     // serializes Reload
 	bans *auth.BanTable // kept across reloads while bans stay on; guarded by rmu
 
-	wg    sync.WaitGroup
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
-	live  map[*liveConn]struct{} // logged-in connections
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	conns    map[net.Conn]bool      // the open ones, and whether their client has signed in
+	draining bool                   // Shutdown has begun: nobody signs in any more
+	live     map[*liveConn]struct{} // logged-in connections
 
 	now func() time.Time // the clock for host certificates
 }
@@ -160,7 +161,7 @@ func New(cfg Config) (*Server, error) {
 		log:     cfg.Log,
 		metrics: cfg.Metrics,
 		hooks:   cfg.Hooks,
-		conns:   make(map[net.Conn]struct{}),
+		conns:   make(map[net.Conn]bool),
 		live:    make(map[*liveConn]struct{}),
 		now:     time.Now,
 	}
@@ -447,10 +448,20 @@ func (s *Server) admitClient(conn net.Conn, adm *admission) string {
 	return adm.addSource(auth.SourceKey(ip))
 }
 
-// Shutdown waits for in-flight connections to finish; when ctx expires it
-// closes the remaining ones and returns ctx.Err(). Call it after Serve has
-// returned.
+// Shutdown waits for the connections whose client has signed in to finish;
+// when ctx expires it closes the remaining ones and returns ctx.Err().
+// Those still signing in it closes at once, and refuses who signs in all
+// the same: whatever they began now would be cut at the end of ctx. Call it
+// after Serve has returned.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.draining = true
+	for c, signedIn := range s.conns {
+		if !signedIn {
+			_ = c.Close()
+		}
+	}
+	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
@@ -467,14 +478,34 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (s *Server) track(c net.Conn, add bool) {
+// track adds a new connection to those that Shutdown closes; it reports
+// false, and the connection is not to be served, once that has begun.
+func (s *Server) track(c net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if add {
-		s.conns[c] = struct{}{}
-	} else {
-		delete(s.conns, c)
+	if s.draining {
+		return false
 	}
+	s.conns[c] = false
+	return true
+}
+
+// signedIn makes Shutdown wait for c, whose client has signed in; it
+// reports false, and the login is to be refused, once that has begun.
+func (s *Server) signedIn(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining {
+		return false
+	}
+	s.conns[c] = true
+	return true
+}
+
+func (s *Server) untrack(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
 }
 
 func newID() string { return fmt.Sprintf("%016x", rand.Uint64()) } //nolint:gosec // G404: correlation IDs, not secrets
@@ -513,8 +544,10 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 		}
 	}()
 	defer c.Close()
-	s.track(c, true)
-	defer s.track(c, false)
+	if !s.track(c) {
+		return
+	}
+	defer s.untrack(c)
 
 	sn := s.snap.Load()
 	accepted := sn // its host keys are the connection's
@@ -614,12 +647,20 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	if serial, ok := ext[auth.ExtCertSerial]; ok {
 		keyFields = append(keyFields, slog.String("cert_key_id", ext[auth.ExtCertKeyID]), slog.String("cert_serial", serial), slog.String("cert_ca_fp", ext[auth.ExtCertCA]))
 	}
+	refuse := func(reason, result string) {
+		al.Event("auth.failure", append([]slog.Attr{slog.String("user", name), slog.Int("attempts", int(ca.failures.Load())+1), slog.String("reason", reason)}, keyFields...)...)
+		s.metrics.Login(false)
+		closed(result)
+	}
 	if re := sn.cfg.Auth.Refused(sconn, sconn.Permissions); re != nil {
 		logRefused(log, true, name, re)
 		ca.fail()
-		al.Event("auth.failure", append([]slog.Attr{slog.String("user", name), slog.Int("attempts", int(ca.failures.Load())+1), slog.String("reason", re.Reason)}, keyFields...)...)
-		s.metrics.Login(false)
-		closed("revoked")
+		refuse(re.Reason, "revoked")
+		return
+	}
+	if !s.signedIn(c) {
+		log.Info("login refused: the server is stopping")
+		refuse(auth.ReasonStopping, "error")
 		return
 	}
 	al = al.With("user", name)

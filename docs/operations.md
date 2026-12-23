@@ -122,18 +122,21 @@ On SIGTERM gosftpd:
 1. closes its listeners: new connections are refused, in a restart until
    the new process listens. `/readyz` answers `stopping`;
 2. stops reloading: a SIGHUP from now on does nothing;
-3. lets open connections finish for up to `server.shutdown_timeout` (30 s).
-   They stay open, also idle ones, and may start new transfers. When the
-   time is up it closes the rest, and the journal says "closed connections
-   that did not finish in time";
-4. gives hooks what is left of that time, at least 5 s
+3. closes the connections whose client has not logged in yet: it connects
+   again, to the new process;
+4. lets the others finish for up to `server.shutdown_timeout` (30 s). They
+   stay open, also idle ones, and may start new transfers. When the time is
+   up it closes the rest, and the journal says "closed connections that did
+   not finish in time";
+5. gives hooks what is left of that time, at least 5 s
    ([hooks.md](hooks.md#shutdown)), and writes `server.stop`.
 
-So a stop with clients connected takes the whole `shutdown_timeout`. The
-unit allows 45 s (`TimeoutStopSec=`); gosftpd asks systemd for
-`shutdown_timeout` + 10 s when it stops (`EXTEND_TIMEOUT_USEC`), so a larger
-`shutdown_timeout` needs no change to the unit. `KillMode=mixed` sends
-SIGTERM to gosftpd only; running exec hooks are killed once it has exited.
+So a stop with clients that stay connected takes the whole
+`shutdown_timeout`. The unit allows 45 s (`TimeoutStopSec=`); gosftpd asks
+systemd for `shutdown_timeout` + 10 s when it stops (`EXTEND_TIMEOUT_USEC`),
+so a larger `shutdown_timeout` needs no change to the unit.
+`KillMode=mixed` sends SIGTERM to gosftpd only; running exec hooks are
+killed once it has exited.
 
 A second SIGTERM ends the wait: gosftpd closes the connections at once, as
 at the end of `shutdown_timeout`, ends running hooks and writes

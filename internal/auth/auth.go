@@ -412,6 +412,7 @@ const (
 	ReasonCertNotYetValid = "cert_not_yet_valid" // before the certificate's validity period
 	ReasonCertExpired     = "cert_expired"       // after the certificate's validity period
 	ReasonRemoved         = "removed"            // a reload removed or changed the user, the key or the password
+	ReasonStopping        = "stopping"           // the server began to stop during the login
 )
 
 // RefusedError refuses a login with credentials of the user: one of the

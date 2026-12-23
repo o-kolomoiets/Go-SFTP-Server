@@ -165,6 +165,11 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   process as it is. The audit log gets an `fs.upload` event for every upload
   it cut, and `server.stop`; temporary upload files are removed. A third
   signal ends the process.
+- Once gosftpd begins to stop, nobody logs in any more: it closes the
+  connections of clients that have not logged in yet, and refuses a login
+  that comes through all the same (`auth.failure` with the reason
+  `stopping`). Such a client was let in before, and cut off when
+  `shutdown_timeout` was over.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
 - A wrong command line names the help of the command that was run (`Run
