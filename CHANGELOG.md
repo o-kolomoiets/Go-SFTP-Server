@@ -31,22 +31,27 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   - add people with a password, typed or generated and shown once, or with
     their public key, and say what each may do in each folder: read, upload,
     read and write, or full;
-  - start sharing and copy the connection details to send to each of them:
-    host, this computer's addresses, port, user, the host key's
-    fingerprint, the `known_hosts` line and the `sftp` command;
+  - start sharing and copy the connection details to send to each of them,
+    line by line or as one message: host, this computer's addresses, port,
+    user, the host key's fingerprint, the `known_hosts` line and the `sftp`
+    command;
   - see under Activity who is connected and the latest finished uploads,
-    downloads and changes, also refused and failed ones, with the time, the
-    person, the size and the file, a filter, and gosftpd's warnings;
+    downloads and changes, also refused and failed ones, and failed
+    sign-ins, with the time, the person, the size and the file, a filter,
+    and gosftpd's warnings;
   - change a password, or disable or remove someone, which ends their
     connections at once.
 
-  Changes apply while sharing, for a connected person once they connect
-  again. The app warns before a change that moves someone's paths, and when
-  a change needs a restart of gosftpd (under Landlock, a new folder) it
-  restarts it if nobody is connected, and otherwise offers to. A shared
-  folder that was moved is found again with **Find…**, and people keep their
-  access to it. Settings added to `config.toml` by hand are named, and
-  dropped only after a question. Closing the window stops sharing, after
+  Every change is saved at once, and while sharing applies to whoever
+  connects from then on. The window names what waits: a connected person
+  keeps the access they had until they disconnect, and what needs a restart
+  of gosftpd (under Landlock, a new folder) gets one by itself once nobody is
+  connected, or at once with **Restart now**. The app asks before a change
+  that cuts someone off or moves their paths, and before it drops settings
+  added to `config.toml` by hand; it never writes over a change made in the
+  files meanwhile. A shared folder that is moved, or whose disk is gone, is
+  marked while the others stay shared, and **Find…** shares it from its new
+  place, with the same people. Closing the window stops sharing, after
   asking when someone is connected.
   `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
   run as root.

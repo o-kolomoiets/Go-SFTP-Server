@@ -429,17 +429,17 @@ for a new partner.
 - **add people**, each with a password (your own or a generated one) or a
   public key, and say what they may do in each folder: read, upload, read
   and write, or everything;
-- **start sharing** and copy the connection details to send them: the host, the
-  port, their user name, the host key's fingerprint and a ready `sftp` command.
-  Programs with a window, such as FileZilla, WinSCP and Cyberduck, ask for the
-  same details ([not tested yet](#client-compatibility));
+- **start sharing**, press **Copy all** and send them the connection details:
+  the host, the port, their user name, the host key's fingerprint and a ready
+  `sftp` command. Programs with a window, such as FileZilla, WinSCP and
+  Cyberduck, ask for the same details ([not tested yet](#client-compatibility));
 - **see what happens:** who is connected, and who uploaded, downloaded or
   changed which file, and when;
 - **stop someone:** disabling a person ends their connections at once, and
   closing the window stops sharing.
 
 <p align="center">
-  <img src="docs/assets/gui-demo.gif" width="760" alt="Recording of gosftpd-gui on Linux, with the partner's terminal on the right. In the window, Add folder… opens the folder dialog and /home/alex/Inbox is chosen; it is listed as Inbox, People may upload. A person named partner is added with a public key, and Start sharing shows the connection details: host vm, port 2022, user partner, the SHA256 host key fingerprint, the known_hosts line and the command sftp -P 2022 partner@vm. In the terminal, the partner runs that command, with the known_hosts line checking the host key, uploads report.pdf twice and lists two files, report.pdf and report (1).pdf. The window's Activity says that it is sharing with Landlock (v5) and that partner is connected, and lists both uploads, 48.0 kB each, the second as uploaded under another name because /report.pdf existed. Finally Disable partner is pressed: the window lists partner as disabled and the terminal says Connection closed.">
+  <img src="docs/assets/gui-demo.gif" width="760" alt="Recording of gosftpd-gui on Linux, with the partner's terminal on the right. In the window, Add folder… opens the folder dialog and /home/alex/Inbox is chosen; it is listed as Inbox, People may upload. A person named partner is added with a public key, and Start sharing shows the connection details: host vm, port 2022, user partner, the SHA256 host key fingerprint, the known_hosts line and the command sftp -P 2022 partner@vm. In the terminal, the partner runs that command, with the known_hosts line checking the host key, uploads report.pdf twice and lists two files, report.pdf and report (1).pdf. The window's Activity says that it is sharing with Landlock (v5) and that partner is connected, and lists both uploads, 48.0 kB each, the second as uploaded under another name because /report.pdf existed. Finally Disable partner is pressed: the window asks first, since partner is connected, and after Yes it lists partner as disabled and the terminal says Connection closed.">
 </p>
 
 The app is new in v0.6.0. The release candidate

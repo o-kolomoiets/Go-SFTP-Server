@@ -452,7 +452,7 @@ commands, so everything above applies to what it shares. What the app adds
 - While it shares, gosftpd listens on port 2022 on every network the computer
   is on. The app opens no port of its own and links no network library of Qt.
 - Passwords go to gosftpd through a pipe, never as an argument, and only
-  their argon2id hash is stored. A generated one has 96 random bits; one that
+  their argon2id hash is stored. A generated one has 100 random bits; one that
   is typed can be as weak as the person makes it.
 - Its directory, with the configuration, the host key and the activity log,
   is readable only by that person.
