@@ -239,7 +239,7 @@ def record(out, app_path, gosftpd=None):
     term = None
     try:
         wait("push button", "Add folder…")
-        place("gosftpd: share a folder", 0, 0, 760, H)
+        place("Share a folder", 0, 0, 760, H)
         term = subprocess.Popen(["xterm", "-geometry", "84x56+768+0", "-fa", "DejaVu Sans Mono", "-fs", "11",
                                  "-bg", "#1e1e2e", "-fg", "#cdd6f4", "-T", "partner",
                                  "-e", sys.executable, os.path.abspath(__file__), "typist"])

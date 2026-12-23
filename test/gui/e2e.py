@@ -58,9 +58,10 @@ def fail(msg):
     sys.exit(1)
 
 
-# The window's size in the screenshots, in pixels: 900 by 1000, at SCALE.
+# The screenshots: how much larger the window is drawn, and its width and
+# largest height in pixels.
 SCALE = 2
-SHOT_W, SHOT_H = 900 * SCALE, 1000 * SCALE
+SHOT_W, SHOT_H = 900 * SCALE, 1020 * SCALE
 
 
 def outer(gui, gosftpd, shots):
@@ -92,9 +93,9 @@ def free_port():
         return s.getsockname()[1]
 
 
-def place():
-    """Gives the GUI's window the screenshots' size at 0,0: Xvfb has no
-    window manager to do it."""
+def place(height):
+    """Gives the GUI's window the screenshots' width and this height at 0,0:
+    Xvfb has no window manager to do it."""
     x = ctypes.CDLL("libX11.so.6")
     x.XOpenDisplay.restype = ctypes.c_void_p
     x.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -114,8 +115,8 @@ def place():
                  ctypes.byref(n))
     for i in range(n.value):
         name = ctypes.c_char_p()
-        if x.XFetchName(d, kids[i], ctypes.byref(name)) and name.value and name.value.startswith(b"gosftpd"):
-            x.XMoveResizeWindow(d, kids[i], 0, 0, SHOT_W, SHOT_H)
+        if x.XFetchName(d, kids[i], ctypes.byref(name)) and name.value == b"Share a folder":
+            x.XMoveResizeWindow(d, kids[i], 0, 0, SHOT_W, height)
             x.XFlush(d)
             return
     fail("no window to place for the screenshots")
@@ -246,15 +247,18 @@ def inner(gui, gosftpd, shots):
             bar = max(bars, key=lambda v: v.get_maximum_value())
             bar.set_current_value(bar.get_maximum_value() * fraction)
 
-    def shot(name, fraction=0.0):
+    def shot(name, height, fraction=0.0):
+        """Saves the window, height points high, with its page scrolled to
+        fraction."""
         if not shots:
             return
+        place(height * SCALE)
         # Once the page has its new height, and so the scroll bar its range.
         time.sleep(1)
         scroll(fraction)
         time.sleep(1)
         path = os.path.join(shots, name + ".png")
-        subprocess.run(["import", "-window", "root", "-crop", f"{SHOT_W}x{SHOT_H}+0+0", "+repage", path],
+        subprocess.run(["import", "-window", "root", "-crop", f"{SHOT_W}x{height * SCALE}+0+0", "+repage", path],
                        check=True)
         print(f"screenshot: {path}")
 
@@ -295,8 +299,6 @@ def inner(gui, gosftpd, shots):
         wait("push button", "Start sharing")
         time.sleep(1)
         unnamed("the first screen")
-        if shots:
-            place()
 
         # A folder, chosen in the folder dialog as a person would.
         press(wait("push button", "Add folder…"))
@@ -315,7 +317,7 @@ def inner(gui, gosftpd, shots):
         port = 2022 if shots else free_port()
         if not wait("spin button", "Port").get_value_iface().set_current_value(port):
             fail("could not set the port")
-        shot("gui-share")
+        shot("gui-share", 660)
         press(wait("push button", "Start sharing"))
 
         known = wait("text", "known_hosts line", timeout=60)
@@ -331,7 +333,7 @@ def inner(gui, gosftpd, shots):
             fail(f"the window shows port {shown}, not {port}")
         print(f"ok: sharing on {host} port {port}")
         unnamed("sharing")
-        shot("gui-sharing", 0.45)
+        shot("gui-sharing", 1020)
 
         # Go starts it from any of the GUI's threads.
         for task in os.listdir(f"/proc/{proc.pid}/task"):
@@ -371,7 +373,7 @@ def inner(gui, gosftpd, shots):
         else:
             fail(f"the activity table does not show the upload: {cells}")
         print("ok: the activity table shows the upload")
-        shot("gui-activity", 1.0)
+        shot("gui-activity", 380, 1.0)
     except BaseException:
         with open(log.name) as f:
             sys.stderr.write("gosftpd-gui's output:\n" + f.read())

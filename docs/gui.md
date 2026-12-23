@@ -9,8 +9,10 @@ a team taking a partner's upload. It shares while its window is open. For a
 server that runs all the time, use the [server packages](install.md)
 instead.
 
-The window changed a lot after v0.6.0-rc.2: what this page describes comes
-with the next release candidate.
+The window changed a lot after v0.6.0-rc.2, the newest release candidate.
+This page describes the window of the next one. To have it now, build it from
+the source ([development.md](development.md) says what that needs):
+`make gui`, then `bin/gosftpd-gui --gosftpd bin/gosftpd`.
 
 - [Install](#install): Linux, macOS, updates
 - [Share a folder](#share-a-folder)
@@ -156,8 +158,10 @@ files](#where-it-keeps-its-files) says which to delete.
    - With **Read only**, they only download.
 
    With several folders, people see each as a directory with the name that
-   the window shows. Letters other than a to z in it become `-`; a name with
-   none left becomes **Folder**.
+   the window shows. It holds only letters from a to z, digits, spaces, dots,
+   hyphens and underscores. When the folder's own name has others, or
+   another folder has the same, the window asks for a name and suggests one:
+   `Ubergabe` for Übergabe.
 2. Under **People**, give the person a **Name** and say how they sign in.
    They type the name as their user name. The window says below it which
    names can be used, and suggests one when yours cannot: `ben.miller` for
@@ -173,10 +177,12 @@ files](#where-it-keeps-its-files) says which to delete.
    an upload has the name of an existing file** says what happens then:
    - keep both, the default: the new file gets another name;
    - refuse the upload;
-   - replace the old file. This works only for people with read and write or
-     full access; anyone else's upload is then refused;
+   - replace the old file. The old file is gone as soon as the upload begins,
+     also when it breaks off. This works only for people with read and write
+     or full access; anyone else's upload is then refused;
    - replace it and keep the old one as a version, in the hidden folder
-     `.versions` inside the shared one.
+     `.versions` inside the shared one. The old file stays in its place until
+     the new one has arrived.
 4. **Start sharing**. With several folders, the window first asks what the
    person may do in each. For someone who both uploads and downloads,
    choose **Read and write**, there or later under **Access…**
@@ -237,10 +243,22 @@ something else in step 3.
 **When an upload breaks off**, what has arrived stays in your folder under
 the name of the file, and **Activity** says *Upload cut off: the file may be
 incomplete*. (WinSCP adds `.filepart` to the name of a larger file until all
-of it is there.) Many programs offer to resume the upload, which adds the
-rest. When the person starts over instead, the whole file arrives next to
-the piece, as `film (1).mov`: delete the piece. If you chose to refuse
-uploads to an existing file, delete it first, or the new upload is refused.
+of it is there.) The person can go on in two ways:
+
+- **Resume** it, which many programs offer: that adds the rest to the piece.
+  But when you had a file of that name before, they should start over
+  instead. The piece is not under that name then, unless you chose to replace
+  the old file, and the rest of the new `film.mov` would land at the end of
+  your old one.
+- **Start over.** What becomes of the piece is your choice for existing
+  files:
+  - keep both: the whole file arrives next to the piece, as `film (1).mov`.
+    Delete the piece;
+  - refuse the upload: delete the piece first, or the new upload is refused;
+  - replace the old file: the whole file takes the place of the piece;
+  - replace it and keep a version: the same, and the piece goes to
+    `.versions`. When you had a file of that name, it is still there and
+    there is no piece.
 
 In a terminal the **Command** does the same:
 `sftp -P 2022 partner@HOST`, then `put report.pdf`. OpenSSH's `sftp` comes
@@ -306,7 +324,11 @@ may do. Every change is saved at once, also while not sharing:
   (add new files), read and write (download, upload and rename), or full
   (also delete). What an upload over an existing file does is the choice
   under **Server**.
-- **Password…** sets a new password.
+
+  Someone who may only upload can neither read, change nor delete what is
+  there. But they can add to the end of any file, which is how programs
+  resume an upload, and rename a file for an hour after they uploaded it.
+- **Password…** sets a new password, typed or generated.
 - **Disable** stops the person signing in; **Enable** lets them in again.
   **Remove** deletes the person.
 - **Add person** adds someone else. With one folder, they may upload to it,
@@ -315,7 +337,8 @@ may do. Every change is saved at once, also while not sharing:
 
 **Disable** and **Remove** end the person's connections at once, and cut
 what they are uploading. So does a new password when they signed in with the
-old one. The app asks first when they are connected.
+old one. When they are connected, the window says so before it does any of
+the three.
 
 **Folders** can be added and switched between **People may upload** and
 **Read only**, also while sharing, and removed while another one is left.
@@ -328,10 +351,15 @@ old one. The app asks first when they are connected.
 - Removing a folder only stops sharing it: its files stay where they are.
 
 **When you move or rename a shared folder**, or its disk is not connected,
-the window says *not found* next to it within about ten seconds. The
-other folders stay shared. **Find…** shares it from its new place, and the
-people who may use it keep their access. When it comes back to its old
-place, the window shares it again by itself.
+the window says *not found* next to it within about ten seconds, and stops
+sharing it. The other folders stay shared. **Find…** shares it from its new
+place, and the people who may use it keep their access. When it comes back
+to its old place, the window shares it again by itself. When another folder
+takes its name and place, that one is shared from then on, and the window
+tells you.
+
+Someone who was connected before keeps the folder that you moved until they
+disconnect: the window names them.
 
 **When a change applies.** At once for everyone who connects from then on.
 Two things can wait, and the window says below its buttons which, and for
@@ -343,8 +371,9 @@ whom:
   folders it shared when it started. The app does that by itself as soon as
   nobody is connected.
 
-**Restart now** does not wait. It asks first when someone is connected, then
-gives them up to 30 seconds to finish; pressed again, it cuts them off.
+**Restart now** does not wait until nobody is connected. When someone is, it
+asks first, then gives them up to 30 seconds to finish; pressed again, it
+cuts them off.
 
 When a change moves a person's files, for example when their only folder
 becomes one of two, the window asks first and says how their paths change, so
@@ -352,18 +381,23 @@ that you can tell them.
 
 ## Activity
 
-![The activity after an upload: partner uploaded /report.pdf, 49.2 kB.](assets/gui-activity.png)
+![The activity after an upload: the time, partner, Uploaded, 49.2 kB, the folder Inbox, the file /report.pdf.](assets/gui-activity.png)
 
 **Activity** shows whether sharing runs, who is connected, and the latest
-finished uploads, downloads and changes, also refused and failed ones,
-newest first, with the time, the person, what happened, the size and the
-file. It lists the failed sign-ins of the people in your list too, with the
+uploads, downloads and changes, also refused and failed ones, newest first,
+with the time, the person, what happened, the size, the folder and the file.
+It lists the failed sign-ins of the people in your list too, with the
 address they came from.
 
-Type in the filter to find a person, a file or what happened, or several of
-them: `anna report` finds what anna did with files that have "report" in
-their name. **Clear activity** hides everything so far, also what the filter
-leaves out; the audit log keeps every entry.
+- **An upload or download is listed once it ends,** not while it runs. The
+  size of a resumed one is that of the rest.
+- It holds the latest 2,000 entries. When there are older ones, the window
+  says so and names the file that has them all, the activity log.
+- **The filter** finds a person, a folder, a file or what happened, or
+  several of them: `anna report` finds what anna did with files that have
+  "report" in their name.
+- **Clear activity** hides everything so far, also what the filter leaves
+  out. The activity log keeps every entry.
 
 gosftpd's **Warnings** stand below, with the time and how often each came:
 the common ones in plain words, such as an address that is blocked after
@@ -371,13 +405,12 @@ failed logins, others as gosftpd wrote them.
 
 ## Stop sharing
 
-**Stop sharing** waits up to 30 seconds for connected people to finish,
-then stops. **Stop now** ends their connections at once, which cuts what
-they are uploading. Closing the window stops sharing too: it asks first when
-someone is connected, and then stays open for up to 30 seconds while they
-finish. The app keeps the folders, the people and the host key: the next
-time you open it, **Start sharing** shares them again, and people's programs
-connect as before.
+**Stop sharing** asks first when someone is connected, then waits up to 30
+seconds for them to finish. **Stop now** ends their connections at once,
+which cuts what they are uploading. Closing the window stops sharing too: it
+asks in the same way, and stays open while they finish. The app keeps the
+folders, the people and the host key: the next time you open it, **Start
+sharing** shares them again, and people's programs connect as before.
 
 The app never leaves gosftpd running behind it: even when the app is
 killed or crashes, gosftpd stops by itself. One copy runs per user:
@@ -393,10 +426,10 @@ The app keeps gosftpd's files in its state directory, with mode 0700:
 
 - `config.toml`, the configuration, and `users.d/`, a file per person;
 - the host key, `ssh_host_ed25519_key`, and its `.pub`;
-- `audit/audit.jsonl`, the [audit log](audit-log.md) of every sign-in,
-  transfer and change. It grows with every transfer: to start a new one,
-  stop sharing and delete it, or have logrotate cut it with `copytruncate`
-  ([Rotation](audit-log.md#rotation)).
+- `audit/audit.jsonl`, the activity log, with every sign-in, transfer and
+  change: gosftpd's [audit log](audit-log.md). It grows with every transfer:
+  to start a new one, stop sharing and delete it, or have logrotate cut it
+  with `copytruncate` ([Rotation](audit-log.md#rotation)).
 
 The app's own settings, such as what **Clear activity** hid, are in
 `gosftpd-gui.conf` next to the state directory.
@@ -414,7 +447,8 @@ You can change the files yourself, with these commands or an editor. Quit the
 app first: it reads them when it opens. If you change them while it is open,
 it does not undo that. Before each change of its own it compares the files
 with what its window shows; when they differ, it changes nothing, says so and
-shows them as they are now.
+shows them as they are now. Only **Disable** and **Remove** go through all
+the same: they take access away.
 
 | In the app | gosftpd command |
 |---|---|
@@ -424,7 +458,7 @@ shows them as they are now.
 | Add a person with a public key | `gosftpd user add NAME --key 'ssh-ed25519 …' --write --access FOLDER=PERM` |
 | Access… | `gosftpd user set NAME --access FOLDER=PERM`, or `--no-access` |
 | Password… | `gosftpd user set NAME --password-stdin` |
-| Disable, Enable, Remove | `gosftpd user disable NAME`, `user enable NAME`, `user remove NAME` |
+| Disable, Enable, Remove | `gosftpd user disable NAME`, `user enable NAME`, `user remove NAME`; after the last person with a password, `gosftpd init --force …` without `--password-logins` |
 | Any change while sharing | then a reload, `kill -HUP` |
 | Restart now | `gosftpd config validate --check-fs`, then `kill -TERM` and `gosftpd serve` again |
 | Stop sharing, Stop now | `kill -TERM` once, or twice |
@@ -436,8 +470,10 @@ PERM is `read`, `upload`, `readwrite` or `full`.
 the app writes the file again.** It does when you change a folder, the port
 or the choice for existing files, and when the first person with a password
 comes. The app names them when it opens, and before it writes the file it
-asks whether to drop them; after **No**, nothing has changed. For a server
-with settings of its own, use [gosftpd without the app](install.md).
+asks whether to drop them; after **No**, nothing has changed. Comments in
+the file go without a question, also when the last person with a password is
+removed. For a server with settings of its own, use [gosftpd without the
+app](install.md).
 
 To start from scratch, quit the app and delete the state directory (on
 Linux, `rm -r ~/.config/gosftpd-gui`): the next start creates a new host
@@ -458,6 +494,13 @@ key, which people's programs will warn about.
   connect it; if you were not sharing, press **Start sharing** then. Remove a
   folder that is gone for good. When it was the only one, first add another
   folder and give each person access to it under **Access…**.
+- **"The disk of the folder … does not answer"**, a warning under
+  **Activity**: the folder is on a network drive whose server is gone, or on
+  a disk that fails. The other folders stay shared, and what you change
+  applies as always. People can use the folder again once its disk answers.
+- **"gosftpd does not answer"** after a change: it is saved, but gosftpd did
+  not say within 20 seconds that it uses it. **Stop now**, then **Start
+  sharing**, applies it.
 - **macOS says the app is damaged or cannot be opened**: download the
   `.dmg` again and check it against `checksums.txt`, then follow the steps
   under [macOS](#macos).

@@ -35,10 +35,10 @@ RSA host key, a monitor that keeps connections open, or a script that runs
     line by line or as one message: host, this computer's addresses, port,
     user, the host key's fingerprint, the `known_hosts` line and the `sftp`
     command;
-  - see under Activity who is connected and the latest finished uploads,
-    downloads and changes, also refused and failed ones, and failed
-    sign-ins, with the time, the person, the size and the file, a filter,
-    and gosftpd's warnings;
+  - see under Activity who is connected and the latest 2,000 uploads,
+    downloads and changes once they are done, also refused and failed ones,
+    and failed sign-ins, with the time, the person, the size, the folder and
+    the file, a filter, and gosftpd's warnings;
   - change a password, or disable or remove someone, which ends their
     connections at once.
 
@@ -50,9 +50,9 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   that cuts someone off or moves their paths, and before it drops settings
   added to `config.toml` by hand; it never writes over a change made in the
   files meanwhile. A shared folder that is moved, or whose disk is gone, is
-  marked while the others stay shared, and **Find…** shares it from its new
-  place, with the same people. Closing the window stops sharing, after
-  asking when someone is connected.
+  marked, and no longer shared, while the others stay so; **Find…** shares it
+  from its new place, with the same people. Closing the window stops sharing,
+  after asking when someone is connected, as **Stop sharing** does.
   `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
   run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and

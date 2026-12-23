@@ -355,13 +355,20 @@ Otherwise the environment could:
   - A change carries what the window showed: the settings, the people's
     access and the settings made by hand that the person agreed to drop.
     When the files have something else by then, it fails before it writes
-    anything, and the window shows them as they are.
+    anything, and the window shows them as they are. Disabling and removing
+    a person are not compared: they only take access away, and must not
+    fail for something else that changed.
   - A folder that is not there does not hold up the others. gosftpd does
     not start while one is missing, but one that runs shares the rest, and
     `init --allow-missing` writes the file with a warning. The window looks
     for the folders every 10 s, off its own thread, and marks those that
     are gone. A folder whose path ends in `{user}` is there when the
-    directory above it is. One that comes back is shared again by a reload.
+    directory above it is.
+  - gosftpd keeps a folder's directory open, and so would share it on after
+    it was moved, deleted or replaced by another one at the same path. The
+    window compares the directory it finds with the one gosftpd opened, and
+    has it reload when they differ, also when a folder is back. Not when the
+    folder's disk does not answer: then a reload changes nothing.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give
@@ -371,12 +378,18 @@ Otherwise the environment could:
     host paths.
   - On a failure gosftpd keeps the running configuration, and the GUI
     says so in plain words.
+  - When no event comes within 20 s, the GUI says that the change is saved
+    but may not apply yet, and what ends people's connections all the same:
+    **Stop now**. A reload itself waits at most 5 s for the disks of the
+    folders (ADR 0005).
 - **Open connections keep their rights.** A reload does not take a folder
   or a right from a connection that is already open (ADR 0005).
   - Disabling or removing a person ends their connections at the reload,
     through `disconnect_removed_users`.
   - So does another password, for whoever signed in with the old one. The
-    GUI asks before each of the three when the person is connected.
+    GUI says so before each of the three when the person is connected.
+  - Someone connected when a folder was moved keeps the directory they
+    have, wherever it is now; the GUI names them too.
   - After `user set` narrows someone's access, or a folder is removed or
     made read-only, the GUI names those of the people connected who keep
     more than they have now, until they disconnect, and offers the same
@@ -388,13 +401,13 @@ Otherwise the environment could:
     read-only folder are among those keys (ADR 0011). On macOS, and on
     Linux without Landlock, a reload applies them.
   - A restart is a SIGTERM, and a new `serve` once the old gosftpd has
-    exited. On SIGTERM gosftpd stops accepting and waits up to
-    `shutdown_timeout` (30 s by default) for every connection to end,
-    then closes the rest. An upload that takes longer is cut. Until it
-    exits, the old process still writes `session.end` and `server.stop`
-    to the audit log, whose events carry no pid. A second server on the
-    same port and log would mix its events with the new one's; a review
-    reproduced this with v0.5.0.
+    exited. On SIGTERM gosftpd stops accepting, closes the connections of
+    those who have not signed in yet, and waits up to `shutdown_timeout`
+    (30 s by default) for the others to end, then closes the rest. An
+    upload that takes longer is cut. Until it exits, the old process still
+    writes `session.end` and `server.stop` to the audit log, whose events
+    carry no pid. A second server on the same port and log would mix its
+    events with the new one's; a review reproduced this with v0.5.0.
   - So the GUI restarts only when no session is open: a `session.start`
     without its `session.end`. While one is, it names what waits and for
     whom, and restarts by itself once the last one ends.
@@ -409,7 +422,8 @@ Otherwise the environment could:
   - M5b-04's "never by a restart that drops uploads" becomes: never
     without the person's say while someone is connected.
 - **Stop and closing the window (Q3).** Closing the window stops
-  sharing. If someone is connected, the GUI first asks and names them.
+  sharing. If someone is connected, the GUI first asks and names them, as
+  it does before **Stop sharing**.
   - Stop sends SIGTERM. The window says "Stopping: waiting up to 30 s for
     partner to disconnect" and offers "Stop now", which sends the second
     SIGTERM. It ends the wait, not the process: gosftpd closes the
@@ -427,7 +441,8 @@ Otherwise the environment could:
     configuration, one entry for a series from one address. Those of other
     names are left out: whoever finds the port tries names;
   - the `fs.*` events give the transfers. They are written when a file is
-    closed, so the list shows finished transfers, not running ones;
+    closed, so the list shows finished transfers, not running ones. It keeps
+    the latest 2,000, and says where the others are;
   - `server.start`, `server.stop` and `server.reload` give the state;
   - `server.start`'s `landlock` field gives the sandbox state.
 
