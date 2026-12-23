@@ -392,7 +392,7 @@ func (c *Config) validateMounts(p *problems) {
 		m := c.Mounts[name]
 		k := func(parts ...string) string { return key(append([]string{"mounts", name}, parts...)...) }
 		if !vfs.ValidMountName(name) {
-			p.errorf(k(), "invalid mount name: use letters, digits, '.', '_', '-' and spaces (max 64, not starting with '.', not a device name like NUL)")
+			p.errorf(k(), "invalid mount name: start with a letter or digit, then use letters, digits, '.', '_', '-' and spaces (max 64, not a device name like NUL)")
 		}
 		if prev, ok := lower[strings.ToLower(name)]; ok {
 			p.errorf(k(), "clashes with mount %q (names are case-insensitive)", prev)

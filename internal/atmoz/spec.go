@@ -181,7 +181,7 @@ func Parse(raw string, src Source) (Spec, error) {
 
 // nameRule says what a directory name may be: a gosftpd mount name (ROADMAP
 // §6.1 item 3).
-const nameRule = "use letters, digits, '.', '_', '-' and spaces (at most 64, not starting with '.', not a device name such as NUL)"
+const nameRule = "start with a letter or digit, then use letters, digits, '.', '_', '-' and spaces (at most 64, not a device name such as NUL)"
 
 // split splits a spec at ':' as bash's read -ra with IFS=':' does in
 // create-sftp-user: a final empty field is dropped, "a:b:" gives a and b.

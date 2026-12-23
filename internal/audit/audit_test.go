@@ -228,6 +228,32 @@ func TestCategories(t *testing.T) {
 	}
 }
 
+// TestFallbackIgnoresTheLogLevel: the events that a failing audit log cannot
+// store are written to the operational log whatever its level, or
+// log.level = "error" would lose them without a trace.
+func TestFallbackIgnoresTheLogLevel(t *testing.T) {
+	t.Parallel()
+
+	var b buffer
+	var fallback bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&fallback, &slog.HandlerOptions{Level: slog.LevelError})).With("component", "x")
+	l, err := NewWithOptions(&b, log, Options{FailOpen: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.setFail(true)
+	l.With("user", "alice").Event("fs.upload", slog.String("path", "/a"))
+	for _, want := range []string{"level=WARN", `msg="audit event not persisted: audit log unavailable"`, "component=x", "user=alice", "event=fs.upload", "path=/a", "audit_err="} {
+		if !strings.Contains(fallback.String(), want) {
+			t.Errorf("fallback log lacks %q: %q", want, fallback.String())
+		}
+	}
+	log.Warn("an operational warning")
+	if strings.Contains(fallback.String(), "operational warning") {
+		t.Error("the level no longer filters the operational log")
+	}
+}
+
 func TestFailOpen(t *testing.T) {
 	t.Parallel()
 

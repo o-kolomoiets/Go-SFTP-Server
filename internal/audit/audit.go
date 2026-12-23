@@ -158,7 +158,10 @@ func (l *Logger) Event(event string, attrs ...slog.Attr) {
 		for _, a := range attrs {
 			args = append(args, a)
 		}
-		l.fallback.Warn("audit event not persisted: audit log unavailable", args...)
+		// Whatever log.level is: this line is the only record of the event.
+		r := slog.NewRecord(time.Now(), slog.LevelWarn, "audit event not persisted: audit log unavailable", 0)
+		r.Add(args...)
+		_ = l.fallback.Handler().Handle(context.Background(), r)
 	}
 }
 
