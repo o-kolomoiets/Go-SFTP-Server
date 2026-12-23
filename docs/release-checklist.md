@@ -37,8 +37,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    `release.yml` names), syft and a Docker daemon with buildx:
 
    ```sh
-   make lint test interop
-   go tool -modfile=tools/go.mod govulncheck ./...
+   make lint test interop vuln   # needs Qt 6 for gui/, see development.md
    goreleaser check
    goreleaser release --snapshot --clean --skip=sign   # dist/, and both images in Docker
    ```
@@ -67,12 +66,14 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    SBOM scanner by the digest of their multi-platform index, which `docker
    buildx imagetools inspect IMAGE:VERSION` prints (`moby/buildkit`,
    `docker/buildkit-syft-scanner`). A test (`TestChecklistPins` in
-   `test/release`) fails when a workflow, `.goreleaser.yaml` or
-   `packaging/gui/build.sh` pins GoReleaser, cosign, syft, an image by
-   digest or one of the GUI packages' versions that this table does not
-   name; it does not see the other versions the workflows set by hand.
-   After a change to `packaging/gui/build.sh`'s pins, run `make
-   gui-packages` and install the packages as CI does.
+   `test/release`) fails when a workflow, `.goreleaser.yaml`,
+   `packaging/gui/build.sh` or `packaging/gui/macos/build.sh` pins
+   GoReleaser, cosign, syft, an image by digest, Qt or one of the GUI
+   packages' versions that this table does not name; it does not see the
+   other versions the workflows set by hand. After a change to the pins of
+   `packaging/gui/build.sh`, run `make gui-packages` and install the packages
+   as CI does; after one to those of `packaging/gui/macos/build.sh`, run
+   `make gui-macos` on a Mac.
 
 ## Tag and build
 
@@ -83,17 +84,24 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    creates the annotated tag `vX.Y.Z` on that commit and starts
    **Release** on the tag. Start one release at a time: wait until the
    Release run of the previous one has finished.
-7. Wait for the **Release** run on `vX.Y.Z` to go green. Its `generate`
-   job builds the man pages, the completions and the license file without
-   credentials; its `release` job builds and pushes the archives, packages
-   and images, signs and attests them, signs `digests.txt` and adds it,
-   its signature and the provenance bundle to the draft, and runs the
-   verification of [install.md](install.md#verify-a-release) against what
-   it built ("The documented verification"). For a stable version its last step then
-   moves `latest` to the verified image; a pre-release never does. A red
-   run leaves a draft and the image tag `vX.Y.Z` at most: fix the cause
-   and re-run it (**Re-run failed jobs**), which replaces the draft and
-   its image, or give the version up ([An abandoned draft](#an-abandoned-draft)).
+7. Wait for the **Release** run on `vX.Y.Z` to go green (half an hour for
+   `v0.6.0-rc.2`). Its `generate` job builds the man pages, the completions
+   and the license file without credentials. `gui-linux` and `gui-macos` build
+   the GUI's packages and its macOS app, also without credentials, and
+   `gui-check` checks that each carries gosftpd as GoReleaser builds it. The
+   `release` job builds and pushes the archives, packages and images, signs
+   and attests them, signs `digests.txt` and adds it, its signature and the
+   provenance bundle to the draft, and runs the verification of
+   [install.md](install.md#verify-a-release) against what it built ("The
+   documented verification"). For a stable version its last step then moves
+   `latest` to the verified image; a pre-release never does.
+
+   A red run leaves a draft and the image tag `vX.Y.Z` at most: fix the
+   cause and re-run it (**Re-run failed jobs**), which replaces the draft and
+   its image. A re-run builds the tag's own commit, so when the fix needs
+   another one, as for `v0.6.0-rc.1`, give the version up ([An abandoned
+   draft](#an-abandoned-draft)).
+
    A stable run that is red only at that last step, because a newer tag
    appeared while it ran, cannot be re-run: publish its draft
    ([Only the latest step failed](#only-the-latest-step-failed)).
@@ -183,7 +191,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
         [install.md's Rebuild a release](install.md#rebuild-a-release),
         in the directory with the `checksums.txt` that the verification
         above checked: each of the 12 archives and packages prints `OK`.
-    - once, with M5b's first rc (`v0.6.0-rc.1`), its Definition of Done
+    - once, with a release candidate of v0.6.0, M5b's Definition of Done
       (ROADMAP.md, M5b) by hand: on a clean Linux desktop and on a clean
       Mac with Apple silicon and macOS 14.4 or later, as someone who never
       used gosftpd, install the GUI from the rc's assets as
@@ -308,7 +316,9 @@ not in release format, such as `vtest`, counts for neither.
 
 A patch release is due within 7 days when `govulncheck -mode=binary` on the
 latest release finds a reachable vulnerability in a dependency or the Go
-standard library; otherwise fixes ship with the next planned release.
+standard library, or when Qt publishes an advisory that matters for the
+frameworks in the macOS app, which govulncheck does not see (ADR 0013).
+Otherwise fixes ship with the next planned release.
 
 Release binaries are stripped, so binary mode matches them by module only.
 It always reports GO-2026-5932 (`golang.org/x/crypto/openpgp`, no fix) as

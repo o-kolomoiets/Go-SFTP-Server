@@ -17,7 +17,9 @@ Built with -race, the GUI must report no data race.
 Needs: Linux with Landlock, Xvfb, dbus-run-session, at-spi2-core, the
 system Python with gi's Atspi 2.0 (python3-gi, gir1.2-atspi-2.0), OpenSSH
 sftp and ssh-keygen, and gosftpd and gosftpd-gui built from this
-repository (make gui). Not as root: gosftpd refuses to run as root. The
+repository (make gui), or the gosftpd-gui of a release, which runs the
+gosftpd it came with: leave GOSFTPD out for it. Not as root: gosftpd
+refuses to run as root. The
 GUI gets an environment of its own: a home directory, XDG_RUNTIME_DIR and
 the X display and D-Bus session of the test, never the caller's desktop.
 
@@ -27,7 +29,7 @@ then shares ~/Inbox of the real home, so that the paths in the window are a
 person's, and leaves ~/.config/gosftpd-gui and the upload there: run it as
 a throwaway user whose home has no ~/.config/gosftpd-gui.
 
-usage: /usr/bin/python3 -I test/gui/e2e.py [--screenshots DIR] GOSFTPD-GUI GOSFTPD
+usage: /usr/bin/python3 -I test/gui/e2e.py [--screenshots DIR] GOSFTPD-GUI [GOSFTPD]
 """
 
 import ctypes
@@ -279,7 +281,8 @@ def inner(gui, gosftpd, shots):
         "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
     }
     log = open(os.path.join(work, "gui.log"), "w")
-    proc = subprocess.Popen([gui, "--gosftpd", gosftpd], env=env, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([gui] + (["--gosftpd", gosftpd] if gosftpd else []), env=env, stdout=log,
+                            stderr=subprocess.STDOUT)
     server = None
     try:
         wait("push button", "Start sharing")
@@ -395,13 +398,18 @@ def inner(gui, gosftpd, shots):
     shutil.rmtree(work, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--inner":
-        inner(sys.argv[2], sys.argv[3], sys.argv[4])
-    elif len(sys.argv) == 3:
-        outer(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), "")
-    elif len(sys.argv) == 5 and sys.argv[1] == "--screenshots":
-        outer(os.path.abspath(sys.argv[3]), os.path.abspath(sys.argv[4]), os.path.abspath(sys.argv[2]))
-    else:
+def main(args):
+    if len(args) == 4 and args[0] == "--inner":
+        inner(args[1], args[2], args[3])
+        return
+    shots = ""
+    if len(args) > 2 and args[0] == "--screenshots":
+        shots, args = os.path.abspath(args[1]), args[2:]
+    if len(args) not in (1, 2) or args[0].startswith("-"):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         sys.exit(2)
+    outer(os.path.abspath(args[0]), os.path.abspath(args[1]) if len(args) == 2 else "", shots)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

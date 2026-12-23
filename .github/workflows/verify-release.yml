@@ -51,6 +51,16 @@ jobs:
           mkdir "$DOCKER_CONFIG" "$RUNNER_TEMP/verify"
           cd "$RUNNER_TEMP/verify"
           V="${TAG#v}" "$GITHUB_WORKSPACE/test/docs/run-block.sh" verify
+      # Without a token, as the section promises. The tags before v0.6.0 have
+      # no such block.
+      - name: The documented verification of an archive with cosign alone
+        run: |
+          if ! grep -qxF '<!-- ci:verify-archive -->' docs/install.md; then
+            echo "docs/install.md at $TAG has no verify-archive block"; exit 0
+          fi
+          mkdir "$RUNNER_TEMP/verify-archive"
+          cd "$RUNNER_TEMP/verify-archive"
+          V="${TAG#v}" "$GITHUB_WORKSPACE/test/docs/run-block.sh" verify-archive
       - name: The image, pulled anonymously by its digest, is the tag's build
         env:
           GH_TOKEN: ${{ github.token }}

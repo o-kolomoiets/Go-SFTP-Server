@@ -10,7 +10,7 @@ promise for others.
 
 | Workload | What |
 |---|---|
-| W1 | Upload and download of one 1 GiB file, with `aes128-gcm@openssh.com` and `chacha20-poly1305@openssh.com`, in three client settings: (a) `sftp`'s defaults, (b) `-B 32768 -R 64`, (c) `-B 261120 -R 64`. With (a), `sftp` asks the server for `limits@openssh.com` and sizes its requests by the answer; gosftpd answers it, for uploads, since the run of the last results section ([ADR 0004](adr/0004-limits-extension.md)) |
+| W1 | Upload and download of one 1 GiB file, with `aes128-gcm@openssh.com` and `chacha20-poly1305@openssh.com`, in three client settings: (a) `sftp`'s defaults, (b) `-B 32768 -R 64`, (c) `-B 261120 -R 64`. With (a), `sftp` asks the server for `limits@openssh.com` and sizes its requests by the answer. gosftpd answers it now, for uploads ([ADR 0004](adr/0004-limits-extension.md)), but did not yet when the first two results below were measured: see [Larger writes](#larger-writes-limitsopensshcom-2026-12-22) |
 | W2 | 10 000 files of 4 KiB with `put -r` |
 | W3 | `ls -l` of a directory with 100 000 entries |
 | W4 | 32 clients at once, each uploading a 50 MiB file, then each downloading it |
@@ -47,7 +47,7 @@ W2–W4 use `aes128-gcm@openssh.com` and `sftp`'s defaults.
 ## Results: 2026-12-22, a cloud VM
 
 Intel Xeon at 2.10 GHz, 4 vCPUs, 15.7 GiB, Linux 6.18, Docker 29.9 with
-cgroup v1; gosftpd at `c619630` (v0.5.0 and 167 commits; `environment.txt`
+cgroup v1; gosftpd at `c619630` (v0.5.0 and 166 commits; `environment.txt`
 names its parent, as the change was committed during the run) with Go
 1.26.9. Raw data: [results.csv](benchmarks/2026-12-22-cloud-vm/results.csv),
 [environment.txt](benchmarks/2026-12-22-cloud-vm/environment.txt). The
@@ -149,6 +149,9 @@ and a newer Go; which of the two counts for more was not measured.
 
 ## Against the targets
 
+As measured in the two results above. Two later changes moved some of these
+figures: see the end of [A heap ballast](#a-heap-ballast-2026-12-22).
+
 | Target (ROADMAP §8.6, §11.1) | The cloud VM | The GitHub-hosted runner |
 |---|---|---|
 | W1: at least 80% of OpenSSH's throughput in (b) and (c) | Not met: 42–61%, except uploads with `aes128-gcm` in (c), 73% | Not met: 54–73%, except uploads with `aes128-gcm` in (c), 98% |
@@ -211,7 +214,7 @@ and `-B 261120 -R 64`, and W2.
 - **Larger reads.** `pkg/sftp` answers a READ with at most 32 KiB,
   whatever the client asks for, and so does gosftpd's answer to
   `limits@openssh.com`: in the measurements above, downloads in (c) were
-  at most 7% faster than in (b), and larger READs would hold up to 255 KiB
+  at most 8% faster than in (b), and larger READs would hold up to 255 KiB
   each while in flight.
 
 ## Larger writes: `limits@openssh.com`, 2026-12-22

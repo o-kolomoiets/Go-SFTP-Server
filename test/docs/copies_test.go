@@ -12,22 +12,20 @@ import (
 
 // TestQuickstartCopies checks that README.md and docs/quickstart.md show
 // the Docker Quickstart as the quickstart block of docs/install.md has it,
-// the block the docker CI job runs: a change to the block must reach its
-// copies.
+// and docs/quickstart.md the user added next as its docker-user block, the
+// blocks the docker CI job runs: a change to a block must reach its copies.
 func TestQuickstartCopies(t *testing.T) {
 	t.Parallel()
-	install, err := os.ReadFile(filepath.Join(root, "docs", "install.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := markedBlock(t, string(install), "quickstart")
-	for _, name := range []string{"README.md", filepath.Join("docs", "quickstart.md")} {
-		data, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), block) {
-			t.Errorf("%s has no copy of the quickstart block of docs/install.md:\n%s", filepath.ToSlash(name), block)
+	install := readFile(t, "docs", "install.md")
+	for name, pages := range map[string][]string{
+		"quickstart":  {"README.md", "docs/quickstart.md"},
+		"docker-user": {"docs/quickstart.md"},
+	} {
+		block := markedBlock(t, install, name)
+		for _, page := range pages {
+			if !strings.Contains(readFile(t, filepath.FromSlash(page)), block) {
+				t.Errorf("%s has no copy of the %s block of docs/install.md:\n%s", page, name, block)
+			}
 		}
 	}
 }

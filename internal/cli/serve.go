@@ -76,9 +76,10 @@ whichever comes first.
 When none of these exists, gosftpd serves the users of atmoz/sftp user specs
 in --users-conf or $SFTP_USERS, and in its container image in
 /etc/sftp/users.conf, as the atmoz/sftp image does (atmoz mode, see
-'gosftpd --help' and docs/migrate-from-atmoz.md). A path that --config or
-$GOSFTPD_CONFIG names must exist; in the image, so must config.toml in a
-mounted /etc/gosftpd.
+'gosftpd --help' and
+` + migratePage + `).
+A path that --config or $GOSFTPD_CONFIG names must exist; in the image, so
+must config.toml in a mounted /etc/gosftpd.
 
 With --ephemeral, gosftpd serves a new temporary directory, or the one
 --dir names, to the user test, who logs in with a random password or a

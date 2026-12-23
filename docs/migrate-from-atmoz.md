@@ -119,7 +119,8 @@ cannot be used (a DSA key, an unknown option) is skipped with a warning.
 
 **Providing your own SSH host key:** clients keep their `known_hosts`
 entry when the old keys are mounted where atmoz kept them. Like every
-host key, they must belong to the user gosftpd runs as, with mode 0600:
+host key, they must belong to the user gosftpd runs as, with mode 0600, and
+from v0.6.0 an RSA key needs at least 2048 bits:
 
 ```sh
 sudo chown 65532:65532 <host-dir>/ssh_host_ed25519_key <host-dir>/ssh_host_rsa_key
@@ -200,8 +201,9 @@ the process list; do not give it to `htpasswd` with `-b`.
 `htpasswd`'s default bcrypt cost, 5, is below gosftpd's minimum of 10:
 pass `-C 10` or more (up to 14). MD5-crypt (`$1$`), SHA-crypt (`$5$`,
 `$6$`, Python's `crypt` default) and yescrypt (`$y$`) are refused. When
-plain and hashed passwords are mixed, or hashes of different costs,
-gosftpd warns that the response time can tell which users exist.
+bcrypt hashes are mixed with plain passwords or argon2id hashes, or hashes
+have different costs, gosftpd warns that the response time can tell which
+users exist.
 
 In a compose file, write each `$` of a hash as `$$`, in `command:` and in
 `environment:`; Compose would expand it otherwise:
@@ -244,6 +246,26 @@ each user's directories; then the users file and the keys may also
 belong to 1001. The users file then takes that group instead of 65532
 (`sudo chown root:100 users.conf && sudo chmod 0640 users.conf`), or
 belongs to 1001 with mode 0600.
+
+## Limits that atmoz does not have
+
+Atmoz mode runs with gosftpd's defaults. No flag changes these; a
+configuration file does ([Beyond atmoz mode](#beyond-atmoz-mode)).
+
+- **Bans:** ten failed logins from one address within 10 minutes block it for
+  30 minutes, with everyone else who comes from it. Loopback is exempt. Where
+  the container sees one address for all clients, such as a proxy's, one
+  client's wrong password can lock all of them out.
+- **Connections:** at most 16 at once from one address and 256 in all. One
+  that has moved no data for 15 minutes is closed.
+- **Free space:** uploads are refused while the file system has less than
+  1 GiB free. The client says only "Failure"; `docker logs` says why.
+- **Old clients:** gosftpd offers only modern algorithms. A client that
+  cannot agree on one, such as one that knows no newer key exchange than
+  `ecdh-sha2-nistp256` or `diffie-hellman-group14-sha256`, needs
+  `crypto_policy = "compat"` under `[server]` in a configuration file.
+- **`chmod`, `chown` and links:** a client's `chmod` and `chown` succeed and
+  change nothing. It cannot create links.
 
 ## When atmoz mode starts
 

@@ -73,10 +73,10 @@ func newHostkeyShowCmd() *cobra.Command {
 		Use:   "show",
 		Short: "Print the host key fingerprints and public keys",
 		Long: `Print the fingerprint and public key of a host key, with its next and
-previous keys and their certificates when there are any (ADR 0008). The
-first lines describe the current key: fingerprint and path, public key and,
-with --known-hosts, its known_hosts line. With --config, print every
-configured host key. Public keys are read from the ".pub" files when the
+previous keys and their certificates when there are any. The first lines
+describe the current key: fingerprint and path, public key and, with
+--known-hosts, its known_hosts line. With --config, print every configured
+host key. Public keys are read from the ".pub" files when the
 private keys are not readable.`,
 		Example: `  gosftpd hostkey show
   gosftpd hostkey show --config /etc/gosftpd/config.toml --known-hosts sftp.example.org:2022`,
@@ -221,8 +221,8 @@ func newHostkeyRotateCmd() *cobra.Command {
 		Use:   "rotate",
 		Short: "Replace a host key in steps, without breaking clients",
 		Long: `Replace a host key P in steps, so that OpenSSH clients learn the new key
-before it is used (ADR 0008). Reload gosftpd after each step (systemctl
-reload gosftpd, or kill -HUP).
+before it is used. Reload gosftpd after each step (systemctl reload
+gosftpd, or kill -HUP).
 
   rotate            create the next key, P.next: announced to clients after
                     login, not used for key exchange yet

@@ -92,7 +92,7 @@ event.
 | `gosftpd_hook_deliveries_total` | counter | `type` (`exec`, `webhook`), `result` (`ok`, `failed`, `skipped`, `dropped`) | Once per event and hook, at its final outcome ([hooks.md](hooks.md)). `skipped`: an exec hook whose file changed before it ran; `dropped`: a full queue, a hook removed by a reload or no longer matching, shutdown. |
 | `gosftpd_hook_retries_total` | counter | | Webhook attempts after the first. |
 | `gosftpd_hook_queue_length` | gauge | | Hook events queued or being delivered, of all hooks; with a `delay`, normally the rate times the delay. |
-| `gosftpd_hooks_not_updated` | gauge | | Hooks the last reload left out (a program that fails its checks, or, under Landlock, an exec hook the reload added: it runs after a restart, without Landlock) or kept at their running secret. |
+| `gosftpd_hooks_not_updated` | gauge | | Hooks the last reload left out (a program that fails its checks, a new webhook whose `secret_file` cannot be used, or, under Landlock, an exec hook the reload added: it runs after a restart, without Landlock) or kept at their running secret. |
 
 Go runtime and process metrics have the names of the Prometheus Go client,
 so existing dashboards work. None of them stops the world to be read.
@@ -284,7 +284,8 @@ the server closes the connection and the probe reports it as a refused
 connection: healthy, unhealthy with `--ready`.
 
 With `--url URL` it sends `GET URL` instead, without a proxy and without
-following redirects; any 2xx status is healthy:
+following redirects; any 2xx status is healthy. It cannot be combined with
+`--address`, `--config` or `--ready`; `--timeout` is at most 5 minutes:
 
 ```dockerfile
 HEALTHCHECK CMD ["/usr/bin/gosftpd", "healthcheck", "--url", "http://127.0.0.1:9090/healthz"]

@@ -75,7 +75,9 @@ func TestUsageErrors(t *testing.T) {
 func TestNoArgsPrintsHelp(t *testing.T) {
 	t.Parallel()
 
-	code, out, _ := execute(t)
+	// Not nil: cobra would then read the test binary's own arguments, such
+	// as -update.
+	code, out, _ := execute(t, []string{}...)
 	if code != exitOK || !strings.Contains(out, "Usage:") {
 		t.Errorf("exit code = %d, output = %q; want help and exit 0", code, out)
 	}

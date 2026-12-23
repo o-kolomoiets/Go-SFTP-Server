@@ -11,6 +11,10 @@ gosftpd comes in three forms, each for amd64 and arm64:
 - [The container image](#docker) `ghcr.io/o-kolomoiets/gosftpd` runs it
   with Docker or Compose.
 
+To share a folder from a desktop without a terminal, install
+[the desktop app](gui.md#install) instead (from v0.6.0). It comes with its
+own gosftpd and needs none of these.
+
 Every release is signed: [verify it](#verify-a-release) before you
 install it. For a first look, the [Quickstart](quickstart.md) is enough;
 it puts the binary in `/usr/local/bin`. Coming from atmoz/sftp, see
@@ -96,6 +100,10 @@ pre-release sorts below its final in every format: `0.5.0~rc.1` in deb and
 rpm, `0:0.5.0rc.1-1` in Arch.
 
 ### Upgrades and removal
+
+Read the Upgrading section of the [CHANGELOG](../CHANGELOG.md) first: some
+steps need the version you run now, such as replacing an RSA host key of
+fewer than 2048 bits before v0.6.0.
 
 To upgrade, install the new package as above; an upgrade keeps your
 configuration, `users.d`, your drop-ins, the host keys, the data and the
@@ -302,9 +310,10 @@ the start warns "include: /etc/gosftpd/users.d does not exist: the first
 file added there needs a restart"
 ([configuration.md](configuration.md#landlock)).
 
-macOS and FreeBSD (Tier 2: cross-built, not tested) have no service files:
-run the binary from the archive as in the [Quickstart](quickstart.md).
-On macOS, check the archive with
+macOS and FreeBSD have no service files: run the binary from the archive as
+in the [Quickstart](quickstart.md). CI runs the unit tests on macOS; the
+FreeBSD archives are cross-built and not tested. On macOS, check the archive
+with
 `grep 'darwin_arm64\.tar\.gz$' checksums.txt | shasum -a 256 -c -`
 (`darwin_amd64` on an Intel Mac).
 
@@ -320,7 +329,9 @@ systemctl status gosftpd
 ```
 
 It prints the host, port, host key fingerprint and `sftp` command to send
-to the partner. `user disable`, `enable` and `remove` work the same way.
+to the partner. `user disable`, `enable` and `remove` work the same way, and
+so does `user set` (from v0.6.0), which changes what a user may do:
+`sudo gosftpd user set partner --access inbox=readwrite`.
 
 ## The result of a reload
 
@@ -396,6 +407,28 @@ the host keys and the data stay where they are.
 - **A binary in `/usr/local/bin`.** `PATH` finds it before `/usr/bin`, so
   `gosftpd user add` would run the old version. Remove it:
   `sudo rm /usr/local/bin/gosftpd`.
+
+### Take the Quickstart's key, users and files along
+
+The packages and the archive install bring a configuration of their own,
+`/etc/gosftpd/config.toml`: one mount, `inbox`, in `/srv/sftp/inbox`, no
+users yet, and a new host key, which clients that know the
+[Quickstart](quickstart.md#several-users-with-a-configuration-file)'s would
+report as a changed host. To go on where you left off, stop the Quickstart's
+server and, after the install, from the directory that holds `share`:
+
+```sh
+sudo systemctl stop gosftpd
+# The host key, from the path that gosftpd serve printed:
+sudo install -d -o gosftpd -g gosftpd -m 0700 /var/lib/gosftpd
+sudo install -o gosftpd -g gosftpd -m 0600 ~/.config/gosftpd/ssh_host_ed25519_key* /var/lib/gosftpd/
+# The files:
+sudo install -d -o gosftpd -g gosftpd -m 0750 /srv/sftp/inbox
+sudo cp -R share/. /srv/sftp/inbox/ && sudo chown -R gosftpd:gosftpd /srv/sftp/inbox
+# Every user again, now for the mount inbox:
+sudo gosftpd user add partner --key partner.pub --access inbox=upload --write --config /etc/gosftpd/config.toml
+sudo systemctl start gosftpd
+```
 
 ## systemd before 253
 
@@ -608,21 +641,33 @@ Two variants:
 
 [Compose](#compose) takes over from either.
 
-To change the configuration, edit `gosftpd/config.toml`, check it as the
-server will read it, and reload:
+To add a user, let the image print the lines for the configuration. Then
+check the file as the server will read it, and reload. `partner.pub` is the
+public key your partner sent you:
 
+<!-- ci:docker-user -->
 ```sh
+docker run --rm "ghcr.io/o-kolomoiets/gosftpd:v$V" user add partner --key "$(cat partner.pub)" --access data=upload |
+  sudo tee -a gosftpd/config.toml
 docker exec gosftpd gosftpd config validate --check-fs
 docker kill -s HUP gosftpd
-docker logs --tail 5 gosftpd 2>&1 | grep 'configuration reload'
+sleep 1; docker logs --tail 5 gosftpd 2>&1 | grep 'configuration reload'
 ```
+<!-- /ci -->
 
 The log says `configuration reloaded`, or `configuration reload failed;
-the running configuration stays` with the reason. A reload never
-changes the image. To upgrade, read the [CHANGELOG](../CHANGELOG.md), then
-replace the container with one of the new version and the same volumes:
-`docker stop gosftpd && docker rm gosftpd`, and the `docker run` above with
-the new tag. For tests, `serve --ephemeral` also runs in the container
+the running configuration stays` with the reason. For any other change, edit
+`gosftpd/config.toml` (with `sudo`, unless it is yours as in the second
+variant) and run the last three commands. A reload never changes the image.
+
+If `sftp` warns that the host identification has changed, another server had
+port 2022 before, such as a gosftpd without Docker, with its own host key.
+`ssh-keygen -R '[localhost]:2022'` makes `sftp` forget it.
+
+To upgrade, read the [CHANGELOG](../CHANGELOG.md), then replace the container
+with one of the new version and the same volumes: `docker stop gosftpd &&
+docker rm gosftpd`, and the `docker run` above with the new tag. For tests,
+`serve --ephemeral` also runs in the container
 ([configuration.md](configuration.md#in-a-container)).
 
 ### Compose
@@ -682,21 +727,48 @@ EOF
 ## Verify a release
 
 The release workflow signs `checksums.txt`, which lists every archive,
-package and SBOM, `digests.txt`, which names the image's digest, and the
-image with cosign, keyless, and attests their build provenance. These
-commands check a release before you install it: the signature of
-`checksums.txt`, the archive against it, the archive's provenance, the
-signature of `digests.txt`, and the image by the digest it names. They
-need cosign v3.0 or later (v2.6 only with `--new-bundle-format`; older
-releases find no signature) and gh 2.68.0 or later, the first whose
-`attestation verify` has `--source-ref`. gh must be logged in (`gh auth
-login`, or a token in `GH_TOKEN`): `gh release download` and the
-attestations API need a token, of any account. Set `V` to the version to
-check; the release workflow runs the same commands before a release is
-published, and again once it is. Up to v0.5.0, `digests.txt` is not
-signed: leave out `-p digests.txt.sigstore.json` and the second `cosign
-verify-blob`; `cosign verify` and `gh attestation verify` of the image
-still hold the digest it names to the release's identity.
+package and SBOM (from v0.6.0 also the macOS app and Qt's source),
+`digests.txt`, which names the image's digest, and the image with cosign,
+keyless, and attests their build provenance. Check a release before you
+install it. You need [cosign](https://github.com/sigstore/cosign/releases)
+v3.0 or later (v2.6 only with `--new-bundle-format`; older releases find no
+signature).
+
+### The archives with cosign alone
+
+To install an archive or a package you need only the signature of
+`checksums.txt`, and neither gh nor a GitHub account. In an empty directory:
+
+<!-- ci:verify-archive -->
+```sh
+V=0.5.0
+URL="https://github.com/o-kolomoiets/Go-SFTP-Server/releases/download/v$V"
+curl -fsSL --remote-name-all "$URL/gosftpd_${V}_linux_amd64.tar.gz" "$URL/checksums.txt" "$URL/checksums.txt.sigstore.json"
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/o-kolomoiets/Go-SFTP-Server/.github/workflows/release.yml@refs/tags/v$V" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+```
+<!-- /ci -->
+
+`Verified OK` says that this project's release workflow, running for that
+version's tag, made `checksums.txt`; the archive's `OK` that it is the file
+listed there. For another file, change its name in the `curl` line.
+
+### Everything the release signs
+
+These commands also check the archive's provenance, the signature of
+`digests.txt`, and the image by the digest it names. They need gh 2.68.0 or
+later, the first whose `attestation verify` has `--source-ref`, and gh must
+be logged in (`gh auth login`, or a token in `GH_TOKEN`): `gh release
+download` and the attestations API need a token, of any account. The release
+workflow runs them before a release is published, and the **Verify release**
+workflow again once it is.
+
+Set `V` to the version to check. For v0.5.0, leave out
+`-p digests.txt.sigstore.json` and the second `cosign verify-blob`: its
+`digests.txt` is not signed. `cosign verify` and `gh attestation verify` of
+the image still hold the digest it names to the release's identity.
 
 <!-- ci:verify -->
 ```sh
@@ -730,7 +802,7 @@ version fails; `--signer-workflow` and `--source-ref` do the same for the
 attestations, which `--repo` alone would accept from any workflow of the
 repository.
 
-- **Other files.** `checksums.txt` covers every archive, package and SBOM:
+- **Other files.** `checksums.txt` covers every other file to install:
   download the file you install next to it (another `-p` to `gh release
   download`), run `sha256sum` again, and the first `gh attestation verify`
   with its name.

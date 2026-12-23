@@ -12,7 +12,8 @@ Run it as an ordinary user named alex (gosftpd refuses root), home
 /home/alex, on Linux with Landlock, with:
 - Xvfb, dbus-launch, at-spi2-core, python3-gi (Atspi 2.0), xterm, ffmpeg,
   OpenSSH sftp and ssh-keygen;
-- gosftpd and gosftpd-gui built from this repository in ~/bin (make gui);
+- the gosftpd-gui of a release, installed, or gosftpd-gui and gosftpd built
+  from this repository (make gui);
 - an empty ~/Inbox and a 48 kB ~/report.pdf, no ~/.config/gosftpd-gui;
 - the partner's key in ~/partner (ssh-keygen -t ed25519 -N "" -C partner
   -f ~/partner/id_ed25519), and in ~/.ssh/config, for the host name the
@@ -28,10 +29,12 @@ Run it as an ordinary user named alex (gosftpd refuses root), home
 Then, with nothing else on port 2022:
 
     python3 record-gui-demo.py session        # Xvfb :95, D-Bus, AT-SPI
-    . ~/gui-demo.env && /usr/bin/python3 -I record-gui-demo.py record demo.mkv
+    . ~/gui-demo.env && /usr/bin/python3 -I record-gui-demo.py record demo.mkv /usr/bin/gosftpd-gui
     ffmpeg -i demo.mkv -vf "fps=8,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" gui-demo.gif
 
-The "record" step needs the system Python, whose gi module has Atspi.
+For a build of this repository, add its gosftpd: record demo.mkv
+bin/gosftpd-gui bin/gosftpd. The "record" step needs the system Python,
+whose gi module has Atspi.
 """
 import ctypes
 import os
@@ -153,7 +156,7 @@ def place(title, x0, y0, w, h):
             return
 
 
-def record(out):
+def record(out, app_path, gosftpd=None):
     import gi
 
     gi.require_version("Atspi", "2.0")
@@ -229,7 +232,7 @@ def record(out):
     rec = None
     # Qt's own switch: the session's org.a11y.Status is not set without a
     # desktop.
-    gui = subprocess.Popen([os.path.join(HOME, "bin", "gosftpd-gui"), "--gosftpd", os.path.join(HOME, "bin", "gosftpd")],
+    gui = subprocess.Popen([app_path] + (["--gosftpd", gosftpd] if gosftpd else []),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            env=dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1"))
     term = None
@@ -298,4 +301,4 @@ def record(out):
 
 
 if __name__ == "__main__":
-    {"session": lambda: session(), "typist": lambda: typist(), "record": lambda: record(sys.argv[2])}[sys.argv[1]]()
+    {"session": session, "typist": typist, "record": record}[sys.argv[1]](*sys.argv[2:])

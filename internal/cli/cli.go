@@ -62,14 +62,23 @@ func NewRootCommand() *cobra.Command {
 		Short: "Turn a folder into an SFTP drop-box with an audit log",
 		Long: `Turn a folder into an SFTP drop-box with an audit log.
 
+To share a folder at once, without a configuration file, run
+'gosftpd serve --dir ./share'. For users with folders and permissions of
+their own, 'gosftpd init' writes a configuration file, which 'gosftpd
+serve' then uses. Each command has its own help, 'gosftpd COMMAND --help',
+and man page, such as gosftpd-serve(1).
+
 Given atmoz/sftp user specs as arguments, gosftpd serves those users as the
 atmoz/sftp image does (atmoz mode): user foo with directory upload sees
 /upload, stored in /home/foo/upload, and logs in with the password or with
 the keys in /home/foo/.ssh/keys/. Uploads overwrite an existing file. The
 users of --users-conf and $SFTP_USERS are added, and a configuration file
 is ignored. The users, keys and directories are read once, at start;
-SIGHUP changes nothing. See docs/migrate-from-atmoz.md.`,
-		Example: `  gosftpd 'foo:pass:::upload'
+SIGHUP changes nothing. See
+` + migratePage + `.`,
+		Example: `  gosftpd serve --dir ./share
+  gosftpd init --dir inbox=./inbox
+  gosftpd 'foo:pass:::upload'
   gosftpd --listen :2222 'foo::1001:100:share' 'bar:$2b$10$...:e:::inbox'`,
 		Args:          rootArgs,
 		SilenceErrors: true,

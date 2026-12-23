@@ -103,18 +103,36 @@ failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 | `test/ssh-audit.sh` | The algorithms a server offers, with ssh-audit | CI, or locally with ssh-audit |
 | `test/docker/run.sh`, `test/docker/atmoz.sh` | The container image: the commands of [install.md](install.md), and atmoz/sftp's examples | CI; locally with the image loaded (never pulled), as a user who is not root with passwordless sudo |
 | `test/packages/run.sh` | The deb, rpm and Arch packages under systemd: install, reload, upgrade, removal | CI; it installs into the machine it runs on, so elsewhere only with `GOSFTPD_PACKAGES_TEST=1` on a throwaway machine, or through `test/packages/container.sh` in a privileged container. Both need the packages of a snapshot release |
+| `test/packages/gui-containers.sh` | The GUI's packages, each installed and started on a fresh system of its kind | CI's `gui-packages` job; locally with Docker, after `make gui-packages` |
 | `test/systemd/run.sh` | The packaged unit under the host's systemd: Landlock, reloads, hooks, capabilities | CI; elsewhere only with `GOSFTPD_SYSTEMD_TEST=1` on a throwaway machine, since it changes the system |
+| `test/systemd/lint.sh` | The unit, the sysusers and tmpfiles files, and the units shown in `docs/`, without a running systemd | CI's `lint` job; locally with systemd's tools, as root or with sudo |
 | `test/gui/e2e.py` | The GUI on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
 | `test/bench/run.sh` | The benchmarks | Locally, or the Bench workflow |
 
 The Go tests in `test/docs` check parts of the documentation against the
-code: `test/docs/run-block.sh`, which the image and package tests and the
-release workflows use to run the command blocks of
-[install.md](install.md), and the blocks they name;
-[compatibility.md](compatibility.md); the package table of
-[architecture.md](architecture.md) (names and imports); and in this
-document, the make targets and the CI jobs (names, not descriptions).
-`test/release` tests the scripts the release workflows run.
+code:
+
+- the first steps of the README and of [quickstart.md](quickstart.md),
+  followed like a new user: the pages' own commands, in their order, in an
+  empty home directory with an SSH key (`TestFirstSteps`; it needs
+  OpenSSH's `sftp`, and is skipped as root and on Windows);
+- every link between the pages, and the heading it names;
+- that every page and picture has a row in
+  [docs-checklist.md](docs-checklist.md);
+- the command blocks of [install.md](install.md) that the image and package
+  tests and the release workflows run (`test/docs/run-block.sh`), that the
+  copies of its Docker commands are the same, that the examples name one
+  version, and that the Compose examples are valid;
+- [compatibility.md](compatibility.md), and the tests that
+  [security/self-assessment.md](security/self-assessment.md) names;
+- the package table of [architecture.md](architecture.md) (names and
+  imports), and in this document the make targets and the CI jobs (names,
+  not descriptions);
+- that CI and the nightly fuzzing list every fuzz target.
+
+`test/release` tests the scripts and the workflows of a release, and that
+[release-checklist.md](release-checklist.md) names every pinned version it
+looks for.
 
 ## CI
 

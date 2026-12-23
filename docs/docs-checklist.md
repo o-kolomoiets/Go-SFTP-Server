@@ -15,7 +15,7 @@ can also be started by hand at any time: work through this page.
 
 ## When a full update is due
 
-Last full update: `a82a1b3`, 2026-11-07, for v0.5.0.
+Last full update: `7121d1f`, 2026-12-23, for v0.6.0.
 
 One of these since that commit is enough:
 
@@ -38,7 +38,7 @@ full update that is already open as a pull request: finish that one.
 To see what changed since the last one:
 
 ```sh
-BASE=a82a1b3   # the commit above
+BASE=7121d1f   # the commit above
 git fetch origin main
 git log --first-parent --oneline "$BASE..origin/main"
 git diff "$BASE" origin/main -- CHANGELOG.md
@@ -68,10 +68,13 @@ The README is for someone who decides in a minute whether to try gosftpd.
 - **Why gosftpd, Files from strangers, A partner inbox:** what gosftpd now
   does is named; each protection it claims is in
   [security.md](security.md).
+- **From your desktop, A throwaway server:** the systems the app is
+  packaged for, what its window can do, and the sample output.
 - **Proof, not promises:** each number (coverage, checks, tests,
   benchmarks) measured again, with the version it belongs to.
-- **How it compares, Client compatibility:** the other programs' columns
-  checked against their current versions; clients as in
+- **How it compares, Client compatibility:** the other programs' rows
+  checked against their current versions, in their documentation or source,
+  and the versions compared named below the table; clients as in
   [interop.md](interop.md).
 - **Install, Released and on its way, Roadmap:** what is released, what is
   only on `main`, and what comes next, as `TASKS.md` and the Releases page
@@ -85,23 +88,27 @@ The README is for someone who decides in a minute whether to try gosftpd.
 Record a picture again when what it shows changed, or when it was made
 with a version older than the last stable release. Never edit or stage
 one. After a new recording, its alt text describes the new picture, and
-the text around it names the right version.
+the text around it names the right version. Record on a machine that is
+otherwise idle and does not run Docker: the app shows every address of the
+machine, Docker's too.
 
 | Picture | Shows | Made with |
 |---|---|---|
 | `docs/assets/demo.gif` | README: a server and a client in a terminal | `docs/assets/record-demo.py` and `agg`, with the release's binary |
-| `docs/assets/gui-demo.gif` | README: the desktop app and a partner's upload | `docs/assets/record-gui-demo.py` |
-| `docs/assets/gui-share.png` | gui.md: before sharing | `test/gui/e2e.py --screenshots` |
-| `docs/assets/gui-sharing.png` | gui.md: while sharing | `test/gui/e2e.py --screenshots` |
-| `docs/assets/gui-activity.png` | gui.md: the activity | `test/gui/e2e.py --screenshots` |
+| `docs/assets/gui-demo.gif` | README: the desktop app and a partner's upload | `docs/assets/record-gui-demo.py`, with the release's installed package |
+| `docs/assets/gui-share.png` | gui.md: before sharing | `test/gui/e2e.py --screenshots`, with the same package |
+| `docs/assets/gui-sharing.png` | gui.md: while sharing | `test/gui/e2e.py --screenshots`, with the same package |
+| `docs/assets/gui-activity.png` | gui.md: the activity | `test/gui/e2e.py --screenshots`, with the same package |
 
 A big feature that is easier to see than to describe gets a picture of its
 own, with a script that makes it again, and a row here.
 
 ### 4. Every page
 
-Read each page from top to bottom, run its commands, and compare it with
-its source:
+Read each page from top to bottom, run its commands with the release's
+binary as an ordinary user, and compare it with its source. Where the page
+is right and the program is not, the program is fixed, in a pull request
+of its own, before the stable version.
 
 | Page | Compare with |
 |---|---|
@@ -135,16 +142,20 @@ its source:
 
 On every page: no feature described as coming that is there, no limit that
 is gone, the same name for the same thing everywhere, links that lead
-somewhere, and the most common task first.
+somewhere, and the most common task first. Dates in examples (`expires`, in
+the pages, `gosftpd config example --full` and `--help`) are a year ahead:
+someone copies them long after.
 
 ### 5. Check it
 
-- `go test ./test/docs/ ./test/release/` passes. It compares part of the
-  pages with the code; the rest is what this checklist is for.
+- `go test ./test/docs/ ./test/release/` passes, as a user other than root.
+  It compares part of the pages with the code and follows the first steps of
+  the README and the quickstart; the rest is what this checklist is for.
 - Someone who did not write the text (another person, or an agent given
-  only the pages) follows the quickstart, and the page of each big new
-  feature, on a clean system. Whatever they had to guess is a mistake on
-  the page.
+  only the pages, not the repository) follows the quickstart, and the page
+  of each big new feature, on a clean system, as the person who shares and
+  as the one who connects. Whatever they had to guess is a mistake on the
+  page.
 - The README is read once more on GitHub, in the light and the dark theme
   and on a phone: the pictures load, the tables fit.
 
@@ -152,5 +163,5 @@ somewhere, and the most common task first.
 
 Set the commit, the date and the version under
 [When a full update is due](#when-a-full-update-is-due), here and in its
-`BASE=`, to the last commit of `main` that the update covers. Add a line to the log in
-`TASKS.md`, and write down there what was left out and why.
+`BASE=`, to the last commit of `main` that the update covers. Add a line to
+the log in `TASKS.md`, and write down there what was left out and why.

@@ -238,8 +238,8 @@ func newConfigExampleCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "example",
 		Short: "Print an example configuration",
-		Long: `Print a minimal working configuration, or with --full a reference of every
-key with its default value.`,
+		Long: `Print a minimal configuration, which works once your public key is in it, or
+with --full a reference of every key.`,
 		Example: `  gosftpd config example > /etc/gosftpd/config.toml`,
 		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

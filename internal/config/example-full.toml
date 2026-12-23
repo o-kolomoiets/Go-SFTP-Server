@@ -1,5 +1,7 @@
 # gosftpd configuration reference (`gosftpd config example --full`), schema v1.
-# Every key with its default value. Unknown keys are an error.
+# Every key with its default value, except include, host_key_auto_generate and
+# [audit] output, which are set as the Linux packages set them. Unknown keys
+# are an error.
 # This is a reference, not a working config: the paths below must exist
 # (or set create = true). Check with: gosftpd config validate --check-fs
 config_version = 1
@@ -17,7 +19,7 @@ crypto_policy = "modern"                # modern | compat (adds NIST curves, DH 
 handshake_timeout = "30s"
 idle_timeout = "15m"                    # no SFTP data for this long closes the connection; "0s" = off
 keepalive_interval = "30s"              # 3 unanswered keepalives close the connection; "0s" = off
-shutdown_timeout = "30s"                # keep below systemd TimeoutStopSec / Docker stop_grace_period
+shutdown_timeout = "30s"                # keep below Docker's stop_grace_period
 trusted_proxies = []                    # load balancers that send a PROXY protocol header, e.g. ["10.0.0.5"]
 landlock = "auto"                       # Linux sandbox: auto | off | required; changes at restart only
 
@@ -38,7 +40,9 @@ trusted_user_ca_keys_file = ""          # a file of CA public keys, one per line
 revoked_keys = []                       # keys or certificates; a certificate revokes its key
 revoked_keys_file = ""                  # read again on reload; an invalid file fails the reload
 
-[auth.ban]                              # per IPv4 address or IPv6 /64: each wrong password, rejected keys once per connection
+[auth.ban]                              # per IPv4 address, IPv6 /64 or, for 4 times as many failures, /48:
+                                        # wrong passwords, and connections closed without a login after
+                                        # rejected keys or after holding a slot for handshake_timeout
 after_failures = 10                     # 0 = no bans
 within = "10m"
 duration = "30m"
@@ -92,7 +96,7 @@ access = { public = "read", inbox = "upload", home = "full" }
 [users.partner-acme]
 authorized_keys = ["<paste the partner's public key>"]
 password_hash = ""                      # from 'gosftpd user hash-password'; needs "password" in auth.methods
-expires = 2026-12-31T23:59:59Z
+expires = 2027-12-31T23:59:59Z
 disabled = false
 access = { inbox = "list,write" }
 

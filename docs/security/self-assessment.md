@@ -47,7 +47,7 @@ file named.
 | All file operations through `os.Root` | Met: `renameat2` and `unlinkat` take directory descriptors opened through it and a single name | `internal/vfs` | `TestLexicalEscape`, `TestSymlinkEscape`, `FuzzResolveInRoot`, `TestErrorsDoNotLeakHostPaths` |
 | One `resolve()` for all paths, the rename target too | Met. A resume on a name redirected to an upload's copy reuses the name `resolve()` gave the copy; it stays inside the mount | `internal/vfs/session.go` | `TestResolve`, `FuzzResolve`, `TestSymlinkEscape` |
 | Symlink and hard link requests get `OP_UNSUPPORTED` | Met | `internal/sftpd/sftpd.go` | `TestSymlinkAndLinkRefused`, `TestErrorsDoNotLeakHostPaths` |
-| `hardlink@openssh.com` is not advertised | Met: only `posix-rename@openssh.com` and `statvfs@openssh.com` | `internal/sftpd/sftpd.go` | `TestCompatibilityExtensions` (against [compatibility.md](../compatibility.md)) |
+| `hardlink@openssh.com` is not advertised | Met: only `posix-rename@openssh.com`, `statvfs@openssh.com` and `limits@openssh.com` | `internal/sftpd/sftpd.go`, `internal/sftpd/gate.go` | `TestCompatibilityExtensions` (against [compatibility.md](../compatibility.md)) |
 | FIFOs and devices are not opened | Met, **fixed**: a FIFO where a request named a directory (a listing, or the parent of a rename, removal or upload) blocked the session; directories are now opened with `O_DIRECTORY` | `internal/vfs/open_unix.go` | `TestFIFONotOpened`, `TestFIFONotOpenedAsDirectory` |
 | Errors mapped without host paths | Met, **fixed**: a failed close of a download or a listing sent its error text, which names the host path | `internal/sftpd/errors.go` | `TestToStatus`, `TestErrorsDoNotLeakHostPaths`, `TestCloseErrorsHideHostPaths` |
 | nil check of `r.Attributes()` | Met | `internal/sftpd/sftpd.go` | `TestSetstat` (attributes cut short) |
@@ -175,6 +175,7 @@ Fixed since, in M6:
    release's identity. From v0.6.0 the release signs it as it signs
    `checksums.txt`, as `digests.txt.sigstore.json`, and the documented
    verification checks it.
+
 Kept as they are, and documented:
 
 1. **The janitor skips mounts that are read-only now or gone** (low):
