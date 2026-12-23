@@ -16,7 +16,10 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
   is not accepted even as a query, so holding a public key or certificate
   reveals nothing), and an unknown user takes as long to refuse as a wrong
   password or a certificate of a known user (its CA signature is verified
-  either way). Only the audit log says why (`auth.failure` `reason`).
+  either way). Only the audit log says more
+  ([`auth.failure`](audit-log.md#events)): the name tried, and a `reason`
+  when the key or the password was right but the login was refused, as for a
+  disabled account.
   Identity flows only through the SSH library's permissions, never through
   state captured during authentication (CVE-2024-45337). They are built
   afresh for a certificate: of its options only `source-address` is
@@ -74,9 +77,10 @@ The SFTP protocol is served by `pkg/sftp`'s request server; gosftpd's
 handlers see only parsed requests. The parsers that face clients and
 administrators are fuzzed in CI on every change and nightly: path
 resolution inside and outside a tree with symlinks, names of conflict
-copies, the configuration, `authorized_keys`, certificates offered at
-login, and a stream of arbitrary SFTP packets against the real handlers,
-with the race detector. Fuzzing
+copies, the configuration, `authorized_keys`, atmoz user specs, the desktop
+app's folder names, PROXY protocol headers, certificates offered at login,
+requests to prove a host key, and a stream of arbitrary SFTP packets against
+the real handlers, with the race detector. Fuzzing
 found data races in `pkg/sftp` v1.13: a request with a guessed handle that
 is processed while an OPEN is in progress races with it, which could crash
 the server, and a READ or WRITE sent after the CLOSE of its handle is
@@ -110,17 +114,22 @@ unavailable.
 - Uploads never replace an existing file unless the mount's policy is
   `overwrite` and the user has the `overwrite` permission. With `version`
   the replaced file is kept in the versions directory, which clients can
-  read but not change, for `versions.max_age`; a user who may only write
-  cannot push it out by uploading many versions.
-- A resumed upload can only append; the bytes the file had are immutable.
+  read but not change, for `versions.max_age` (30 days). Only a user with
+  the `overwrite` or `delete` permission can push it out earlier, by saving
+  more than `versions.keep` (10) newer versions.
+- A resumed upload can only append: the bytes the file had stay as they
+  were, except under the policy `overwrite` for a user with the `overwrite`
+  permission, who may write anywhere in it.
+- **In a shared mount, whoever may upload can also append to another
+  person's file,** under every policy. `resume = "off"` prevents it.
 - While an upload has a file open, nobody else can write it in place.
 - An aborted upload removes only the empty file it created itself, after
   checking that it is still that file. With `atomic_uploads` (and for
   conflicts under `version`) an upload is written to a hidden temporary
   file and takes its name only when the client closes it; an aborted one
   leaves nothing.
-- `max_file_size` bounds every write by its end offset, so sparse writes far
-  past the end are refused; `min_free_space` (1 GiB by default) refuses to
+- `max_file_size` (no limit unless you set it) bounds every write by its end
+  offset, so sparse writes far past the end are refused; `min_free_space` (1 GiB by default) refuses to
   open files for writing on a nearly full filesystem, and refuses further
   writes of the uploads open there once it is (checked after each MiB the
   uploads on a filesystem write, at once for a write that grows a file by a
@@ -145,9 +154,9 @@ unavailable.
   under Landlock the reload leaves the mount unavailable until a restart
   instead ([operations.md](operations.md#a-disk-mounted-on-a-mount-directory)).
   `require_mountpoint = true` refuses to start without the mount.
-- **Times and sizes** set through SETSTAT act on a path and can, like
-  `chmod` in other servers, race with a local user who swaps a file for a
-  symlink.
+- **Times** set through SETSTAT act on a path and can, like `chmod` in other
+  servers, race with a local user who swaps a file for a symlink. A size
+  changes only through the open handle of an upload.
 
 So: run gosftpd as a dedicated unprivileged user, serve directories that only
 that user and gosftpd's clients write to, and do not serve trees that contain
@@ -325,7 +334,8 @@ keys and certificates), `authorized_keys` files, the trusted CA keys and
 the revocation list must not be writable by group or others and must belong
 to root or to the user running gosftpd (like sshd's `StrictModes`); host
 keys must be private (`chmod 600`). None of them may lie inside a mount
-clients can write.
+clients can write, and the configuration files and host keys inside no mount
+at all.
 
 Hook files follow the same rules, stricter: a webhook's `secret_file` and
 every file an exec hook runs may lie inside no mount at all; a secret file
@@ -421,8 +431,32 @@ security keys.
 ## Audit
 
 Every login, transfer and change is logged ([audit-log.md](audit-log.md)).
-By default the log is fail-closed: if it cannot be written, gosftpd refuses
-new connections and changes instead of working unaudited.
+By default the log is fail-closed: while it cannot be written, gosftpd
+refuses new connections, uploads and every other change. Sessions already
+open can still list and download; the events of that go to the operational
+log only.
+
+## The desktop app
+
+`gosftpd-gui` ([gui.md](gui.md)) runs the gosftpd that comes with it, never
+another one it finds, and changes the configuration only through its
+commands, so everything above applies to what it shares. What the app adds
+([ADR 0013](adr/0013-desktop-gui.md#security-model)):
+
+- It runs as the person who opens it, not as a user of its own, and refuses
+  to run as root. If a bug in gosftpd let a client out of a shared folder,
+  [Landlock](#landlock) would still keep it from that person's other files on
+  Linux; on macOS, which has nothing like it here, they would be open to it.
+- While it shares, gosftpd listens on port 2022 on every network the computer
+  is on. The app opens no port of its own and links no network library of Qt.
+- Passwords go to gosftpd through a pipe, never as an argument, and only
+  their argon2id hash is stored. A generated one has 96 random bits; one that
+  is typed can be as weak as the person makes it.
+- Its directory, with the configuration, the host key and the activity log,
+  is readable only by that person.
+- The macOS app carries its own copy of Qt, so a fix for Qt needs a new
+  release of the app. It is signed ad hoc and not notarized: macOS cannot say
+  who made it, the [checks of a release](install.md#verify-a-release) can.
 
 ## Releases
 
@@ -431,8 +465,14 @@ draft that the workflow verifies before it is published: `checksums.txt`,
 which lists every archive, package and SBOM, and the image are signed with
 keyless cosign, and their build provenance is attested, all under an
 identity that names `release.yml` and the tag
-([ADR 0012](adr/0012-distribution.md)). The job that signs runs no code
-generator and restores no Actions cache, and two builds of a tag give the
-same archives and packages. [install.md](install.md#verify-a-release)
-gives the commands to verify a release and to rebuild it; verify the
-image by its digest, and run that digest.
+([ADR 0012](adr/0012-distribution.md)). From v0.6.0 `digests.txt`, which
+names the image's digest, is signed too, and `checksums.txt` also lists the
+desktop app's packages, its macOS app and the source of the Qt in it.
+
+The job that signs runs no code generator, unpacks no package of the app and
+restores no Actions cache. Two builds of a tag give the same archives and
+packages, the app's Linux packages included; its macOS app differs from build
+to build, and only the gosftpd in it can be compared.
+[install.md](install.md#verify-a-release) gives the commands to verify a
+release and to rebuild it; verify the image by its digest, and run that
+digest.

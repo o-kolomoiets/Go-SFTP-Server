@@ -16,6 +16,7 @@ in [../security.md](../security.md); how to deploy them is in
 | AS5 | Availability: CPU, memory, file descriptors, disk |
 | AS6 | Integrity and completeness of the audit log |
 | AS7 | The configuration |
+| AS8 | The files and the session of the person who runs the desktop app |
 
 ## Adversaries
 
@@ -56,6 +57,11 @@ trusted.
 - Hooks (`[[hooks]]`, ADR 0010): exec hooks receive client-chosen names in
   their environment and stdin (session → a program gosftpd starts);
   webhooks send audit events to a receiver (process → network).
+- The desktop app, `gosftpd-gui` (ADR 0013): it starts the gosftpd that comes
+  with it, passes it passwords through a pipe, and shows what the audit log
+  holds, names chosen by clients included (session → the person's screen).
+  Other programs of that person can read and operate it through the
+  accessibility interface, and read what it puts on the clipboard.
 - The process and the operating system; CI, the release workflows and
   the release artifacts and image (CI → users).
 
@@ -63,7 +69,7 @@ trusted.
 
 | STRIDE | Threat | Control | Verified by |
 |---|---|---|---|
-| Spoofing | Authentication bypass through state captured in callbacks (CVE-2024-45337) | Identity only from `ssh.Permissions`; `x/crypto` ≥ v0.57.0 | auth tests |
+| Spoofing | Authentication bypass through state captured in callbacks (CVE-2024-45337) | Identity only from `ssh.Permissions`; `x/crypto` ≥ v0.56.0 | auth tests |
 | Spoofing | Guessing passwords of one user under another user's connection | The user name is pinned to the connection | server tests, paramiko interop |
 | Spoofing | Enumerating users by response time | One hash checked per attempt; unknown users against a stand-in of the costliest hash; failures padded | timing test (medians within 10%) |
 | Spoofing | A certificate logging in as a user its CA did not name, or with restrictions gosftpd cannot enforce (no principals, a SHA-1 CA signature, `force-command`, `verify-required`) | gosftpd checks certificates itself (ADR 0007): at least one principal, matched against the user's `principals` or the `cert-authority` line; SHA-2 CA signatures only; critical options limited to `source-address` and an SFTP-only `force-command`; the CA signature verified before the user is looked up, so unknown users cost the same | auth tests, interop with OpenSSH certificates |
@@ -80,7 +86,7 @@ trusted.
 | Tampering | Destroying versions under `on_conflict = "version"` (N3) | `.versions` read-only for clients, also on case-insensitive filesystems; count-based pruning only for users who may delete or overwrite | vfs tests |
 | Tampering | A crafted packet stream corrupting server state (N3) | `pkg/sftp` request server behind `sftpd.Gate`, which keeps OPEN and CLOSE apart from requests with a handle (data races in `pkg/sftp` v1.13) | `FuzzRequestServer` with the race detector (seeds on every test run, fuzzing in CI and nightly), gate tests, `TestRequestsAfterClose` |
 | Repudiation | "I did not upload that" | Audit log with `user`, `key_fp`, `session_id`, `path`, `final_path`, `version_path` | audit schema test |
-| Repudiation | Acting while the audit log cannot be written | `audit.on_error = "fail-closed"`; a file that cannot be reopened after rotation fails writes instead of filling the rotated file | server and cli tests |
+| Repudiation | Acting while the audit log cannot be written | `audit.on_error = "fail-closed"` refuses new connections, uploads and file commands; sessions already open can still list and download, which the operational log records; a file that cannot be reopened after rotation fails writes instead of filling the rotated file | server and cli tests |
 | Information disclosure | Host paths in errors, host accounts in listings | Fixed client messages; virtual owners | protocol tests |
 | Information disclosure | Reading through planted hard links or bind mounts (N4) | Not prevented by `os.Root`, nor by Landlock, which checks paths: a hard link or a bind mount inside a mount is a path inside it; documented limit | a sandboxed cli test asserts the hard-link gap |
 | Information disclosure, Tampering | A compromised gosftpd process (a bug in gosftpd or a library) reading or changing the rest of the host (AS4), other users' private keys or its own configuration and keys (AS2, AS3, AS7) | Landlock on Linux (ADR 0011): once the listeners are bound, the process can open only its mounts, its configuration and key files (read only), its audit log (writing it, and creating files next to it only when its directory holds nothing else), `/proc/self` and the name-resolution files; `auto` by default, the audit event `server.start` records whether it applied; computing or applying the rules fails the start rather than running without them | sandbox and cli tests that re-execute the test binary under the real ruleset, in CI with and without cgo; interop checks every server's log |
@@ -108,8 +114,10 @@ trusted.
 | Tampering | A client changing an atmoz users or key file that the next start applies (N3) | They are trusted files: owner and mode checked, never inside a writable mount (the users file inside no mount); read once at start, before Landlock, and given no rule | atmoz and config tests |
 | Information disclosure | The credentials of `serve --ephemeral` | The password only in the line on stdout and as an argon2id hash in memory; the client key 0600 in a 0700 directory of its own; both deleted at stop; the host key never written; the one extra Landlock rule lets the process remove entries of that directory, nothing else | cli and sandbox tests under the real ruleset, interop |
 | Elevation of privilege | A confinement bug while running as root | `serve` refuses root without `--allow-root` | cli tests |
+| Information disclosure | A password given in the desktop app read by another user of the computer, or kept | Passed to gosftpd through a pipe, never as an argument or in the environment; only the argon2id hash stored, in a directory of mode 0700; a generated one leaves the window with its dialog, and reaches the clipboard only when the person copies it | gui tests, the end-to-end test |
+| Elevation of privilege | Code loaded into the desktop app, or a port opened by it, through Qt's environment variables | Only the platform plugins `xcb`, `wayland` and `cocoa`, and no generic plugin (Qt's `vnc` and `tuiotouch` listen on the network); no arguments passed to Qt; no Qt Network, WebEngine or QML linked; `GOSFTPD_*` removed from the environment of the gosftpd it starts | gui tests |
 | Supply chain (N5) | Compromised dependency or action | Minimal dependencies, `govulncheck`, CodeQL, actions pinned by commit SHA, Dependabot, OpenSSF Scorecard | CI |
-| Supply chain (N5) | Tampered release assets or image, or a release built from other code than its tag's | Keyless cosign signatures of `checksums.txt` (every archive, package and SBOM) and of the image by digest, and build provenance attestations, under an identity that names `release.yml` and the tag; the documented verification, by digest, run before the owner publishes and again after; a release guard, and a `v*` tag ruleset that blocks moving or deleting a tag (an owner setting); the signing job runs no code generator, restores no Actions cache and builds with a pinned BuildKit; reproducible archives and packages (ADR 0012) | the verification step of `release.yml`, `verify-release.yml`, the `reproducible` job |
+| Supply chain (N5) | Tampered release assets or image, or a release built from other code than its tag's | Keyless cosign signatures of `checksums.txt` (every archive, package and SBOM), of `digests.txt` (from v0.6.0) and of the image by digest, and build provenance attestations, under an identity that names `release.yml` and the tag; the documented verification, by digest, run before the owner publishes and again after; a release guard, and a `v*` tag ruleset that blocks moving or deleting a tag (an owner setting); the signing job runs no code generator, restores no Actions cache and builds with a pinned BuildKit; reproducible archives and packages (ADR 0012) | the verification step of `release.yml`, `verify-release.yml`, the `reproducible` job |
 
 ## Residual risks
 
@@ -128,7 +136,18 @@ trusted.
   [../security.md](../security.md#what-landlock-does-not-stop)).
 - Bans are per process and in memory; a restart clears them, and a burst
   over many parallel connections gets a few more attempts than
-  `after_failures`.
+  `after_failures`. Clients that share an IPv6 /48 can get one another
+  banned.
+- An attacker with many source addresses can still hold every slot before
+  login (`max_preauth_connections`): each address gets one
+  `handshake_timeout` before its ban, and meanwhile nobody else can log in.
+- A panic in an SFTP session ends the process, and with it everyone's
+  connections: only a connection's own goroutine recovers from one. The
+  packaged unit does not restart it (exit status 2).
+- Whoever may upload to a shared mount can append to another person's file
+  there, unless `resume = "off"`.
+- There is no quota per user: one user who may upload can fill the file
+  system down to `min_free_space`, and `max_file_size` has no default.
 - Mixed password hash kinds or costs can reveal which users exist to an
   attacker who measures many parallel attempts (`config validate` warns).
 - gosftpd limits concurrent pre-authentication connections, not their rate:
@@ -162,3 +181,7 @@ trusted.
   environment, as long as the container exists.
 - A `serve --ephemeral` that is killed, rather than stopped, leaves its
   client key and its data in `$TMPDIR`.
+- The desktop app and its gosftpd run as the person who opens them. On macOS
+  only `os.Root` stands between a client and that person's other files, as
+  there is no Landlock. The macOS app is not notarized, and it carries its own
+  Qt, whose advisories no scanner here sees: they are followed by hand.

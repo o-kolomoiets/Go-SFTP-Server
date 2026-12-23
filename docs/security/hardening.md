@@ -72,7 +72,7 @@ its settings do, and what they cost:
 | `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `ProtectClock=`, `ProtectHostname=`, `RestrictNamespaces=`, `RestrictRealtime=`, `RestrictSUIDSGID=`, `RemoveIPC=`, `SystemCallArchitectures=native` | The kernel, clock, host name, namespaces and the other ABIs are off limits. | None for gosftpd. |
 | `UMask=0027` | Uploads get 0666 minus the mount's `umask` (default `"0027"`: not readable by other users); `UMask=` also masks a direct upload, but not one through a temporary file (`atomic_uploads`, a conflict under `on_conflict = "version"`), whose mode gosftpd sets explicitly. `UMask=` covers what else gosftpd and its exec hooks create. | Members of the group `gosftpd` can read them. |
 | `KillMode=mixed`, `TimeoutStopSec=45` | Only gosftpd gets SIGTERM: running exec hooks finish during the drain, and what they leave is killed once gosftpd exits. | A stop takes up to `shutdown_timeout` + 10 s; gosftpd asks for more when a reload raised `shutdown_timeout`. |
-| `Restart=on-failure`, `RestartSec=2s`, `StartLimitBurst=5` in `StartLimitIntervalSec=60`, `RestartPreventExitStatus=2` | Restarts after a crash, but not after a configuration or file system error (exit status 2), and at most 5 times a minute. | A data disk that is mounted late is not retried ([install.md](../install.md#a-data-disk-mounted-later)). |
+| `Restart=on-failure`, `RestartSec=2s`, `StartLimitBurst=5` in `StartLimitIntervalSec=60`, `RestartPreventExitStatus=2` | Restarts when gosftpd was killed (a signal, out of memory) or failed with exit status 1, at most 5 times a minute. Not after exit status 2: a configuration or file system error, but also a Go panic. | Watch that the service runs: after a panic it stays stopped. A data disk that is mounted late is not retried ([install.md](../install.md#a-data-disk-mounted-later)). |
 | `RequiresMountsFor=/srv/sftp` | Starts after the data file system, and `systemctl stop` of it stops gosftpd first. | A manual `umount` does not stop gosftpd. |
 | `LimitNOFILE=131072` | Room for the default limits: 256 connections with 4 sessions and 64 handles each. | None. |
 
@@ -134,18 +134,23 @@ gosftpd.
   firewall, which also bounds the CPU spent on key exchanges
   (CVE-2002-20001, "DHEat"): during such a flood, key exchanges of
   legitimate clients can run out of `handshake_timeout`, and that time
-  counts toward their ban too. With nftables, for example:
+  counts toward their ban too. With nftables, for example, per IPv4 address
+  and per IPv6 /64, the least that one client has:
 
   ```sh
   nft add rule inet filter input tcp dport 2022 ct state new \
       meter sftp4 '{ ip saddr limit rate over 20/minute burst 20 packets }' drop
   nft add rule inet filter input tcp dport 2022 ct state new \
-      meter sftp6 '{ ip6 saddr limit rate over 20/minute burst 20 packets }' drop
+      meter sftp6 '{ ip6 saddr and ffff:ffff:ffff:ffff:: limit rate over 20/minute burst 20 packets }' drop
   ```
 
 - Behind NAT, many legitimate clients share one address: raise
-  `max_connections_per_ip`, and list monitoring hosts in `auth.ban.exempt`
-  rather than turning bans off.
+  `max_connections_per_ip`. One client's wrong passwords ban all of them; if
+  that happens, list the address in `auth.ban.exempt` rather than turning
+  bans off.
+- A monitoring check that connects and then waits for `handshake_timeout`
+  gets its host banned. Let it close the connection at once, use `gosftpd
+  healthcheck`, or list its host in `auth.ban.exempt`.
 - Behind a load balancer, have it send PROXY protocol and list only its own
   addresses in `server.trusted_proxies`; firewall gosftpd's port so that
   nothing else reaches it
@@ -155,7 +160,23 @@ gosftpd.
   A load balancer on the same host without PROXY protocol makes every
   client a loopback address, which bans exempt by default.
 - Bans live in memory; for longer bans, feed `auth.ban` audit events to
-  fail2ban or the firewall.
+  fail2ban or the firewall. Their `source` is a network: `203.0.113.7/32`,
+  or an IPv6 /64 or /48.
+
+## The desktop app
+
+The checklist above is for a server. For `gosftpd-gui` on your own computer
+([gui.md](../gui.md)):
+
+- Share a folder made for it, not your home folder or your documents.
+- Let the app generate passwords, or use public keys.
+- It listens on port 2022 on every network the computer is on. Open the
+  firewall, or forward the port on your router, only while you share, and
+  press **Stop sharing** when the files have arrived.
+- For a server that always runs, install the service instead
+  ([install.md](../install.md)): it has a user and a sandbox of its own.
+- Keep the app up to date. The macOS app carries its own Qt, which macOS does
+  not update.
 
 ## Admin listener
 
@@ -208,8 +229,9 @@ exchange (`kex-strict-s-v00@openssh.com`) protects against Terrapin
 
 ## Audit log
 
-- Keep `audit.on_error = "fail-closed"` (the default): gosftpd refuses
-  changes rather than work unaudited.
+- Keep `audit.on_error = "fail-closed"` (the default): while the log cannot
+  be written, gosftpd refuses new connections, uploads and every other change.
+  Sessions already open can still list and download.
 - Write the log to journald (`output = "stdout"`) or to a file on a
   filesystem with room, rotated by logrotate with a reload in `postrotate`
   (see [audit-log.md](../audit-log.md#rotation)).

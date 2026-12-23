@@ -285,7 +285,7 @@ receiver.
 **URL.** `https`, or `http` with a warning unless the host is loopback. User
 info in the URL is refused. The URL's path or query may hold a token (Slack,
 n8n): logs show only `scheme://host`, never the path or query. Proxies from
-the environment (`HTTPS_PROXY`, `NO_PROXY`) are used; redirects are not
+the environment (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) are used; redirects are not
 followed (a 3xx is a failure). TLS verifies against the system roots, which
 gosftpd loads at start: on Linux and the BSDs, `SSL_CERT_FILE` or
 `SSL_CERT_DIR` add a private CA; macOS and Windows use the system store. A

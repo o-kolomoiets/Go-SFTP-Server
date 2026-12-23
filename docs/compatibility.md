@@ -152,8 +152,8 @@ gosftpd also reads, as their usual meaning says:
 - `GOGC`: when set and not empty, gosftpd allocates no heap ballast and
   leaves the garbage collector to it
   ([operations.md](operations.md#memory-and-the-garbage-collector));
-- `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`:
-  webhooks ([hooks.md](hooks.md#webhook));
+- `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and
+  `SSL_CERT_DIR`: webhooks ([hooks.md](hooks.md#webhook));
 - on Windows, `AppData`, `PATHEXT` and `SystemRoot`.
 
 Not covered:
@@ -319,8 +319,9 @@ The unit's sandboxing options may change in any release.
 These stay as they are, so that the commands in
 [Verify a release](install.md#verify-a-release) keep working:
 - the archives `gosftpd_VERSION_OS_ARCH.tar.gz`;
-- `checksums.txt`, which lists every release file, and its signature
-  bundle `checksums.txt.sigstore.json`;
+- `checksums.txt`, which lists every archive, package and SBOM and the
+  desktop app's files, but not the other files of this list, and its
+  signature bundle `checksums.txt.sigstore.json`;
 - `digests.txt`, which names the image's digest, and its signature bundle
   `digests.txt.sigstore.json`;
 - the build provenance, `gosftpd_VERSION.intoto.jsonl`;
@@ -332,8 +333,8 @@ listed in `checksums.txt`.
 ## Not covered
 
 - **The Go packages.** All of them are under `internal/`.
-- **The desktop GUI,** `gosftpd-gui`: its window and its own settings
-  file.
+- **The desktop GUI,** `gosftpd-gui`: its window, its own settings file, and
+  where it keeps the configuration and the activity log of what it shares.
 - **Text meant for people** (see [Output for programs](#output-for-programs)),
   performance and resource use.
 - **Platforms and the Go version.** A release may change the supported

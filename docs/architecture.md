@@ -57,8 +57,9 @@ SFTP protocol, ADR 0003), `github.com/BurntSushi/toml`, `github.com/spf13/cobra`
 6. The sandbox step (ADR 0011), now that everything it opens at start is
    open and nothing runs yet: it clears ambient capabilities and applies
    Landlock. Landlock is not applied while exec hooks are configured, on a
-   kernel with only Landlock ABI 1, or when a rule would be on `/`; the
-   `server.start` event says which. Then the hooks start.
+   kernel with only Landlock ABI 1, or when a rule would be on `/`; then
+   `server.start` records `not_applied`, and the operational log says why.
+   Then the hooks start.
 7. It writes `server.start` and starts the background work: the clean-up of
    old temporary uploads, the watch on host certificates, the reload loop
    and the probe that brings a failing audit log back. Then each listener
@@ -112,7 +113,9 @@ item 16).
 1. `sftpd.Gate` reads each packet from the channel before `pkg/sftp` does.
    It holds an OPEN or OPENDIR until every earlier request is answered, and
    a request that uses a handle until the latest OPEN, OPENDIR or CLOSE is
-   answered: `pkg/sftp` v1 would race on them otherwise.
+   answered: `pkg/sftp` v1 would race on them otherwise. It also announces
+   and answers `limits@openssh.com`, which `pkg/sftp` does not know
+   ([ADR 0004](adr/0004-limits-extension.md)).
 2. `pkg/sftp` decodes the packet and calls `sftpd.Handler`, which refuses
    open handles beyond `max_open_handles`, and uploads and file commands
    while the audit log is failing, and passes the request to `vfs.Session`.
@@ -141,14 +144,16 @@ and a broken hook is left out. Settings that change only at restart keep
 their running values and are named in the `server.reload` event. The new
 configuration becomes a new snapshot in `server.Server`: new connections
 and every authentication attempt use it, logged-in connections keep theirs,
-and with `disconnect_revoked` those whose login it would refuse are closed.
+and with `reload.disconnect_removed_users` those whose login it would refuse
+are closed.
 
 Under Landlock, the rules applied at start are not computed again
 (`sandbox.Ruleset`); the new configuration is checked against them and
 changed to what can be served: a mount the rules do not cover is left out
 as unavailable, a new `audit.output` keeps the running one, exec hooks are
-left out, and other uncovered keys are named as needing a restart. Only an
-`include` or `auth.revoked_keys_file` outside the rules fails the reload.
+left out, and other uncovered keys are named as needing a restart. Only the
+configuration file itself, an `include` or `auth.revoked_keys_file` outside
+the rules fails the reload.
 
 ## Security boundaries
 
