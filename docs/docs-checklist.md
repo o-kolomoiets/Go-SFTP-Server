@@ -88,15 +88,17 @@ The README is for someone who decides in a minute whether to try gosftpd.
 Record a picture again when what it shows changed, or when it was made
 with a version older than the last stable release. Never edit or stage
 one. After a new recording, its alt text describes the new picture, and
-the text around it names the right version.
+the text around it names the right version. Record on a machine that is
+otherwise idle and does not run Docker: the app shows every address of the
+machine, Docker's too.
 
 | Picture | Shows | Made with |
 |---|---|---|
 | `docs/assets/demo.gif` | README: a server and a client in a terminal | `docs/assets/record-demo.py` and `agg`, with the release's binary |
-| `docs/assets/gui-demo.gif` | README: the desktop app and a partner's upload | `docs/assets/record-gui-demo.py` |
-| `docs/assets/gui-share.png` | gui.md: before sharing | `test/gui/e2e.py --screenshots` |
-| `docs/assets/gui-sharing.png` | gui.md: while sharing | `test/gui/e2e.py --screenshots` |
-| `docs/assets/gui-activity.png` | gui.md: the activity | `test/gui/e2e.py --screenshots` |
+| `docs/assets/gui-demo.gif` | README: the desktop app and a partner's upload | `docs/assets/record-gui-demo.py`, with the release's installed package |
+| `docs/assets/gui-share.png` | gui.md: before sharing | `test/gui/e2e.py --screenshots`, with the same package |
+| `docs/assets/gui-sharing.png` | gui.md: while sharing | `test/gui/e2e.py --screenshots`, with the same package |
+| `docs/assets/gui-activity.png` | gui.md: the activity | `test/gui/e2e.py --screenshots`, with the same package |
 
 A big feature that is easier to see than to describe gets a picture of its
 own, with a script that makes it again, and a row here.
