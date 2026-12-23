@@ -43,7 +43,7 @@ access = { inbox = "full" }
 	ts := startRunWith(t, disks.in, "serve", "--allow-root", "--config", path)
 	c := mustLogin(t, ts.addr, "alice", ssh.PublicKeys(alice))
 	defer c.Close()
-	early, err := net.Dial("tcp", ts.addr)
+	early, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
