@@ -35,12 +35,8 @@ func pipelined(t *testing.T, h *Handler, n int, ps ...[]byte) [][]byte {
 	go func() {
 		var answers [][]byte
 		for range n {
-			var l [4]byte
-			if _, err := io.ReadFull(c.answers, l[:]); err != nil {
-				break
-			}
-			b := make([]byte, binary.BigEndian.Uint32(l[:]))
-			if _, err := io.ReadFull(c.answers, b); err != nil {
+			b, err := readAnswer(c.answers)
+			if err != nil {
 				break
 			}
 			answers = append(answers, b)

@@ -244,6 +244,11 @@ const gapRange = 64 << 20
 // it finds whole blocks only, and the block before may be written in part.
 const gapMargin = 1 << 20
 
+// Lose notes that the session did not carry out a write at off, so that
+// Close treats it like one that failed: the file ends in front of it, and its
+// user can resume it.
+func (h *WriteHandle) Lose(off int64) { h.lose(off) }
+
 // lose notes that the bytes from off on did not get into the file, though
 // the client sent them.
 func (h *WriteHandle) lose(off int64) {

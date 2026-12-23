@@ -39,8 +39,10 @@ type openFile interface {
 
 // Serve serves the session over rwc until the client ends it, or something
 // in it panics. Then it calls hangUp, once, to end the session for the
-// client; reads from rwc have to end after that. When Serve returns, nothing
-// of the session runs any more, and what it had open is closed.
+// client; reads from rwc have to end after that. When Serve returns, no
+// request runs any more, what the session had open is closed, and all
+// requests are answered, unless a panic ended the session and the client did
+// not read the answers in time.
 func (h *Handler) Serve(rwc io.ReadWriteCloser, hangUp func()) error {
 	h.gate, h.hangUp = h.Gate(rwc), hangUp
 	err := h.serve()
@@ -76,7 +78,7 @@ func (h *Handler) begin() bool {
 // end, deferred, ends the request op on path that began. If it panicked,
 // *err becomes errInternal and the session ends. change, unless nil, returns
 // the audit fields of a request that changes files: it is audited then, as
-// it may have made the change.
+// it may have made the change (see changed for one that has).
 func (h *Handler) end(op, path string, err *error, change func() []slog.Attr) {
 	defer h.running.Done()
 	v := recover()

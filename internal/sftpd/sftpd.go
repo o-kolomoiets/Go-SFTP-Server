@@ -228,10 +228,20 @@ func (h *Handler) Filecmd(r *sftp.Request) (err error) {
 	if err != nil {
 		return h.fail(op, r.Filepath, err)
 	}
-	attrs = h.event(op, r.Filepath, append(attrs, slog.String("result", "ok"))...)
-	h.metrics.Operation(op, "ok")
-	h.notify(op, f, attrs)
+	h.changed(op, f, "", attrs)
 	return nil
+}
+
+// changed audits, counts and reports a change that was made. After its event
+// a panic only ends the session: the change was made all the same.
+func (h *Handler) changed(op string, f fileEvent, conflict string, attrs []slog.Attr) {
+	attrs = h.event(op, f.path, append(attrs, slog.String("result", "ok"))...)
+	defer h.guard(op, f.path, new(error))
+	h.metrics.Operation(op, "ok")
+	if conflict != "" {
+		h.metrics.Conflict(op, conflict)
+	}
+	h.notify(op, f, attrs)
 }
 
 // PosixRename implements sftp.PosixRenameFileCmder.
@@ -254,13 +264,10 @@ func (h *Handler) PosixRename(r *sftp.Request) (err error) {
 	if m.Uploaded {
 		attrs = append(attrs, slog.Bool("uploaded", true))
 	}
-	attrs = h.event("fs.rename", r.Filepath, append(attrs, slog.String("result", "ok"))...)
-	h.metrics.Operation("fs.rename", "ok")
-	h.metrics.Conflict("fs.rename", m.Conflict)
-	h.notify("fs.rename", fileEvent{
+	h.changed("fs.rename", fileEvent{
 		path: r.Filepath, final: m.Final, target: r.Target, uploaded: m.Uploaded,
 		where: func() vfs.Where { return m.Where },
-	}, attrs)
+	}, m.Conflict, attrs)
 	return nil
 }
 

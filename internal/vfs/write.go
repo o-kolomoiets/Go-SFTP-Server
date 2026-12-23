@@ -84,6 +84,7 @@ type WriteHandle struct {
 	gapThen   int64        // where the first gap began when a write last came to mark the file, or -1; under marking
 	passed    atomic.Bool  // the user uploaded to the file's name again: see passOver
 	broken    atomic.Bool  // the file is not what the client sent up to its size: see endWhole
+	closed    atomic.Bool  // Close has come to closing the file: see claim
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -133,6 +134,19 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset
 // refused. Once bytes are missing in the file (see lose), so are the writes
 // behind them, but not those in front, which may have been sent before.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
+	noted := false // whether h knows what became of the bytes
+	defer func() {
+		if !noted { // a panic
+			h.there.failed(off + int64(len(p)))
+			h.lose(off)
+		}
+	}()
+	n, err := h.writeAt(p, off, &noted)
+	noted = true
+	return n, err
+}
+
+func (h *WriteHandle) writeAt(p []byte, off int64, noted *bool) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
 		if off+int64(len(p)) > h.minOffset {
@@ -156,7 +170,7 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 		}
 		defer done()
 	}
-	n, err := h.write(p, off)
+	n, err := h.write(p, off, noted)
 	if n > 0 {
 		h.wrote(n)
 	}
@@ -164,17 +178,18 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 }
 
 // write writes to the file and notes what got into it.
-func (h *WriteHandle) write(p []byte, off int64) (int, error) {
+func (h *WriteHandle) write(p []byte, off int64, noted *bool) (int, error) {
 	h.sizing.RLock()
 	defer h.sizing.RUnlock()
 	n, err := h.f.WriteAt(p, off)
 	h.there.wrote(off, int64(n))
-	h.checkOrder()
 	if err != nil {
 		h.there.failed(off + int64(len(p)))
 		h.failed.Store(true)
 		h.lose(off + int64(n))
 	}
+	*noted = true
+	h.checkOrder()
 	return n, err
 }
 
@@ -244,7 +259,9 @@ func (t *Table) claim(h *WriteHandle) error {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, w := range t.writing {
-		if os.SameFile(w.ino, ino) {
+		// A file that is gone frees its inode number once it is closed, a
+		// moment before release: one that h just created can have it.
+		if os.SameFile(w.ino, ino) && (!h.reserved || !w.closed.Load()) {
 			return ErrBusy
 		}
 	}
@@ -385,6 +402,10 @@ func (h *WriteHandle) Located() Where {
 // was written to a file this upload created, the empty file is removed.
 func (h *WriteHandle) Close(aborted bool) error {
 	h.closeOnce.Do(func() {
+		// Until the end no other upload can change the file. What is deferred
+		// frees it after a panic too.
+		defer h.s.t.release(h)
+		defer h.f.Close()
 		h.s.t.store(h.v.m.hostPath, 1)
 		defer h.s.t.store(h.v.m.hostPath, -1)
 		// The redirect OpenWrite set for this upload lasts RedirectTTL
@@ -395,12 +416,8 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
-		// Until the end no other upload can change the file. What is deferred
-		// frees it after a panic too.
 		removed := false
 		defer func() { h.s.unregister(h, removed) }()
-		defer h.s.t.release(h)
-		defer h.f.Close()
 		finished := !aborted && !h.Refused() && !h.Failed()
 		if !finished {
 			h.endWhole()
@@ -417,6 +434,7 @@ func (h *WriteHandle) Close(aborted bool) error {
 			st, _ = h.f.Stat()
 			h.info = st
 		}
+		h.closed.Store(true)
 		h.closeErr = osError(h.f.Close())
 		if record && st != nil {
 			h.s.closedCreated(h, st, h.arrived(aborted))

@@ -3,6 +3,7 @@
 package sftpd
 
 import (
+	"encoding/binary"
 	"io"
 	"testing"
 	"time"
@@ -57,6 +58,17 @@ func (c *client) wait(t *testing.T) error {
 		t.Fatal("something in the session panicked")
 	}
 	return err
+}
+
+// readAnswer reads the next answer, without its length.
+func readAnswer(r io.Reader) ([]byte, error) {
+	var n [4]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return nil, err
+	}
+	b := make([]byte, binary.BigEndian.Uint32(n[:]))
+	_, err := io.ReadFull(r, b)
+	return b, err
 }
 
 func (c *client) end(t *testing.T) error {

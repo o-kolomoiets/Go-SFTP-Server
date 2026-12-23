@@ -104,7 +104,6 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	failed := !aborted && h.failed.Load()
 	aborted = aborted || refused || noSpace || failed
 	s.t.release(h)
-	defer h.f.Close() // after a panic
 	tmp := h.rel
 	var err error
 	var info fs.FileInfo // the uploaded file, for hooks: the rename keeps it

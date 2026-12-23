@@ -24,15 +24,23 @@ type reader struct {
 	n     atomic.Int64
 
 	aborted atomic.Bool
+	broken  atomic.Bool // a read panicked, or came after a panic
 	once    sync.Once
 }
 
 func (r *reader) ReadAt(p []byte, off int64) (n int, err error) {
 	if !r.h.begin() {
+		r.broken.Store(true)
 		return 0, errInternal
 	}
 	defer r.h.running.Done()
-	defer r.h.guard("fs.download", r.path, &err)
+	defer func() {
+		if v := recover(); v != nil {
+			n, err = 0, errInternal
+			r.h.panicked(v, "fs.download", r.path)
+			r.broken.Store(true)
+		}
+	}()
 	n, err = r.f.ReadAt(p, off)
 	r.n.Add(int64(n))
 	r.h.metrics.Transferred(false, n)
@@ -55,9 +63,13 @@ func (r *reader) Close() (err error) {
 		defer func() { r.closed(result, fi) }()
 		fi, _ = r.f.Stat() // the file read, for hooks
 		err = r.h.closeError("fs.download", r.path, r.f.Close())
-		result = "ok"
-		if r.aborted.Load() {
+		switch {
+		case r.broken.Load(): // the session ends because of it
+			err = errInternal
+		case r.aborted.Load():
 			result = "aborted"
+		default:
+			result = "ok"
 		}
 	})
 	return err
@@ -71,6 +83,7 @@ func (r *reader) closed(result string, fi os.FileInfo) {
 		slog.Int64("bytes", r.n.Load()),
 		durationAttr(d),
 		slog.String("result", result))
+	defer r.h.guard("fs.download", r.path, new(error)) // it ended as the event says
 	r.h.metrics.Operation("fs.download", result)
 	r.h.metrics.TransferClosed(false, d)
 	if result == "ok" {
@@ -91,22 +104,22 @@ type writer struct {
 	start     time.Time
 
 	aborted atomic.Bool
-	broken  atomic.Bool // a write panicked, or came after a panic: its bytes may be missing
+	broken  atomic.Bool // a write panicked, or came after a panic: see lose
 	denied  atomic.Bool // a write was refused (append-only guard, max_file_size, min_free_space)
 	once    sync.Once
 }
 
 func (w *writer) WriteAt(p []byte, off int64) (n int, err error) {
 	if !w.h.begin() {
-		w.broken.Store(true)
+		w.lose(off)
 		return 0, errInternal
 	}
 	defer w.h.running.Done()
 	defer func() {
 		if v := recover(); v != nil {
-			w.broken.Store(true)
 			n, err = 0, errInternal
 			w.h.panicked(v, "fs.upload", w.requested)
+			w.broken.Store(true) // w.wh knows whether the bytes are missing
 		}
 	}()
 	n, err = w.wh.WriteAt(p, off)
@@ -123,6 +136,13 @@ func (w *writer) WriteAt(p []byte, off int64) (n int, err error) {
 	return n, nil
 }
 
+// lose notes that a write at off came after a panic and was not carried out.
+func (w *writer) lose(off int64) {
+	defer w.h.guard("fs.upload", w.requested, new(error))
+	w.broken.Store(true)
+	w.wh.Lose(off)
+}
+
 func (w *writer) TransferError(error) { w.aborted.Store(true) }
 
 func (w *writer) Close() (err error) {
@@ -135,6 +155,7 @@ func (w *writer) Close() (err error) {
 		err = w.wh.Close(aborted || broken)
 		switch {
 		case broken: // the session ends because of it
+			err = errInternal
 		case aborted:
 			result = "aborted"
 		case w.denied.Load(), w.wh.Refused():
@@ -149,7 +170,7 @@ func (w *writer) Close() (err error) {
 			result = "ok"
 		}
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errInternal) {
 		_, err = toStatus(err)
 	}
 	return err
@@ -167,14 +188,15 @@ func (w *writer) closed(result string, err error) {
 	}
 	attrs = append(attrs, durationAttr(d), slog.String("result", result))
 	attrs = w.h.event("fs.upload", w.requested, attrs...)
+	defer w.h.guard("fs.upload", w.requested, new(error)) // it ended as the event says
 	w.h.metrics.Operation("fs.upload", result)
-	if result == "ok" && w.wh.Fresh() { // not a change-less in-place upload or a resume of another user's file
-		w.h.notify("fs.upload", fileEvent{path: w.requested, final: w.wh.Path(), where: w.wh.Located}, attrs)
-	}
 	w.h.metrics.TransferClosed(true, d)
 	w.h.metrics.Conflict("fs.upload", w.wh.Conflict())
 	if errors.Is(err, vfs.ErrConflict) { // an atomic upload under on_conflict = "reject"
 		w.h.metrics.Conflict("fs.upload", "rejected")
+	}
+	if result == "ok" && w.wh.Fresh() { // not a change-less in-place upload or a resume of another user's file
+		w.h.notify("fs.upload", fileEvent{path: w.requested, final: w.wh.Path(), where: w.wh.Located}, attrs)
 	}
 }
 

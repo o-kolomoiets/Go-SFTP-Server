@@ -54,30 +54,19 @@ func roundTrips(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger
 	var got []answer
 	done := make(chan error, 1)
 	go func() {
-		next := func() (answer, error) {
-			var n [4]byte
-			if _, err := io.ReadFull(c.answers, n[:]); err != nil {
-				return answer{}, err
-			}
-			b := make([]byte, binary.BigEndian.Uint32(n[:]))
-			if _, err := io.ReadFull(c.answers, b); err != nil {
-				return answer{}, err
-			}
-			a := answer{typ: b[0]}
-			if a.typ == fxpStatus && len(b) >= 9 {
-				a.code = binary.BigEndian.Uint32(b[5:])
-			}
-			return a, nil
-		}
 		for _, p := range append([][]byte{pkt(fxpInit, uint32(3))}, ps...) {
 			if _, err := c.w.Write(p); err != nil {
 				done <- err
 				return
 			}
-			a, err := next()
+			b, err := readAnswer(c.answers)
 			if err != nil {
 				done <- err
 				return
+			}
+			a := answer{typ: b[0]}
+			if a.typ == fxpStatus && len(b) >= 9 {
+				a.code = binary.BigEndian.Uint32(b[5:])
 			}
 			got = append(got, a)
 		}
@@ -242,10 +231,7 @@ func TestGateLongAndCutPackets(t *testing.T) {
 
 	long := pkt(fxpWrite, uint32(1), "1", uint64(0), strings.Repeat("x", 100*1024))
 	g := NewGate(rwc{Reader: bytes.NewReader(long), Writer: io.Discard})
-	b, err := io.ReadAll(g)
-	if err != nil || !bytes.Equal(b, long) {
-		t.Fatalf("a %d-byte packet: read %d bytes, %v", len(long), len(b), err)
-	}
+	passed(t, readPackets(g, len(long)), long, "a long packet")
 
 	cut := pkt(fxpStat, uint32(1), "some/file")
 	g = NewGate(rwc{Reader: bytes.NewReader(cut[:len(cut)-3]), Writer: io.Discard})

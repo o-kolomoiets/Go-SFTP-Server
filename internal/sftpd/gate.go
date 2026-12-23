@@ -126,10 +126,14 @@ func (h *Handler) Gate(rwc io.ReadWriteCloser) *Gate {
 	return g
 }
 
-// Read passes the client's packets on one at a time.
+// Read passes the client's packets on one at a time. After the last one it
+// waits until all are answered, however long the client takes to read that:
+// pkg/sftp ends once Read fails, and drops the answers that it has not
+// written by then.
 func (g *Gate) Read(p []byte) (int, error) {
 	if len(g.in) == 0 {
 		if err := g.next(); err != nil {
+			g.drain()
 			return 0, err
 		}
 	}
@@ -148,7 +152,8 @@ func (g *Gate) next() error {
 	}
 	n := binary.BigEndian.Uint32(g.buf)
 	if n == 0 || n > maxPacket {
-		g.in = g.buf // pkg/sftp refuses the length; read nothing more
+		g.drain()    // as at the end of the session, which this is:
+		g.in = g.buf // pkg/sftp refuses the length and reads nothing more
 		return nil
 	}
 	if size := 4 + int(n); cap(g.buf) < size {
@@ -247,17 +252,29 @@ func (g *Gate) wrote() {
 	g.cond.Broadcast()
 }
 
-// settle passes no more requests on, and waits until those passed on are
-// answered, but not longer than d.
+// drain waits until the answers to all requests passed on are written, or
+// can be written no more.
+func (g *Gate) drain() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.written < g.sent && !g.closed {
+		g.cond.Wait()
+	}
+}
+
+// settle passes no more requests on and drains, but not longer than d: after
+// that, nothing waits any more.
 func (g *Gate) settle(d time.Duration) {
 	defer time.AfterFunc(d, g.shut).Stop()
+	g.end()
+	g.drain()
+}
+
+func (g *Gate) end() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.ending = true
 	g.cond.Broadcast()
-	for g.written < g.sent && !g.closed {
-		g.cond.Wait()
-	}
 }
 
 // scan notes the responses in p and returns what to write in its place: p
