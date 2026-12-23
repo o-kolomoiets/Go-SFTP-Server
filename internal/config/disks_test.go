@@ -16,9 +16,11 @@ import (
 // asked again, and holds up one goroutine; the others are not affected.
 func TestDisks(t *testing.T) {
 	t.Parallel()
+	nas := filepath.FromSlash("/nas")
+	homes := filepath.Join(nas, "{user}")
 	looks := make(chan (<-chan struct{}), 1)
 	d := &Disks{Patience: 50 * time.Millisecond, Look: func(dir string) {
-		if dir == "/nas" {
+		if dir == nas {
 			<-<-looks // blocks for ever when asked more often than expected
 		}
 	}}
@@ -35,21 +37,22 @@ func TestDisks(t *testing.T) {
 	for range 2 { // it may stop answering again
 		back := make(chan struct{})
 		looks <- back
-		if got := silent("/srv/a", "/nas/{user}", "/srv/b"); !slices.Equal(got, []string{"/nas/{user}"}) {
-			t.Errorf("silent: %q", got)
+		if got := silent("/srv/a", homes, "/srv/b"); !slices.Equal(got, []string{homes}) {
+			t.Fatalf("silent: %q", got)
 		}
 		d.mu.Lock()
-		if since := time.Since(d.asked["/nas"].since); since < 50*time.Millisecond {
+		q := d.asked[nas]
+		if since := time.Since(q.since); since < 50*time.Millisecond {
 			t.Errorf("given up on after %v", since)
 		}
-		d.asked["/nas"] = question{since: time.Now().Add(-time.Hour), answer: d.asked["/nas"].answer}
+		d.asked[nas] = question{since: time.Now().Add(-time.Hour), answer: q.answer}
 		d.mu.Unlock()
 		d.Patience = time.Minute
-		if got := silent("/nas"); !slices.Equal(got, []string{"/nas"}) {
-			t.Errorf("silent when asked again: %q", got)
+		if got := silent(nas); !slices.Equal(got, []string{nas}) {
+			t.Fatalf("silent when asked again: %q", got)
 		}
 		d.Patience = 50 * time.Millisecond
-		answer := d.Answer("/nas")
+		answer := d.Answer(nas)
 		select {
 		case <-answer:
 			t.Error("the disk answered")
@@ -62,7 +65,7 @@ func TestDisks(t *testing.T) {
 	close(back)
 	looks <- back
 	d.Patience = time.Minute
-	if got := silent("/nas"); len(got) != 0 {
+	if got := silent(nas); len(got) != 0 {
 		t.Errorf("silent once it is back: %q", got)
 	}
 }
