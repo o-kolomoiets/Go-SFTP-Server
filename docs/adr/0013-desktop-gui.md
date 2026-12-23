@@ -239,6 +239,13 @@ server grows by a few kilobytes.
     later moves or renames is then an error at the next start ("the
     folder X was moved or deleted"). Today an empty folder would be
     created again at the old path.
+  - `--allow-missing`: with `--no-create`, a folder that cannot be used
+    now gives a warning, as on a reload, and not an error. Without it,
+    one folder on a disk that is not connected keeps the GUI from writing
+    any other change, also one that takes a folder from someone. The
+    first version kept such changes in the window until the folder was
+    found; a review showed a folder reported as removed that people still
+    used.
   - With `--force`, `init` checks the new file together with its
     includes, as `config validate --check-fs` does, and refuses to write
     an invalid one. It loads or generates the host key, then replaces
@@ -330,7 +337,7 @@ Otherwise the environment could:
 
 | The person | The GUI runs |
 |---|---|
-| shares a folder for the first time | `init --force --no-user --no-create --disconnect-removed-users --dir FOLDER=PATH [--read-only FOLDER] --listen :2022 --audit-output STATE/audit/audit.jsonl [--password-logins]` |
+| shares a folder for the first time | `init --force --no-user --no-create --allow-missing --disconnect-removed-users --dir FOLDER=PATH [--read-only FOLDER] --listen :2022 --audit-output STATE/audit/audit.jsonl [--password-logins]` |
 | adds a person with a password, or gives a password to a person who has none | if nobody has a password yet, `init --force ... --password-logins` with the current settings; then `user add PERSON --password-stdin --access FOLDER=upload\|read --write`, or `user set PERSON --password-stdin` |
 | adds a person with a public key | `user add PERSON --key KEY --access FOLDER=... --write` |
 | changes what a person may do | `user set PERSON --access ...`. A person with exactly one folder sees it as `/` (`flatten`, the default), so going to or from one folder changes their paths (`/report.pdf` becomes `/Inbox/report.pdf`); the GUI says so before it applies the change. |

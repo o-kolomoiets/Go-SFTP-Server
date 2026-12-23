@@ -79,9 +79,10 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   - `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
     `--on-conflict`, `--audit-output` (it creates the file's directory, mode
     0700), `--read-only MOUNT`, `--password-logins`, `--no-user` (add no
-    user), `--no-create` (a missing folder is an error, and is not created)
-    and `--disconnect-removed-users` (a reload closes the connections of
-    users it removes or disables).
+    user), `--no-create` (a missing folder is an error, and is not created),
+    `--allow-missing` (with it, only a warning when the file is written) and
+    `--disconnect-removed-users` (a reload closes the connections of users
+    it removes or disables).
   - `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
     replaces a user's access in its included file, keeping comments, after
     checking the configuration. `user add` and `user set` take

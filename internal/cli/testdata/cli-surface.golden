@@ -71,6 +71,7 @@ gosftpd hostkey show
   --state-dir string
 gosftpd init
   usage: gosftpd init [flags]
+  --allow-missing bool
   --audit-output string (default stdout)
   --authorized-keys string
   --dir stringArray
