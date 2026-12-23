@@ -204,7 +204,7 @@ access = { m = "read" }
 		if err != nil || login(a, "alice", certOf(t, ca, key, "alice")) != "denied" {
 			t.Errorf("a CA file others can write trusted on reload: %v", err)
 		}
-		if _, err := c.CheckFS(); err == nil || !strings.Contains(err.Error(), "cas.pub") {
+		if _, err := c.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "cas.pub") {
 			t.Errorf("CheckFS of a writable CA file: %v", err)
 		}
 	}
@@ -243,7 +243,7 @@ access = { m = "read" }
 		if _, _, _, err := c.BuildAuthenticator(AuthOptions{Reload: true}); err == nil {
 			t.Error("a revocation list others can write accepted on reload")
 		}
-		if _, err := c.CheckFS(); err == nil || !strings.Contains(err.Error(), "revoked") {
+		if _, err := c.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "revoked") {
 			t.Errorf("CheckFS of a writable revocation list: %v", err)
 		}
 	}
@@ -346,7 +346,7 @@ access = { rw = "full" }
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	_, err = c.CheckFS()
+	_, err = c.CheckFS(nil)
 	for _, want := range []string{"covers the trusted CA keys", "covers the revoked keys"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckFS: %v, want %q", err, want)

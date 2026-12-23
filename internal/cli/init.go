@@ -43,6 +43,7 @@ type initOptions struct {
 	noUser         bool
 	noCreate       bool
 	allowMissing   bool
+	disks          *config.Disks // set by runInit (tests: before)
 }
 
 // initMount is a [mounts.NAME] table that init writes.
@@ -111,6 +112,12 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 	}
 	if len(o.listen) == 0 {
 		o.listen = []string{":2022"}
+	}
+	if o.disks == nil {
+		o.disks = &config.Disks{Patience: startPatience}
+		if o.allowMissing { // what does not answer is as good as missing
+			o.disks.Patience = diskPatience
+		}
 	}
 	mounts, err := initMounts(o)
 	if err != nil {
@@ -203,7 +210,8 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 				missing = append(missing, m.name)
 			}
 		}
-		madeUsersDir, err = replaceConfig(errOut, o.out, data, missing, usersDir, loadKey)
+		check := func(tmp, path string) error { return checkNewConfig(errOut, tmp, path, missing, o.disks) }
+		madeUsersDir, err = replaceConfig(o.out, data, usersDir, check, loadKey)
 		if err != nil {
 			return err
 		}
@@ -351,15 +359,13 @@ func initMounts(o initOptions) ([]initMount, error) {
 		case seen[strings.ToLower(n)]:
 			return nil, usageError{fmt.Errorf("--dir %q: the mount name %q is used twice; name them with --dir NAME=PATH", d, n)}
 		}
-		missing := ""
-		if o.noCreate {
-			missing = initDirProblem(abs)
-		}
-		if missing != "" && !o.allowMissing {
-			return nil, usageError{fmt.Errorf("--dir %q: %s (with --no-create each directory must exist, unless --allow-missing is given)", d, missing)}
-		}
 		seen[strings.ToLower(n)] = true
-		mounts = append(mounts, initMount{name: n, path: abs, missing: missing})
+		mounts = append(mounts, initMount{name: n, path: abs})
+	}
+	if o.noCreate {
+		if err := initDirs(o, mounts); err != nil {
+			return nil, err
+		}
 	}
 	for _, ro := range o.readOnly {
 		i := slices.IndexFunc(mounts, func(m initMount) bool { return m.name == ro })
@@ -375,12 +381,34 @@ func initMounts(o initOptions) ([]initMount, error) {
 	return mounts, nil
 }
 
+// initDirs checks the directory of each of the mounts, which come from
+// o.dirs in the same order.
+func initDirs(o initOptions, mounts []initMount) error {
+	paths := make([]string, len(mounts))
+	for i, m := range mounts {
+		paths[i] = m.path
+	}
+	silent := o.disks.Silent(paths)
+	for i, m := range mounts {
+		problem := initDirProblem(m.path, slices.Contains(silent, m.path))
+		if problem != "" && !o.allowMissing {
+			return usageError{fmt.Errorf("--dir %q: %s (with --no-create each directory must exist, unless --allow-missing is given)", o.dirs[i], problem)}
+		}
+		mounts[i].missing = problem
+	}
+	return nil
+}
+
 // initDirProblem says why the directory of a mount at path cannot be used,
 // "" when it can. For one directory per user ({user}) that is the one above
-// them, as config validate --check-fs checks it.
-func initDirProblem(path string) string {
+// them, as config validate --check-fs checks it. silent says that its disk
+// does not answer.
+func initDirProblem(path string, silent bool) string {
 	if filepath.Base(path) == vfs.UserPlaceholder {
 		path = filepath.Dir(path)
+	}
+	if silent {
+		return vfs.NoAnswer(path)
 	}
 	switch fi, err := os.Stat(path); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -467,13 +495,11 @@ func initFile(o initOptions, name, keysFile, keyPath, auditOut string, mounts []
 }
 
 // replaceConfig writes data to path for init --force: to a temporary file
-// in the same directory, renamed to path only once the new configuration,
-// with the files it includes, passes the checks of config validate
-// --check-fs, and once beforeRename (the host key) has succeeded. missing
-// are the mounts whose directory may be missing. It creates usersDir before
-// the check, as init does, and reports whether it did. On a failure path
-// stays as it was, and what replaceConfig created is removed.
-func replaceConfig(errOut io.Writer, path string, data []byte, missing []string, usersDir string, beforeRename func() error) (madeUsersDir bool, err error) {
+// in the same directory, renamed to path only once it passes check
+// (checkNewConfig) and beforeRename (the host key) has succeeded. It creates
+// usersDir before the check, as init does, and reports whether it did. On a
+// failure path stays as it was, and what replaceConfig created is removed.
+func replaceConfig(path string, data []byte, usersDir string, check func(tmp, path string) error, beforeRename func() error) (madeUsersDir bool, err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return false, err
@@ -515,7 +541,7 @@ func replaceConfig(errOut io.Writer, path string, data []byte, missing []string,
 	if madeUsersDir, err = makeUsersDir(usersDir, fi); err != nil {
 		return madeUsersDir, err
 	}
-	if err = checkNewConfig(errOut, tmp, abs, missing); err != nil {
+	if err = check(tmp, abs); err != nil {
 		return madeUsersDir, err
 	}
 	if err = beforeRename(); err != nil {
@@ -565,7 +591,7 @@ func writeTemp(path string, data []byte, like fs.FileInfo) (string, error) {
 // --check-fs on it, without the environment: they are about the file. The
 // directories of the mounts in missing are not checked. It prints the
 // warnings as validate does and returns the problems.
-func checkNewConfig(errOut io.Writer, tmp, path string, missing []string) error {
+func checkNewConfig(errOut io.Writer, tmp, path string, missing []string, disks *config.Disks) error {
 	c, err := config.Load(tmp)
 	if err != nil {
 		return notWritten(path, renamed(err, tmp, path))
@@ -579,7 +605,7 @@ func checkNewConfig(errOut io.Writer, tmp, path string, missing []string) error 
 			u.From = path
 		}
 	}
-	warns, err := checkConfig(c, true)
+	warns, err := checkConfig(c, disks)
 	if err == nil {
 		var more []string
 		_, more, err = c.Authenticator()

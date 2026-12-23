@@ -378,11 +378,11 @@ func TestValidateAtmoz(t *testing.T) {
 	m := c.AddMount("atmoz1", blocked)
 	m.Create, m.Display = true, "blocked"
 	c.Users["foo"].Access["atmoz1"] = "full"
-	if _, err := c.CheckFS(); err == nil || !strings.Contains(err.Error(), "atmoz directory "+blocked+": "+blocked+" is not a directory") {
+	if _, err := c.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "atmoz directory "+blocked+": "+blocked+" is not a directory") {
 		t.Errorf("CheckFS: %v", err)
 	}
 	c.Unavailable = []string{"atmoz1"}
-	if _, err := c.CheckFS(); err != nil {
+	if _, err := c.CheckFS(nil); err != nil {
 		t.Errorf("CheckFS with the mount unavailable: %v", err)
 	}
 
@@ -394,7 +394,7 @@ func TestValidateAtmoz(t *testing.T) {
 	c.Mounts["atmoz2"].Display = "upload"
 	c.Mounts["atmoz2"].Create = true
 	c.Inlined = []InlinedFile{{Path: filepath.Join(up, "users.conf"), What: "the atmoz users file", Secret: true}}
-	if _, err := c.CheckFS(); err == nil || !strings.Contains(err.Error(), "atmoz directory "+up+": covers the atmoz users file") {
+	if _, err := c.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "atmoz directory "+up+": covers the atmoz users file") {
 		t.Errorf("CheckFS: %v", err)
 	}
 }
@@ -560,7 +560,7 @@ output = "{dir}/nodir/audit.jsonl"
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	_, err = c.CheckFS()
+	_, err = c.CheckFS(nil)
 	if err == nil {
 		t.Fatal("CheckFS succeeded")
 	}
@@ -622,7 +622,7 @@ access = { m = "full" }
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	warns, err := c.CheckFS()
+	warns, err := c.CheckFS(nil)
 	if err == nil {
 		t.Fatal("CheckFS accepted group-writable files")
 	}
@@ -643,7 +643,7 @@ access = { m = "full" }
 	if err := os.Chmod(host, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if warns, err := c.CheckFS(); err != nil || len(warns) != 0 {
+	if warns, err := c.CheckFS(nil); err != nil || len(warns) != 0 {
 		t.Errorf("CheckFS after chmod = %q, %v", warns, err)
 	}
 }
@@ -910,12 +910,12 @@ func TestCheckFSAuditOutput(t *testing.T) {
 	dir := t.TempDir()
 	c := Default()
 	c.Audit.Output = dir
-	if _, err := c.CheckFS(); err == nil || !strings.Contains(err.Error(), "is a directory") {
+	if _, err := c.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("directory as audit output: %v", err)
 	}
 	if runtime.GOOS != "windows" {
 		c.Audit.Output = os.DevNull
-		if _, err := c.CheckFS(); err != nil {
+		if _, err := c.CheckFS(nil); err != nil {
 			t.Errorf("%s as audit output: %v", os.DevNull, err)
 		}
 	}
@@ -1092,7 +1092,7 @@ methods = ["password"]
 	if err := os.MkdirAll(filepath.Join(dir, "m"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.CheckFS(); err != nil && strings.Contains(err.Error(), "missing.pub") {
+	if _, err := c.CheckFS(nil); err != nil && strings.Contains(err.Error(), "missing.pub") {
 		t.Errorf("CheckFS checks an unused key file: %v", err)
 	}
 	if a, _, err := c.Authenticator(); err != nil || a.Len() != 0 {
@@ -1307,7 +1307,7 @@ access = { ok = "full" }
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	warns, unavailable, err := c.CheckFSReload(nil)
+	warns, unavailable, err := c.CheckFSReload(nil, nil)
 	if err != nil {
 		t.Fatalf("CheckFSReload: %v", err)
 	}
@@ -1368,7 +1368,7 @@ output = "{dir}/safe/audit.jsonl"
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	_, err = c.CheckFS()
+	_, err = c.CheckFS(nil)
 	if err == nil {
 		t.Fatal("CheckFS accepted trusted files inside mounts")
 	}
@@ -1388,7 +1388,7 @@ output = "{dir}/safe/audit.jsonl"
 	c.Mounts["home"].ReadOnly = true
 	c.Mounts["rw"].ReadOnly = true
 	c.Server.HostKeys = []string{filepath.Join(dir, "host_key")}
-	warns, err := c.CheckFS()
+	warns, err := c.CheckFS(nil)
 	if err != nil {
 		t.Fatalf("read-only mounts with public files: %v", err)
 	}
@@ -1401,7 +1401,7 @@ output = "{dir}/safe/audit.jsonl"
 	zero.AnyUser = &ZeroConfigUser{AuthorizedKeysFile: filepath.Join(dir, "rw", "keys", "bob.pub")}
 	zero.Server.HostKeys = []string{filepath.Join(t.TempDir(), "host_key")}
 	zero.Server.HostKeyAutoGenerate = true
-	if _, err := zero.CheckFS(); err == nil || !strings.Contains(err.Error(), "--dir home: covers the authorized_keys file") {
+	if _, err := zero.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "--dir home: covers the authorized_keys file") {
 		t.Errorf("zero-config serving its own authorized_keys: %v", err)
 	}
 }
@@ -1433,16 +1433,16 @@ access = { data = "read" }
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	if _, _, err := c.CheckFSReload(nil); err != nil {
+	if _, _, err := c.CheckFSReload(nil, nil); err != nil {
 		t.Fatalf("a key file in a read-only mount: %v", err)
 	}
 	live := []LiveMount{{Name: "data", Path: filepath.Join(dir, "data")}}
-	_, _, err = c.CheckFSReload(live)
+	_, _, err = c.CheckFSReload(live, nil)
 	if err == nil || !strings.Contains(err.Error(), `mount "data" of open connections: covers the authorized_keys file of bob`) {
 		t.Errorf("a key file in a mount open connections can still write: %v", err)
 	}
 	live[0].ReadOnly = true
-	if _, _, err := c.CheckFSReload(live); err != nil {
+	if _, _, err := c.CheckFSReload(live, nil); err != nil {
 		t.Errorf("the same read-only mount: %v", err)
 	}
 }
@@ -1662,13 +1662,13 @@ read_only = true
 	next := "covers a host key (" + filepath.Join(dir, "keys", "host_key.next") + "): clients could read it"
 	cert := "covers a host certificate (" + filepath.Join(dir, "keys", "host_key-cert.pub") + "): clients could change it"
 	old := filepath.Join(dir, "keys", "host_key.old") + ": permissions 0644 are too open"
-	_, err = c.CheckFS()
+	_, err = c.CheckFS(nil)
 	for _, want := range []string{next, cert, old} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckFS() = %v, want %q", err, want)
 		}
 	}
-	_, _, err = c.CheckFSReload(nil)
+	_, _, err = c.CheckFSReload(nil, nil)
 	for _, want := range []string{next, cert} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckFSReload() = %v, want %q", err, want)

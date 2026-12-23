@@ -165,6 +165,59 @@ create = ` + map[bool]string{true: "true", false: "false"}[s.homesCreate] + `
 	}
 }
 
+// TestLandlockReloadSilentDisk: a mount whose disk does not answer is not
+// looked at for the ruleset either: it stays as it was. A new one is left
+// out, and named in restart_required only once its disk answers.
+func TestLandlockReloadSilentDisk(t *testing.T) {
+	t.Parallel()
+	if serveChild(t) {
+		return
+	}
+	base := t.TempDir()
+	alice := newSigner(t)
+	files(t, base, map[string]string{"srv/inbox/f": "inbox", "nas/f": "nas", "new/": ""})
+	nas := filepath.Join(base, "nas")
+	path := filepath.Join(base, "config.toml")
+	write := func(access, mounts string) {
+		cfg := minimalConfig(base, alice, "[mounts.nas]\npath = \""+nas+"\"\n"+mounts)
+		writeFile(t, path, strings.Replace(cfg, `inbox = "full"`, `inbox = "full", nas = "full"`+access, 1))
+	}
+	write("", "")
+	sb := startSandboxed(t, sandboxOpts{args: []string{"--config", path}})
+
+	sb.allowed(t, "hang nas")
+	sb.allowed(t, "hang new")
+	// Whoever looked at it would find a link to where no rule leads.
+	if err := os.Rename(nas, nas+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "new"), nas); err != nil {
+		t.Fatal(err)
+	}
+	write(`, new = "full"`, "[mounts.new]\npath = \""+filepath.Join(base, "new")+"\"\n")
+	if ev := sb.reload(t, sb.audit); ev["result"] != "ok" || ev["restart_required"] != nil {
+		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
+	}
+	if want := "mounts.nas.path: " + nas + " does not answer; the mount stays as it was"; !strings.Contains(sb.logs(), want) {
+		t.Errorf("no %q in\n%s", want, sb.logs())
+	}
+	c := sftpClient(t, sb.addr, "alice", alice)
+	if got := getFile(t, c, "/nas/f"); got != "nas" {
+		t.Errorf("read %q", got)
+	}
+	c.Close()
+
+	sb.allowed(t, "answer new")
+	waitUntil(t, "the new mount is looked at", func() bool { return len(events(t, sb.audit(), "server.reload")) == 2 })
+	if ev := events(t, sb.audit(), "server.reload")[1]; ev["result"] != "ok" || ev["restart_required"] != "mounts.new.path" {
+		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
+	}
+	sb.allowed(t, "answer nas")
+	if code := sb.stop(t); code != exitOK {
+		t.Errorf("exit %d", code)
+	}
+}
+
 // TestLandlockSharedFiles: files in directories that hold other files get
 // rules of their own. Nothing else in such a directory can be read: an
 // unnamed file next to the include files, in a subdirectory of users.d or

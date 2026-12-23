@@ -66,7 +66,7 @@ access = { ro = "full", rw = "full", home = "full", new = "full", readonly = "re
 		"mounts.ro.path: " + d + "/ro is on a read-only file system; uploads will fail (under systemd: add it to ReadWritePaths=, docs/install.md)",
 	}
 
-	warns, err := c.CheckFS()
+	warns, err := c.CheckFS(nil)
 	if err != nil {
 		t.Fatalf("CheckFS: %v", err)
 	}
@@ -84,7 +84,7 @@ access = { ro = "full", rw = "full", home = "full", new = "full", readonly = "re
 		}
 	}
 
-	warns, unavailable, err := c.CheckFSReload(nil)
+	warns, unavailable, err := c.CheckFSReload(nil, nil)
 	if err != nil || len(unavailable) != 0 {
 		t.Fatalf("CheckFSReload: %v, unavailable %q", err, unavailable)
 	}
@@ -94,7 +94,7 @@ access = { ro = "full", rw = "full", home = "full", new = "full", readonly = "re
 
 	// A statfs that fails says nothing.
 	readOnlyFS = func(string) (bool, error) { return true, os.ErrPermission }
-	warns, err = c.CheckFS()
+	warns, err = c.CheckFS(nil)
 	if err != nil || len(readOnlyWarnings(warns)) != 0 {
 		t.Errorf("CheckFS with a failing statfs = %q, %v", warns, err)
 	}

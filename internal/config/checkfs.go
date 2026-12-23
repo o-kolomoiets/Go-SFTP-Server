@@ -19,10 +19,20 @@ import (
 
 // CheckFS checks the environment the configuration refers to: mount
 // directories, host keys, authorized_keys files and the permissions of every
-// file gosftpd trusts (ROADMAP §6.5). Call it after Validate.
-func (c *Config) CheckFS() (warnings []string, err error) {
-	warnings, _, err = c.checkFS(false, nil)
+// file gosftpd trusts (ROADMAP §6.5). A mount whose disk does not answer
+// disks is an error. Call it after Validate.
+func (c *Config) CheckFS(disks *Disks) (warnings []string, err error) {
+	warnings, _, err = c.checkFS(false, nil, disks.Silent(c.MountPaths()))
 	return warnings, err
+}
+
+// MountPaths returns the paths of all mounts.
+func (c *Config) MountPaths() []string {
+	paths := make([]string, 0, len(c.Mounts))
+	for _, name := range sortedKeys(c.Mounts) {
+		paths = append(paths, c.Mounts[name].Path)
+	}
+	return paths
 }
 
 // LiveMount is a mount that connections of an earlier configuration still
@@ -41,11 +51,14 @@ type LiveMount struct {
 // is not mounted, say) does not block the rest of the reload; its users
 // find it unavailable. Trusted files are also checked against live: the
 // mounts that open connections still use, since they may still write them.
-func (c *Config) CheckFSReload(live []LiveMount) (warnings, unavailable []string, err error) {
-	return c.checkFS(true, live)
+// silent are the mount paths, of live too, whose disk does not answer
+// (Disks): they are not looked at, and the mount table keeps such a mount
+// or leaves it out.
+func (c *Config) CheckFSReload(live []LiveMount, silent []string) (warnings, unavailable []string, err error) {
+	return c.checkFS(true, live, silent)
 }
 
-func (c *Config) checkFS(reload bool, live []LiveMount) (warnings, unavailable []string, err error) {
+func (c *Config) checkFS(reload bool, live []LiveMount, silent []string) (warnings, unavailable []string, err error) {
 	p := &problems{}
 	for _, f := range c.Files {
 		fi, err := os.Stat(f)
@@ -71,27 +84,32 @@ func (c *Config) checkFS(reload bool, live []LiveMount) (warnings, unavailable [
 			p.warnf(f.What+" "+f.Path, "readable by all users, and it holds passwords or their hashes; let only gosftpd's group read it: chown root:%d and chmod 0640 the file (for a bind mount, the host file)", os.Getegid())
 		}
 	}
-	unavailable = c.checkMounts(p, reload)
+	unavailable = c.checkMounts(p, reload, silent)
 	if !reload {
 		c.checkHostKeys(p)
 		c.checkUsers(p)
 		c.checkHooks(p) // on reload, cli keeps or leaves out a hook instead
 	}
 	c.checkAudit(p)
-	c.checkTrusted(p, live)
+	c.checkTrusted(p, live, silent)
 	warnings, err = p.result()
 	return warnings, unavailable, err
 }
 
 // checkMounts checks every mount directory. With reload, a mount's errors
 // are warnings and the mount is returned as unavailable.
-func (c *Config) checkMounts(p *problems, reload bool) (unavailable []string) {
+func (c *Config) checkMounts(p *problems, reload bool, silent []string) (unavailable []string) {
 	for _, name := range sortedKeys(c.Mounts) {
 		if slices.Contains(c.Unavailable, name) {
 			continue
 		}
 		mp := &problems{}
-		c.checkMount(mp, name)
+		switch path := c.Mounts[name].Path; {
+		case !slices.Contains(silent, path):
+			c.checkMount(mp, name)
+		case !reload:
+			mp.errorf(c.mountKey(name), "%s", vfs.NoAnswer(hostDir(path)))
+		}
 		p.warns = append(p.warns, mp.warns...)
 		switch {
 		case len(mp.errs) == 0:
@@ -108,15 +126,8 @@ func (c *Config) checkMounts(p *problems, reload bool) (unavailable []string) {
 }
 
 func (c *Config) checkMount(p *problems, name string) {
-	m := c.Mounts[name]
-	k := key("mounts", name, "path")
-	if c.Atmoz {
-		k = AtmozKey(m)
-	}
-	dir := m.Path
-	if filepath.Base(dir) == vfs.UserPlaceholder {
-		dir = filepath.Dir(dir)
-	}
+	m, k := c.Mounts[name], c.mountKey(name)
+	dir := hostDir(m.Path)
 	fi, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && m.Create:
@@ -144,6 +155,17 @@ func (c *Config) checkMount(p *problems, name string) {
 	if !m.ReadOnly {
 		warnReadOnlyFS(p, k, m.Path, dir)
 	}
+}
+
+// mountKey names a mount in messages.
+func (c *Config) mountKey(name string) string {
+	switch {
+	case c.AnyUser != nil:
+		return "--dir " + name
+	case c.Atmoz:
+		return AtmozKey(c.Mounts[name])
+	}
+	return key("mounts", name, "path")
 }
 
 // readOnlyFS reports whether a path lies on a file system mounted
@@ -181,7 +203,7 @@ func existingAncestor(dir string) string {
 // configuration files, which can hold password hashes, must not be in any
 // mount, since clients could read them. live are mounts of earlier
 // configurations that open connections still use.
-func (c *Config) checkTrusted(p *problems, live []LiveMount) {
+func (c *Config) checkTrusted(p *problems, live []LiveMount, silent []string) {
 	type trusted struct {
 		path, what string
 		secret     bool // refused in read-only mounts too
@@ -235,14 +257,7 @@ func (c *Config) checkTrusted(p *problems, live []LiveMount) {
 	}
 	var mounts []mount
 	for _, name := range sortedKeys(c.Mounts) {
-		k := key("mounts", name, "path")
-		switch {
-		case c.AnyUser != nil:
-			k = "--dir " + name
-		case c.Atmoz:
-			k = AtmozKey(c.Mounts[name])
-		}
-		mounts = append(mounts, mount{k, c.Mounts[name].Path, c.Mounts[name].ReadOnly})
+		mounts = append(mounts, mount{c.mountKey(name), c.Mounts[name].Path, c.Mounts[name].ReadOnly})
 	}
 	for _, l := range live {
 		same := slices.ContainsFunc(mounts, func(m mount) bool { return m.path == l.Path && m.readOnly == l.ReadOnly })
@@ -252,8 +267,12 @@ func (c *Config) checkTrusted(p *problems, live []LiveMount) {
 	}
 	mi := readMountInfo()
 	for _, m := range mounts {
+		inside := func(file string) bool { return insideMount(file, m.path, mi) }
+		if slices.Contains(silent, m.path) { // by its path only
+			inside = func(file string) bool { return vfs.PathsOverlap(file, m.path) }
+		}
 		for _, f := range files {
-			if !insideMount(f.path, m.path, mi) {
+			if !inside(f.path) {
 				continue
 			}
 			switch {
@@ -275,16 +294,12 @@ func insideMount(file, mountPath string, mi mountInfo) bool {
 	if vfs.PathsOverlap(file, mountPath) {
 		return true
 	}
-	dir := mountPath
-	if filepath.Base(dir) == vfs.UserPlaceholder {
-		dir = filepath.Dir(dir)
-	}
 	rf, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		rf, err = filepath.EvalSymlinks(filepath.Dir(file)) // a file still to be created
 		rf = filepath.Join(rf, filepath.Base(file))
 	}
-	rd, derr := filepath.EvalSymlinks(dir)
+	rd, derr := filepath.EvalSymlinks(hostDir(mountPath))
 	if err != nil || derr != nil {
 		return false
 	}

@@ -83,6 +83,8 @@ func needLandlock(t *testing.T) {
 //	list PATH      list a directory
 //	pid            the child's process ID, for nsenter
 //	rootread NAME  read a file through the os.Root opened before serving
+//	hang NAME      the disk of the directories with this name does not answer
+//	answer NAME    it does again
 //	stop           stop serving; the answer is "exit CODE"
 //
 // A file command answers "ok" or the error.
@@ -131,7 +133,8 @@ func serveChild(t *testing.T) bool {
 		reply("ok")
 	}
 	hup := make(chan os.Signal, 1)
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), hupKey{}, (<-chan os.Signal)(hup)))
+	disks := newHungDisks()
+	ctx, cancel := context.WithCancel(disks.in(context.WithValue(t.Context(), hupKey{}, (<-chan os.Signal)(hup))))
 	defer cancel()
 	done := make(chan int, 1)
 	go func() { done <- run(ctx, append([]string{"serve", "--allow-root"}, args...), os.Stdout, os.Stderr) }()
@@ -175,6 +178,12 @@ func serveChild(t *testing.T) bool {
 		case "rootread":
 			_, err := before.ReadFile(arg)
 			result(err)
+		case "hang":
+			disks.hang(arg)
+			reply("ok")
+		case "answer":
+			disks.answer(arg)
+			reply("ok")
 		case "stop":
 			cancel()
 			reply("exit " + strconv.Itoa(<-done))
@@ -512,27 +521,6 @@ func canLogIn(addr, user string, key ssh.Signer) bool {
 		c.Close()
 	}
 	return err == nil
-}
-
-// files writes a tree below base: a name ending in / is a directory, any
-// other a 0600 file with its content. Directories are 0700.
-func files(t *testing.T, base string, tree map[string]string) {
-	t.Helper()
-	for name, data := range tree {
-		path := filepath.Join(base, filepath.FromSlash(name))
-		dir := path
-		if !strings.HasSuffix(name, "/") {
-			dir = filepath.Dir(path)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasSuffix(name, "/") {
-			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 }
 
 // dropCaches makes the kernel reclaim dentries, through sudo -n; it

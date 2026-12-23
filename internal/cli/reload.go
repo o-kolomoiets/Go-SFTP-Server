@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/spf13/pflag"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
@@ -47,6 +48,11 @@ type running struct {
 	// noReload, if set, says why SIGHUP is only logged: serve --ephemeral
 	// (ADR 0012).
 	noReload string
+	// disks tells a reload which disks not to look at; again gets a value
+	// when one of them answers whose mount the last reload had to leave
+	// out.
+	disks *config.Disks
+	again chan struct{}
 
 	mu     sync.Mutex // serializes reloads; guards the fields below
 	c      *config.Config
@@ -60,6 +66,7 @@ type running struct {
 	// secret of a hook whose secret file cannot be used.
 	hookSpecs map[string]hooks.Spec
 	reloaded  chan struct{}
+	stopAwait context.CancelFunc // ends what the last awaitDisks waits for
 }
 
 // Reasons a reload fails, for the server.reload event.
@@ -69,18 +76,27 @@ const (
 	reloadAuditOutput = "audit_output" // a new audit.output cannot be opened
 )
 
-// hupKey carries a channel that triggers reloads instead of SIGHUP (tests).
-type hupKey struct{}
+// hupKey carries a channel that triggers reloads instead of SIGHUP, and
+// disksKey the *config.Disks to use (tests).
+type (
+	hupKey   struct{}
+	disksKey struct{}
+)
 
-// reloadLoop reloads on every value from hup until ctx is done. A signal
-// that arrives during a reload triggers one more (hup has a buffer of one).
-// With noReload it only logs the signal.
+// diskPatience is how long a reload waits for the disks of its mounts to
+// answer. It may be what takes access away from somebody.
+const diskPatience = 5 * time.Second
+
+// reloadLoop reloads on every value from hup, and on one from r.again,
+// until ctx is done. A signal that arrives during a reload triggers one
+// more (hup has a buffer of one). With noReload it only logs the signal.
 func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-hup:
+		case <-r.again:
 		}
 		if r.noReload != "" {
 			r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
@@ -170,9 +186,17 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	for _, k := range restart {
 		r.log.WarnContext(ctx, "this setting changes only at restart; the running value stays", "key", k)
 	}
+	// From here on nothing looks at a disk that does not answer: the
+	// reload would hang with it.
+	live := r.liveMounts()
+	paths := c.MountPaths()
+	for _, m := range live {
+		paths = append(paths, m.Path)
+	}
+	silent := r.disks.Silent(paths)
 	// Under Landlock, before the file checks too: what the rules applied
 	// at start do not cover keeps its running value or is left out.
-	ll := r.checkLandlock(ctx, c)
+	ll := r.checkLandlock(ctx, c, silent)
 	restart = append(restart, ll.restart...)
 	// Revocation does not wait for host key files (ADR 0008): with a host
 	// key that cannot be used, the running host keys stay, and the file
@@ -193,7 +217,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		return nil, 0, reloadConfig, err
 	}
 	staleHooks += ll.staleHooks
-	warns, unavailable, err := c.CheckFSReload(r.liveMounts())
+	warns, unavailable, err := c.CheckFSReload(live, silent)
 	warn(warns)
 	if err != nil {
 		return nil, 0, reloadConfig, problemsError{c.File, err}
@@ -217,7 +241,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		return nil, 0, reloadConfig, err
 	}
 	specs = slices.DeleteFunc(specs, func(s vfs.MountSpec) bool { return slices.Contains(unavailable, s.Name) })
-	mounts, mountWarns, err := r.mounts.Reload(specs, vfs.Options{Flatten: c.Defaults.Flatten, Unavailable: unavailable})
+	mounts, mountWarns, err := r.mounts.Reload(specs, vfs.Options{Flatten: c.Defaults.Flatten, Unavailable: unavailable, Silent: silent})
 	if err != nil {
 		return nil, 0, reloadMounts, err
 	}
@@ -245,7 +269,8 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		r.al.Probe() // a new file may end a failure at once
 	}
 	r.level.Set(level)
-	r.metrics.SetMountsUnavailable(len(unavailable))
+	r.metrics.SetMountsUnavailable(len(unavailable) + len(mountWarns))
+	r.awaitDisks(ctx, mounts, specs, silent)
 	// Mounts whose directory changed; under Landlock such a mount is left
 	// out as unavailable instead (checkLandlock).
 	for _, name := range mounts.Reopened() {
@@ -266,6 +291,35 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	default:
 	}
 	return restart, disconnected, "", nil
+}
+
+// awaitDisks has the mounts that a reload left out, because their disk did
+// not answer, looked at again once it does; those of the reload before no
+// longer count.
+func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs.MountSpec, silent []string) {
+	if r.stopAwait != nil {
+		r.stopAwait()
+	}
+	ctx, r.stopAwait = context.WithCancel(ctx)
+	for _, s := range specs {
+		switch {
+		case !slices.Contains(silent, s.Path):
+		case mounts.Mount(s.Name) != nil:
+			r.log.WarnContext(ctx, "configuration", "detail", toml.Key{"mounts", s.Name, "path"}.String()+": "+s.Path+" does not answer; the mount stays as it was")
+		default:
+			go func() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-r.disks.Answer(s.Path):
+				}
+				select {
+				case r.again <- struct{}{}:
+				default: // a reload is due anyway
+				}
+			}()
+		}
+	}
 }
 
 // liveMounts returns the mounts of the tables that connections still use;

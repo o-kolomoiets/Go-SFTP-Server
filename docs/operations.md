@@ -33,7 +33,8 @@ binary: that takes a restart ([Upgrades](#upgrades)).
 Check first: a reload that fails changes nothing, and says so only in the
 places below. `config validate --check-fs` is stricter about mounts than a
 reload: a mount that fails its checks (a missing directory, a disk that is
-not mounted under `require_mountpoint`) is an error there, while a reload
+not mounted under `require_mountpoint`, one [that does not
+answer](#a-disk-that-does-not-answer)) is an error there, while a reload
 serves without that mount until a later reload finds it usable.
 
 `systemctl reload` succeeds even when the reload failed
@@ -137,6 +138,9 @@ systemd for `shutdown_timeout` + 10 s when it stops (`EXTEND_TIMEOUT_USEC`),
 so a larger `shutdown_timeout` needs no change to the unit.
 `KillMode=mixed` sends SIGTERM to gosftpd only; running exec hooks are
 killed once it has exited.
+
+A disk that hangs can make a stop take 2 seconds longer ([A disk that does
+not answer](#a-disk-that-does-not-answer)).
 
 A second SIGTERM ends the wait: gosftpd closes the connections at once, as
 at the end of `shutdown_timeout`, ends running hooks and writes
@@ -521,6 +525,43 @@ behaves differently; see
   the start ([install.md](install.md#a-data-disk-mounted-later)).
 - On a small disk, mind `min_free_space` (1 GiB by default): with less
   free space, every upload is refused.
+
+## A disk that does not answer
+
+A network disk whose server is gone (NFS with its default `hard` option),
+or a disk that fails, does not give an error: every call that looks at it
+waits, for minutes or for ever, and nothing can end it. gosftpd does not
+let such a disk hold up the rest:
+
+- **Transfers and listings** on it hang until it answers again; other
+  sessions go on. A connection that waits for the disk keeps its place in
+  `max_connections` and `max_connections_per_ip`, also once its client has
+  gone, so a client that tries again and again is refused in the end, for
+  every mount.
+- **A reload** waits 5 seconds for the disks of all mounts together. A
+  mount whose disk is silent then stays as it was, with its new settings,
+  and the log says "mounts.NAME.path: PATH does not answer; the mount stays
+  as it was". One that the reload adds or moves to such a disk is left out
+  ("mount unavailable"; it counts in `gosftpd_mounts_unavailable`), and
+  gosftpd reloads once more by itself when the disk answers. Everything
+  else applies: a user you disable is out, also while the disk hangs. Until
+  the disk answers, the checks that need to look at it (that no key or
+  configuration file lies in the mount) go by its path alone.
+- **A stop** waits `shutdown_timeout` as always, then 2 seconds for the
+  connections it has closed. Those that the disk still holds up have no
+  `session.end` or `fs.upload` event, and the log says "closed connections
+  wait for a disk that does not answer; stopping without them". The process
+  ends all the same, unless the kernel does not let it: a call in an
+  uninterruptible wait (state `D` in `ps`) keeps it, also after SIGKILL,
+  until the disk answers.
+- **A start** and `config validate --check-fs` wait 30 seconds, then fail
+  with "mounts.NAME.path: PATH does not answer: its disk hangs, or the
+  server that has it is gone" and exit status 2. To start without the
+  disk, take its mount out of the configuration.
+
+Get the disk back, or give it up: `sudo umount -f PATH` (NFS), or `sudo
+umount -l PATH`, which only detaches it. What waits for a detached disk
+goes on waiting; a restart of gosftpd ends that.
 
 ## Memory and the garbage collector
 

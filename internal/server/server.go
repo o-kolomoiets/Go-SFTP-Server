@@ -448,11 +448,16 @@ func (s *Server) admitClient(conn net.Conn, adm *admission) string {
 	return adm.addSource(auth.SourceKey(ip))
 }
 
+// stuckTimeout is how long Shutdown waits for connections to end that it
+// has closed. Only a disk that does not answer takes them longer.
+const stuckTimeout = 2 * time.Second
+
 // Shutdown waits for the connections whose client has signed in to finish;
-// when ctx expires it closes the remaining ones and returns ctx.Err().
-// Those still signing in it closes at once, and refuses who signs in all
-// the same: whatever they began now would be cut at the end of ctx. Call it
-// after Serve has returned.
+// when ctx expires it closes the remaining ones and returns ctx.Err(),
+// without those that a disk that does not answer holds up. Those still
+// signing in it closes at once, and refuses who signs in all the same:
+// whatever they began now would be cut at the end of ctx. Call it after
+// Serve has returned.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.draining = true
@@ -474,7 +479,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = c.Close()
 	}
 	s.mu.Unlock()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(stuckTimeout):
+		s.mu.Lock()
+		s.log.WarnContext(ctx, "closed connections wait for a disk that does not answer; stopping without them", "count", len(s.conns))
+		s.mu.Unlock()
+	}
 	return ctx.Err()
 }
 

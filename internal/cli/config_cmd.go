@@ -49,7 +49,11 @@ files that need a restart once they are replaced by rename.`,
 				return err
 			}
 			applyEnv(c, os.Getenv)
-			warns, err := checkConfig(c, checkFS)
+			var disks *config.Disks
+			if checkFS {
+				disks = &config.Disks{Patience: startPatience}
+			}
+			warns, err := checkConfig(c, disks)
 			if err == nil && checkFS {
 				var keyWarns []string
 				_, keyWarns, err = c.Authenticator()
@@ -115,7 +119,7 @@ one.`,
 				return err
 			}
 			applyEnv(c, os.Getenv)
-			if _, err := checkConfig(c, false); err != nil {
+			if _, err := checkConfig(c, nil); err != nil {
 				return err
 			}
 			if asJSON {

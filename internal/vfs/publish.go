@@ -4,6 +4,7 @@ package vfs
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -361,8 +362,8 @@ func (t *Table) writingFile(fi os.FileInfo) bool {
 // CleanTemp removes temporary upload files older than TempMaxAge from every
 // writable mount (for a home mount, from every user's directory), except
 // those an open upload still writes. It returns how many it removed.
-// Directories it cannot read are skipped.
-func (t *Table) CleanTemp() int {
+// Directories it cannot read are skipped. It stops when ctx is done.
+func (t *Table) CleanTemp(ctx context.Context) int {
 	removed := 0
 	cutoff := time.Now().Add(-TempMaxAge)
 	for _, m := range t.mounts {
@@ -370,6 +371,9 @@ func (t *Table) CleanTemp() int {
 			continue
 		}
 		_ = fs.WalkDir(m.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
 			if err != nil || d.IsDir() || !isTempName(d.Name()) || !strings.HasSuffix(d.Name(), tempSuffix) {
 				return nil //nolint:nilerr // skip what cannot be read
 			}

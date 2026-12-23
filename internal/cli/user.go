@@ -213,7 +213,7 @@ func writeUser(out, errOut io.Writer, name, block string, o userAddOptions) erro
 	u.From = path
 	c.Users[name] = u
 	c.Files = append(c.Files, path)
-	warns, err := checkConfig(c, false)
+	warns, err := checkConfig(c, nil)
 	if err != nil {
 		return err
 	}
@@ -390,7 +390,7 @@ func setUser(in io.Reader, out, errOut io.Writer, name string, o userSetOptions)
 	next := users[name]
 	next.From = u.From
 	c.Users[name] = next
-	warns, err := checkConfig(c, false)
+	warns, err := checkConfig(c, nil)
 	if err != nil {
 		return err
 	}

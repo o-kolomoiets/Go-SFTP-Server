@@ -78,6 +78,36 @@ flattened single mount is not flattened while another is unavailable, so an
 upload meant for `/disk/x` cannot land in another mount). At start, these
 are still errors.
 
+**Disks that do not answer** (added 2026-12-23, review finding). A system
+call on a disk whose server is gone waits, and nothing can end it. A reload
+looks at the directory of every mount, so one silent disk held up every
+reload, and with it every revocation, and the stop, which waits for the
+reload in progress.
+
+- So before a reload touches a mount it asks all mount directories at once,
+  each in a goroutine of its own, and waits at most 5 seconds for them
+  together. The time counts from when a disk was first asked: while it stays
+  silent, later reloads do not wait for it again, and it has one goroutine,
+  not one per reload.
+- A silent mount whose directory the running table has open keeps it, and
+  gets its new options: a permission taken away must not wait for the disk.
+  One that is not open is unavailable. Neither its checks nor the open are
+  tried. gosftpd reloads once more when the disk of a mount it left out
+  answers; nobody else would tell it.
+- "Trusted files outside mounts" compares a silent mount by its path alone,
+  without following links or bind mounts. Refusing the reload would keep the
+  old configuration, and with it the logins it was to revoke.
+- A start and `config validate --check-fs` wait 30 seconds, then fail: a
+  network disk may still be coming up, and at a start there is nothing
+  running to protect.
+- A stop goes on 2 seconds after it closed the connections, without those a
+  disk holds up: they have no `session.end`. Waiting for them left the end to
+  systemd's SIGKILL, and then `server.stop` was missing too.
+
+A request of a client on such a disk is not given up: it holds its
+goroutine, and the connection its place in the limits, until the disk
+answers. A time limit on every request would cut slow disks that work.
+
 **State that outlives snapshots** is changed in place:
 
 | State | On reload |

@@ -5,7 +5,9 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -179,5 +181,26 @@ func TestLoginAfterShutdownBegan(t *testing.T) {
 	within(t, served, "ServeConn")
 	if b, err := io.ReadAll(conn); err != nil || len(b) > 0 {
 		t.Errorf("a connection after the stop began got %q, %v", b, err)
+	}
+}
+
+// A connection held up by a disk that does not answer, which nothing can
+// end, delays a stop only a little.
+func TestShutdownHeldUp(t *testing.T) {
+	t.Parallel()
+
+	var log syncBuffer
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) }})
+	e.srv.wg.Add(1) // a handler in a call that does not return
+	defer e.srv.wg.Done()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.srv.Shutdown(ctx) }()
+	if err := within(t, stopped, "Shutdown"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Shutdown() = %v", err)
+	}
+	if want := "closed connections wait for a disk that does not answer; stopping without them"; !strings.Contains(log.String(), want) {
+		t.Errorf("no %q in the log:\n%s", want, log.String())
 	}
 }

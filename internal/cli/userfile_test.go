@@ -76,7 +76,7 @@ func TestUserAddWrite(t *testing.T) {
 	if _, err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.CheckFS(); err != nil {
+	if _, err := c.CheckFS(nil); err != nil {
 		t.Errorf("CheckFS refuses the written file: %v", err)
 	}
 	u := c.Users["partner"]

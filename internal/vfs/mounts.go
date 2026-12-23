@@ -321,6 +321,11 @@ type Options struct {
 	// finds it unavailable, as a missing home, and the other mounts keep
 	// their paths.
 	Unavailable []string
+	// Silent are the paths of mounts whose disk does not answer: a call
+	// that looks at it would hang. Reload keeps the directory that the
+	// table has open at such a path, and leaves the mount out as
+	// unavailable when it has none. Open does not know them.
+	Silent []string
 	// AllowEmpty allows a table without mounts: in atmoz mode a user
 	// without directories logs in to an empty read-only root (ADR 0012).
 	AllowEmpty bool
@@ -439,7 +444,7 @@ type registry struct {
 // holds the one reference to the table; Close drops it.
 func Open(specs []MountSpec, opts Options) (*Table, error) {
 	reg := &registry{users: map[string]*userState{}, now: time.Now, dirs: map[string]*dir{}}
-	t, _, err := open(specs, opts, reg, false)
+	t, _, err := open(specs, opts, reg, nil)
 	return t, err
 }
 
@@ -451,7 +456,7 @@ func Open(specs []MountSpec, opts Options) (*Table, error) {
 // sessions started on it keep their mounts until they end. The caller must
 // hold a reference to t.
 func (t *Table) Reload(specs []MountSpec, opts Options) (*Table, []error, error) {
-	next, warns, err := open(specs, opts, t.registry, true)
+	next, warns, err := open(specs, opts, t.registry, t)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -474,7 +479,8 @@ func sameDir(a, b *os.Root) bool {
 	return err == nil && os.SameFile(afi, bfi)
 }
 
-func open(specs []MountSpec, opts Options, reg *registry, reload bool) (*Table, []error, error) {
+// open opens a table; prev is the one before it at a reload, else nil.
+func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (*Table, []error, error) {
 	if len(specs)+len(opts.Unavailable) == 0 && !opts.AllowEmpty {
 		return nil, nil, errors.New("no directories to serve")
 	}
@@ -499,9 +505,13 @@ func open(specs []MountSpec, opts Options, reg *registry, reload bool) (*Table, 
 			t.missing[s.Name] = missingMount{err: ErrUnavailable, display: s.Display}
 			continue
 		}
-		m, err := t.openMount(s)
+		var kept *Table
+		if slices.Contains(opts.Silent, s.Path) {
+			kept = prev
+		}
+		m, err := t.openMount(s, kept)
 		switch {
-		case err != nil && !reload:
+		case err != nil && prev == nil:
 			_ = t.Close()
 			return nil, nil, fmt.Errorf("mount %q: %w", s.Name, err)
 		case err != nil:
@@ -516,7 +526,14 @@ func open(specs []MountSpec, opts Options, reg *registry, reload bool) (*Table, 
 	return t, warns, nil
 }
 
-func (t *Table) openMount(s MountSpec) (*Mount, error) {
+// NoAnswer says that the disk of the directory dir does not answer.
+func NoAnswer(dir string) string {
+	return dir + " does not answer: its disk hangs, or the server that has it is gone"
+}
+
+// openMount opens the directory of s. When its disk does not answer, kept is
+// the table that has it open: m gets that directory, which is not looked at.
+func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 	m := &Mount{
 		name:     s.Name,
 		display:  s.Display,
@@ -529,6 +546,17 @@ func (t *Table) openMount(s MountSpec) (*Mount, error) {
 	path := filepath.Clean(s.Path)
 	if m.home {
 		path = filepath.Dir(path)
+	}
+	if kept != nil {
+		i := slices.IndexFunc(kept.mounts, func(o *Mount) bool { return o.dir.path == path && o.home == m.home })
+		if i < 0 {
+			return nil, errors.New(NoAnswer(path))
+		}
+		m.dir, m.root = kept.mounts[i].dir, kept.mounts[i].root
+		t.dmu.Lock()
+		m.dir.refs++
+		t.dmu.Unlock()
+		return m, nil
 	}
 	if d := t.share(path, m.home); d != nil {
 		m.dir, m.root = d, d.root

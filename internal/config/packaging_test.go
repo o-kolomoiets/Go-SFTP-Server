@@ -159,7 +159,7 @@ func TestPackagedConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if warns, err := c.CheckFS(); err != nil {
+	if warns, err := c.CheckFS(nil); err != nil {
 		t.Errorf("CheckFS: %v (warnings %q)", err, warns)
 	}
 }

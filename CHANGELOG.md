@@ -192,6 +192,18 @@ RSA host key, a monitor that keeps connections open, or a script that runs
 
 ### Fixed
 
+- A mount whose disk does not answer, such as an NFS share whose server is
+  gone, held up a reload, a start and a stop for as long as the disk was
+  silent: a user you had disabled stayed connected, and only SIGKILL ended
+  gosftpd. Now a reload gives the disks 5 seconds, leaves such a mount as it
+  is and applies everything else; a new mount on such a disk is left out and
+  served once the disk answers. A stop goes on without the connections that
+  the disk holds up, 2 seconds after it closed them. A start and `gosftpd
+  config validate --check-fs` fail after 30 seconds and name the mount
+  ([docs/operations.md](docs/operations.md#a-disk-that-does-not-answer)).
+- `gosftpd_mounts_unavailable` did not count a mount that a reload had to
+  leave out because its directory, though it passed the checks, could not be
+  opened.
 - With the audit log on stdout, the default, the next event killed the
   server once the program reading its stdout had gone, as after `gosftpd
   serve … | head`. Now writing the event fails, and `audit.on_error` says

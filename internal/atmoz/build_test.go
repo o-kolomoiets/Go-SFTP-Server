@@ -68,7 +68,7 @@ func validate(t *testing.T, c *config.Config) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fsWarns, err := c.CheckFS()
+	fsWarns, err := c.CheckFS(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestBuildTrustedFilesOutsideMounts(t *testing.T) {
 	if _, err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := c.CheckFS()
+	_, err := c.CheckFS(nil)
 	if want := "atmoz directory " + upload + ": covers a key file of foo (" + filepath.Join(keys, "id.pub") + "): clients could change it"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("CheckFS: %v, want %q", err, want)
 	}
@@ -399,7 +399,7 @@ func TestBuildTrustedFilesOutsideMounts(t *testing.T) {
 	if _, err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.CheckFS()
+	_, err = c.CheckFS(nil)
 	if want := "atmoz directory " + filepath.Join(home, "bar", "docs") + ": covers the atmoz users file (" + file + "): clients could read it"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("CheckFS: %v, want %q", err, want)
 	}

@@ -443,15 +443,19 @@ func (e problemsError) Error() string {
 
 func (e problemsError) Unwrap() error { return e.err }
 
-// checkConfig validates c (and the filesystem with checkFS) and returns the
-// warnings.
-func checkConfig(c *config.Config, checkFS bool) ([]string, error) {
+// startPatience is how long a start waits for the disks of its mounts. A
+// network disk may have to wake up first.
+const startPatience = 30 * time.Second
+
+// checkConfig validates c, with disks also against the file system, and
+// returns the warnings.
+func checkConfig(c *config.Config, disks *config.Disks) ([]string, error) {
 	warns, err := c.Validate()
 	if err != nil {
 		return warns, configError{problemsError{c.File, err}}
 	}
-	if checkFS {
-		fsWarns, err := c.CheckFS()
+	if disks != nil {
+		fsWarns, err := c.CheckFS(disks)
 		warns = append(warns, fsWarns...)
 		if err != nil {
 			return warns, configError{problemsError{c.File, err}}
@@ -537,7 +541,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	if err := checkDetailsAudit(o, c); err != nil {
 		return err
 	}
-	warns, err := checkConfig(c, true)
+	warns, err := checkConfig(c, &config.Disks{Patience: startPatience})
 	if err != nil {
 		return err
 	}
@@ -627,10 +631,15 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		BansActive: srv.ActiveBans, AuditWriteErrors: al.WriteErrors, AuditFailing: al.Failing,
 		HookQueueLength: dispatcher.QueueLength,
 	})
+	disks, injected := ctx.Value(disksKey{}).(*config.Disks)
+	if !injected {
+		disks = &config.Disks{Patience: diskPatience}
+	}
 	r := &running{
 		flags: flags, opts: o, getenv: getenv, log: log, level: level, out: out, al: al, srv: srv,
 		metrics: metrics, hooks: dispatcher, c: c, mounts: mounts, tables: []*vfs.Table{mounts}, keys: keyFiles,
 		hostKeys: keys, hookSpecs: specsByName(hookSpecs), reloaded: make(chan struct{}, 1),
+		disks: disks, again: make(chan struct{}, 1),
 	}
 	r.pprof.Store(c.Metrics.Pprof)
 	if c.File != "" {
@@ -723,7 +732,16 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	defer cancel()
 	var background sync.WaitGroup
 	defer background.Wait() // after cancel
-	background.Go(func() { cleanTemp(serveCtx, r.currentMounts, log) })
+	// A disk that does not answer can hold this one up: the stop goes on
+	// without it.
+	cleaned := make(chan struct{})
+	go func() { defer close(cleaned); cleanTemp(serveCtx, r.currentMounts, log) }()
+	defer func() {
+		select {
+		case <-cleaned:
+		case <-time.After(time.Second):
+		}
+	}()
 	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, time.Minute) })
 	background.Go(func() { r.reloadLoop(serveCtx, hup) })
 	background.Go(func() { recoverAudit(serveCtx, al, auditProbeInterval) })
@@ -812,8 +830,10 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 const hookGrace = 5 * time.Second
 
 // stopSlack is what a stop may take beyond shutdown_timeout: hookGrace,
-// the pipes of a killed hook program, closing the audit log. The packaged
-// unit's TimeoutStopSec is the default shutdown_timeout plus this, or more.
+// the pipes of a killed hook program, a disk that does not answer (2 s for
+// the connections it holds up, 1 s for cleanTemp), closing the audit log.
+// The packaged unit's TimeoutStopSec is the default shutdown_timeout plus
+// this, or more.
 const stopSlack = 10 * time.Second
 
 // serverConfig returns the reloadable part of the server configuration.
@@ -1057,7 +1077,7 @@ func cleanTemp(ctx context.Context, current func() *vfs.Table, log *slog.Logger)
 	defer tick.Stop()
 	for {
 		if mounts := current(); mounts != nil {
-			if n := mounts.CleanTemp(); n > 0 {
+			if n := mounts.CleanTemp(ctx); n > 0 {
 				log.InfoContext(ctx, "removed temporary files of interrupted uploads", "count", n, "older_than", vfs.TempMaxAge)
 			}
 			_ = mounts.Close()
