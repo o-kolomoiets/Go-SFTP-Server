@@ -1,0 +1,42 @@
+name: Re-run jobs without a runner
+
+# GitHub cancels a job that has waited some 15 minutes for a runner. On a
+# busy day the macOS jobs get none for hours, and ci-ok is red although
+# nothing failed. This runs them again (.github/scripts/rerun-no-runner.sh):
+# as soon as a run has ended, up to 12 attempts, which take about three
+# hours; then every two hours, up to 40, so that a night is among them. It
+# leaves the rest of the 50 re-runs that GitHub allows a run to people.
+on:
+  workflow_run:
+    workflows: [CI, GUI macOS app, Release]
+    types: [completed]
+  schedule:
+    - cron: "37 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    # One at a time. Each looks at every run, so it does not matter which of
+    # the waiting ones GitHub keeps.
+    concurrency:
+      group: no-runner
+    permissions:
+      actions: write # re-run the jobs
+      contents: read
+      pull-requests: read # the open pull requests
+    steps:
+      # The script of main, whichever run ended: nothing of a pull request
+      # runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run them again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPTS: ${{ github.event_name == 'workflow_run' && 12 || 40 }}
+        run: .github/scripts/rerun-no-runner.sh "$ATTEMPTS"

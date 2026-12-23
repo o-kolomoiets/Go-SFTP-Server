@@ -1387,6 +1387,7 @@ Metrics: MB/s (median of 5 runs), server CPU seconds from cgroup `cpu.stat`, pea
 | `verify-release.yml` | `release: published`, `workflow_dispatch` (from M5) | Runs the verification commands of `docs/install.md` against the published release (§9.5) |
 | `scorecard.yml` | weekly cron | `ossf/scorecard-action` v2.4.4 |
 | `gui-macos.yml` | weekly cron, `workflow_dispatch` (from M5b) | The GUI's macOS app on an arm64 runner: `make gui-macos`, its checks with both binaries run, and the smoke test, which `ci.yml`'s `gui-macos` job on `macos-15-intel` cannot run (ADR 0013) |
+| `no-runner.yml` | a failed run of `ci.yml`, `gui-macos.yml` or `release.yml`, every two hours, `workflow_dispatch` (from M5b) | Runs jobs again that GitHub cancelled for lack of a runner (macOS), when nothing else in the run failed |
 | CodeQL | default setup in Settings | no workflow file |
 | `.github/dependabot.yml` | weekly | `gomod` (`directories: ["/", "/tools"]`, minor and patch grouped; from M5b also `/gui`, ADR 0013), `github-actions`, `docker` (`directories: ["/packaging/docker", "/test/packages"]`: the base image digest and the digests every test `FROM` is pinned by, ADR 0012) |
 

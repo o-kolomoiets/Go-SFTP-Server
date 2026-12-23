@@ -96,7 +96,11 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    documented verification"). For a stable version its last step then moves
    `latest` to the verified image; a pre-release never does.
 
-   A red run leaves a draft and the image tag `vX.Y.Z` at most: fix the
+   A run that is red only because GitHub had no macOS runner for
+   `gui-macos` ("cancelled") goes on by itself (`no-runner.yml`,
+   [development.md](development.md#ci)).
+
+   Any other red run leaves a draft and the image tag `vX.Y.Z` at most: fix the
    cause and re-run it (**Re-run failed jobs**), which replaces the draft and
    its image. A re-run builds the tag's own commit, so when the fix needs
    another one, as for `v0.6.0-rc.1`, give the version up ([An abandoned
