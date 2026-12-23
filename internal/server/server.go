@@ -189,12 +189,27 @@ func New(cfg Config) (*Server, error) {
 // it is the current table and may drop its reference to the previous table
 // once Reload returns.
 func (s *Server) Reload(cfg Config) (disconnected int, err error) {
-	s.rmu.Lock()
-	defer s.rmu.Unlock()
-	sn, err := s.newSnapshot(cfg)
+	use, err := s.PrepareReload(cfg)
 	if err != nil {
 		return 0, err
 	}
+	return use(), nil
+}
+
+// PrepareReload does what can fail in a Reload: it checks cfg, changes
+// nothing, and returns the function that does the rest.
+func (s *Server) PrepareReload(cfg Config) (use func() (disconnected int), err error) {
+	sn, err := s.newSnapshot(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func() int { return s.use(sn) }, nil
+}
+
+// use switches to sn, and returns how many connections that closed.
+func (s *Server) use(sn *snapshot) (disconnected int) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
 	sn.cfg.Auth.Inherit(s.snap.Load().cfg.Auth)
 	if sn.bans != nil && s.bans != nil {
 		s.bans.SetOptions(sn.bans.Options())
@@ -207,7 +222,7 @@ func (s *Server) Reload(cfg Config) (disconnected int, err error) {
 	if c.DisconnectRevoked {
 		disconnected = s.disconnectRevoked(sn)
 	}
-	return disconnected, nil
+	return disconnected
 }
 
 func (s *Server) newSnapshot(cfg Config) (*snapshot, error) {

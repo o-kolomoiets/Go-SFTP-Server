@@ -62,7 +62,10 @@ type running struct {
 	c      *config.Config
 	mounts *vfs.Table   // a reference to the current table
 	tables []*vfs.Table // every table built, until no connection uses it
-	keys   config.KeyFiles
+	// replaced are references to the tables before, while a reload switches
+	// from them, and after a panic in it until the next one is through.
+	replaced []*vfs.Table
+	keys     config.KeyFiles
 	// hostKeys are the host keys in use; reloaded gets a value after each
 	// reload, for watchHostCerts.
 	hostKeys hostKeys
@@ -209,7 +212,7 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 // logrotate moved the file. A file under /dev or /proc (stderr) keeps the
 // descriptor opened at start: under Landlock it could not be opened again.
 func (r *running) reopenAudit(ctx context.Context) {
-	if !r.ruleset.KeepsOpen(r.c.Audit.Output) {
+	if !r.ruleset.KeepsOpen(r.out.destination()) {
 		if err := r.out.reopen(); err != nil {
 			r.log.ErrorContext(ctx, "cannot reopen the audit log; writing it fails until it can be opened", "err", r.ruleset.Explain(err, sandbox.WriteFile))
 		}
@@ -219,7 +222,7 @@ func (r *running) reopenAudit(ctx context.Context) {
 
 // apply builds the new configuration and switches to it. Everything that
 // can fail comes first; the switch cannot fail. A panic is a failure too: one
-// that comes during the switch may leave some of the new settings in use
+// that comes during the switch may leave only some of the new settings in use
 // (errHalfWay), and the next reload makes the whole switch again.
 func (r *running) apply(ctx context.Context) (restart []string, disconnected int, reason string, err error) {
 	switching := false
@@ -313,28 +316,43 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if err != nil {
 		return nil, 0, reloadMounts, err
 	}
-	for _, w := range mountWarns {
-		r.log.WarnContext(ctx, "mount unavailable", "err", r.ruleset.Explain(w, sandbox.ReadDir))
-	}
 	var auditFile *os.File
-	newAudit := c.Audit.Output != r.c.Audit.Output
-	if newAudit {
-		if auditFile, err = openAuditFile(c.Audit.Output); err != nil {
+	defer func() { // what does not come into use, also after a panic
+		if r.mounts != mounts {
 			_ = mounts.Close()
-			return nil, 0, reloadAuditOutput, r.ruleset.Explain(err, sandbox.WriteFile)
 		}
-	}
-	switching = true
-	if disconnected, err = r.srv.Reload(serverConfig(c, authn, mounts, hostKeys)); err != nil {
-		_ = mounts.Close()
 		if auditFile != nil {
 			_ = auditFile.Close()
 		}
+	}()
+	for _, w := range mountWarns {
+		r.log.WarnContext(ctx, "mount unavailable", "err", r.ruleset.Explain(w, sandbox.ReadDir))
+	}
+	newAudit := c.Audit.Output != r.out.destination()
+	if newAudit {
+		if auditFile, err = openAuditFile(c.Audit.Output); err != nil {
+			return nil, 0, reloadAuditOutput, r.ruleset.Explain(err, sandbox.WriteFile)
+		}
+	}
+	use, err := r.srv.PrepareReload(serverConfig(c, authn, mounts, hostKeys))
+	if err != nil {
 		return nil, 0, reloadConfig, err
 	}
 
+	oldKeys, hooksByName, replaced := r.hostKeys, specsByName(hookSpecs), append(slices.Clone(r.replaced), r.mounts)
+
+	// The switch. The new values count from here on: after a panic the next
+	// reload starts from them, and the tables before stay open until then,
+	// as the server may still use one.
+	switching = true
+	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs, r.replaced = c, mounts, keys, hostKeys, hooksByName, replaced
+	r.tables = append(r.tables, mounts)
+	r.setInUse()
+	disconnected = use()
 	if newAudit {
-		r.out.use(c.Audit.Output, auditFile)
+		f := auditFile
+		auditFile = nil
+		r.out.use(c.Audit.Output, f)
 		r.al.Probe() // a new file may end a failure at once
 	}
 	r.level.Set(level)
@@ -351,13 +369,10 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if was := r.pprof.Swap(c.Metrics.Pprof); r.metrics != nil && was != c.Metrics.Pprof {
 		r.log.InfoContext(ctx, "pprof changed", "enabled", c.Metrics.Pprof)
 	}
-	// All at once, as the next reload starts from these after a panic; and
-	// before the old table is closed, from which it could not.
-	oldMounts, oldKeys := r.mounts, r.hostKeys
-	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs = c, mounts, keys, hostKeys, specsByName(hookSpecs)
-	r.tables = append(r.tables, mounts)
-	r.setInUse()
-	_ = oldMounts.Close()
+	r.replaced = nil
+	for _, t := range replaced {
+		_ = t.Close()
+	}
 	hostKeys.logChanges(ctx, r.log, oldKeys)
 	select {
 	case r.reloaded <- struct{}{}:
@@ -368,11 +383,9 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 
 // awaitDisks reloads once more when a disk that did not answer does: the
 // reload could not look at its mount, which stays as it was or is left out.
-// What the reload before waited for no longer counts.
+// What the reload before waited for no longer counts then.
 func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs.MountSpec, silent []string) {
-	if r.stopAwait != nil {
-		r.stopAwait()
-	}
+	stopBefore := r.stopAwait
 	ctx, r.stopAwait = context.WithCancel(ctx)
 	for _, s := range specs {
 		if !slices.Contains(silent, s.Path) {
@@ -394,6 +407,9 @@ func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs
 			default: // a reload is due anyway
 			}
 		}()
+	}
+	if stopBefore != nil {
+		stopBefore()
 	}
 }
 
@@ -472,7 +488,9 @@ func (r *running) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.mounts != nil {
-		_ = r.mounts.Close()
-		r.mounts = nil
+		for _, t := range append(r.replaced, r.mounts) {
+			_ = t.Close()
+		}
+		r.mounts, r.replaced = nil, nil
 	}
 }

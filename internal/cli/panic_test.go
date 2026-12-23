@@ -15,22 +15,38 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"github.com/spf13/pflag"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
+	"github.com/o-kolomoiets/go-sftp-server/internal/hostkey"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
+// openIn counts what this process has open in dir, where the system tells it
+// (Linux). The garbage collector closes what nobody does, but later.
+func openIn(dir string) (n int) {
+	fds, _ := os.ReadDir("/proc/self/fd")
+	for _, fd := range fds {
+		if p, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); err == nil && (p == dir || filepath.Dir(p) == dir) {
+			n++
+		}
+	}
+	return n
+}
+
 // A panic before the new configuration is put in use fails the reload, as any
-// error does: the audit log and the metrics say so, and the next reload works.
+// error does: the audit log and the metrics say so, nothing of the new
+// configuration stays open, and the next reload works.
 func TestReloadPanic(t *testing.T) {
 	t.Parallel()
 
 	for name, spoil := range map[string]func(r *running){
 		"the audit log is opened again": func(r *running) { r.out = nil },
 		"the configuration is read":     func(r *running) { r.getenv = func(string) string { panic("test") } },
+		"the switch is next":            func(*running) {}, // to a server that is nil
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -39,16 +55,44 @@ func TestReloadPanic(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer mounts.Close()
+			dir, next := t.TempDir(), t.TempDir()
+			if _, err := hostkey.Generate(filepath.Join(dir, "host_key")); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "gosftpd.toml"), `config_version = 1
+[server]
+host_keys = ["host_key"]
+[mounts.next]
+path = "`+filepath.ToSlash(next)+`"
+[audit]
+output = "audit.log"
+[users.alice]
+authorized_keys = ["`+authorizedKey(newSigner(t))+`"]
+access = { next = "full" }
+`)
+			var o serveOptions
+			flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			serveFlags(flags, &o, false)
+			o.config = filepath.Join(dir, "gosftpd.toml")
 			var events, logs lockedBuffer
 			log := slog.New(slog.NewTextHandler(&logs, nil))
 			m := obs.NewMetrics("test")
 			r := &running{
 				log: log, al: audit.New(&events, log), out: &auditOutput{stdout: &events}, metrics: m, mounts: mounts, c: &config.Config{},
-				getenv: func(string) string { return "" },
+				flags: flags, opts: o, getenv: func(string) string { return "" }, disks: &config.Disks{Patience: diskPatience},
 			}
 			spoil(r)
 			if ok, restart := r.reload(t.Context(), ""); ok || restart != nil {
 				t.Errorf("reload() = %v, %v after a panic", ok, restart)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "audit.log")); name == "the switch is next" && err != nil {
+				t.Errorf("the reload did not open the new audit log: %v\n%s", err, logs.String())
+			}
+			if n, m := openIn(next), openIn(dir); n+m != 0 {
+				t.Errorf("the new mount is open %d times, the new audit log %d times", n, m)
+			}
+			if r.mounts != mounts || !mounts.Live() {
+				t.Error("the mounts in use are not those from before")
 			}
 			if want := `"event":"server.reload","result":"error","reason":"internal","duration_ms":`; !strings.Contains(events.String(), want) {
 				t.Errorf("no %s in the audit log:\n%s", want, events.String())
@@ -70,15 +114,19 @@ func TestReloadPanic(t *testing.T) {
 	}
 }
 
-// One that comes while the new configuration is put in use may leave a part of
-// it in use. The log says so, and the next reload puts all of it in use.
+// One that comes while the new configuration is put in use may leave only a
+// part of it in use. The log says so, and the next reload puts all of it in
+// use, also after two such panics, and closes what was in use before each.
 func TestReloadPanicHalfWay(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "gosftpd.toml")
 	key := newSigner(t)
-	configure := func(name string) { // the user and the mount
+	configure := func(name string) { // the user, the mount and the audit log
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -89,6 +137,8 @@ host_keys = ["host_key"]
 host_key_auto_generate = true
 [reload]
 disconnect_removed_users = true
+[audit]
+output = "`+name+`.log"
 [mounts.`+name+`]
 path = "`+filepath.ToSlash(filepath.Join(dir, name))+`"
 [users.`+name+`]
@@ -96,30 +146,49 @@ authorized_keys = ["`+authorizedKey(key)+`"]
 access = { `+name+` = "full" }
 `)
 	}
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(dir, name+".log"))
+		return string(b)
+	}
+	all := func() string { return read("old") + read("next") + read("new") }
 	configure("old")
 	ts := startServe(t, "--config", path)
 	ts.panics = true
-	held, err := ts.login("old", key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
+	once := openIn(filepath.Join(dir, "old"))
 
-	configure("new")
-	ts.stderr.setTrap("closing connection")
-	if ev := ts.reload(t, ts.stdout.String); ev["result"] != "error" || ev["reason"] != "internal" {
-		t.Errorf("server.reload = %v", ev)
+	for i, name := range []string{"old", "next"} {
+		held, err := ts.login(name, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		configure([]string{"next", "new"}[i])
+		ts.stderr.setTrap("closing connection") // held, which comes after the new users
+		if ev := ts.reload(t, all); ev["result"] != "error" || ev["reason"] != "internal" {
+			t.Errorf("server.reload = %v", ev)
+		}
 	}
 	if log := ts.stderr.String(); !strings.Contains(log, reloadHalfWay) || strings.Contains(log, reloadFailed) {
 		t.Errorf("the log does not say that some of the configuration may be in use:\n%s", log)
 	}
-	if ev := ts.reload(t, ts.stdout.String); ev["result"] != "ok" || ev["disconnected"] != 1.0 {
-		t.Errorf("server.reload after the panic = %v\n%s", ev, ts.stderr.String())
+	if ev := ts.reload(t, all); ev["result"] != "ok" || ev["disconnected"] == nil {
+		t.Errorf("server.reload after the panics = %v\n%s", ev, ts.stderr.String())
 	}
-	_ = held.Wait() // it is closed now
-	if c, err := ts.login("old", key); err == nil {
-		c.Close()
-		t.Error("the old configuration is in use")
+	if !strings.Contains(read("new"), `"event":"server.reload","result":"ok"`) {
+		t.Errorf("the new audit.output is not in use:\n%s", all())
+	}
+	waitUntil(t, "the end of both connections", func() bool { return strings.Count(all(), `"event":"conn.close"`) == 2 })
+	for _, name := range []string{"old", "next"} {
+		if n := openIn(filepath.Join(dir, name)); n != 0 {
+			t.Errorf("the mount %s is still open %d times", name, n)
+		}
+		if c, err := ts.login(name, key); err == nil {
+			c.Close()
+			t.Errorf("the configuration %s is in use", name)
+		}
+	}
+	if n := openIn(filepath.Join(dir, "new")); n != once {
+		t.Errorf("the mount new is open %d times, want %d", n, once)
 	}
 	conn, err := ts.login("new", key)
 	if err != nil {
@@ -136,6 +205,68 @@ access = { `+name+` = "full" }
 	}
 	if _, err := os.Stat(filepath.Join(dir, "new", "dir")); err != nil {
 		t.Error(err)
+	}
+}
+
+// The way back works too: the reload after the panic starts from what is in
+// use, and leaves the connections made in between their mounts.
+func TestReloadPanicAndBack(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gosftpd.toml")
+	files(t, dir, map[string]string{"share/f": "", "extra/f": ""})
+	alice := newSigner(t)
+	configure := func(auditLog string, mounts ...string) {
+		tables := make([]string, len(mounts))
+		for i, m := range mounts {
+			tables[i] = "[mounts." + m + "]\npath = \"" + filepath.ToSlash(filepath.Join(dir, m)) + "\"\n"
+		}
+		writeFile(t, path, `config_version = 1
+[server]
+listen = ["127.0.0.1:0"]
+host_keys = ["host_key"]
+host_key_auto_generate = true
+[audit]
+output = "`+auditLog+`"
+[users.alice]
+authorized_keys = ["`+authorizedKey(alice)+`"]
+access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
+`+strings.Join(tables, ""))
+	}
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(dir, name))
+		return string(b)
+	}
+	both := func() string { return read("old.log") + read("new.log") }
+	configure("old.log", "share")
+	disks := newHungDisks()
+	ts := startRunWith(t, disks.in, "serve", "--allow-root", "--config", path)
+	ts.panics = true
+
+	configure("new.log", "share", "extra")
+	disks.hang("share")
+	ts.stderr.setTrap("the mount stays as it was") // said once the audit log is the new one
+	if ev := ts.reload(t, both); ev["reason"] != "internal" || !strings.Contains(read("new.log"), "server.reload") {
+		t.Errorf("server.reload = %v", ev)
+	}
+	disks.answer("share")
+	c := mustLogin(t, ts.addr, "alice", ssh.PublicKeys(alice))
+	defer c.Close()
+
+	// alice could change this audit log.
+	configure("extra/audit.log", "share")
+	if ev := ts.reload(t, both); ev["reason"] != "config" {
+		t.Errorf("server.reload with an audit log in a mount in use = %v\n%s", ev, ts.stderr.String())
+	}
+	configure("old.log", "share")
+	for range 2 {
+		if ev := ts.reload(t, func() string { return read("old.log") }); ev["result"] != "ok" {
+			t.Errorf("server.reload after the panic = %v\n%s", ev, ts.stderr.String())
+		}
+	}
+	if err := c.Mkdir("/extra/dir"); err != nil {
+		t.Errorf("a connection made after the panic lost its mount: %v", err)
 	}
 }
 
