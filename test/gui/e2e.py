@@ -226,11 +226,12 @@ def inner(gui, gosftpd, shots):
         print(f"ok: {screen}: {count} controls, each with a name")
 
     def scroll(fraction):
-        """Scrolls the window's page, the scroll bar with the largest range."""
+        """Scrolls the window's page, the scroll bar with the largest range.
+        Qt 6.4 does not say which bars are vertical."""
         bars = []
 
         def walk(acc):
-            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.VERTICAL):
+            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.SHOWING):
                 v = acc.get_value_iface()
                 if v is not None and v.get_maximum_value() > 0:
                     bars.append(v)
@@ -245,8 +246,10 @@ def inner(gui, gosftpd, shots):
     def shot(name, fraction=0.0):
         if not shots:
             return
+        # Once the page has its new height, and so the scroll bar its range.
+        time.sleep(1)
         scroll(fraction)
-        time.sleep(1.5)
+        time.sleep(1)
         path = os.path.join(shots, name + ".png")
         subprocess.run(["import", "-window", "root", "-crop", f"{SHOT_W}x{SHOT_H}+0+0", "+repage", path],
                        check=True)

@@ -206,10 +206,10 @@ def record(out, app_path, gosftpd=None):
             time.sleep(random.uniform(0.06, 0.13))
 
     def scroll_to(fraction):
-        bars = []
+        bars = []  # Qt 6.4 does not say which ones are vertical
 
         def walk(acc):
-            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.VERTICAL):
+            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.SHOWING):
                 v = acc.get_value_iface()
                 if v is not None and v.get_maximum_value() > 0:
                     bars.append(v)
@@ -222,9 +222,9 @@ def record(out, app_path, gosftpd=None):
         if bars:
             bar = max(bars, key=lambda v: v.get_maximum_value())  # the window's, not the table's
             start, target = bar.get_current_value(), bar.get_maximum_value() * fraction
-            for i in range(1, 13):
-                bar.set_current_value(start + (target - start) * i / 12)
-                time.sleep(0.04)
+            for i in range(1, 5):  # few steps: each one is a whole window in the GIF
+                bar.set_current_value(start + (target - start) * i / 4)
+                time.sleep(0.1)
 
     for f in (UPLOADED, KNOWN):
         if os.path.exists(f):

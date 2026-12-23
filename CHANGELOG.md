@@ -31,9 +31,9 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   - add people with a password, typed or generated and shown once, or with
     their public key, and say what each may do in each folder: read, upload,
     read and write, or full;
-  - start sharing and copy the connection details to send them: host, port,
-    user, the host key's fingerprint, the `known_hosts` line and the `sftp`
-    command;
+  - start sharing and copy the connection details to send to each of them:
+    host, this computer's addresses, port, user, the host key's
+    fingerprint, the `known_hosts` line and the `sftp` command;
   - see under Activity who is connected and the latest finished uploads,
     downloads and changes, also refused and failed ones, with the time, the
     person, the size and the file, a filter, and gosftpd's warnings;
@@ -43,8 +43,11 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   Changes apply while sharing, for a connected person once they connect
   again. The app warns before a change that moves someone's paths, and when
   a change needs a restart of gosftpd (under Landlock, a new folder) it
-  restarts it if nobody is connected, and otherwise offers to. Closing the
-  window stops sharing, after asking when someone is connected.
+  restarts it if nobody is connected, and otherwise offers to. A shared
+  folder that was moved is found again with **Find…**, and people keep their
+  access to it. Settings added to `config.toml` by hand are named, and
+  dropped only after a question. Closing the window stops sharing, after
+  asking when someone is connected.
   `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
   run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
@@ -86,8 +89,9 @@ RSA host key, a monitor that keeps connections open, or a script that runs
     `hash-password` does), so neither the password nor its hash is an
     argument.
   - `gosftpd user list --json` and `gosftpd config show --json` print the
-    users, and the part of the configuration the app reads, as JSON. No
-    password hash, key or webhook URL is printed.
+    users, and the part of the configuration the app reads, as JSON;
+    `set_in_file` names every key that the file sets. No password hash, key
+    or webhook URL is printed.
 - [docs/gui.md](docs/gui.md), the app's guide: installing it, sharing a
   folder, what the other person does, letting in people from another
   network, people and folders, the activity, and what to do when people
@@ -152,6 +156,10 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   packages do not hold.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
+- A wrong command line names the help of the command that was run (`Run
+  'gosftpd user add --help' for usage.`), not only `gosftpd --help`. The next
+  steps that `gosftpd init` prints work as they are when a path needs quotes,
+  and for a read-only folder.
 - Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
   `golang.org/x/term` v0.49.0, `github.com/pkg/sftp` v1.13.13,
   `github.com/spf13/pflag` v1.1.0,
@@ -166,9 +174,19 @@ RSA host key, a monitor that keeps connections open, or a script that runs
     invalid value such as `--password-logins=yes` now says that it must be
     true or false.
 
+### Fixed
+
+- With the audit log on stdout, the default, the next event killed the
+  server once the program reading its stdout had gone, as after `gosftpd
+  serve … | head`. Now writing the event fails, and `audit.on_error` says
+  what follows.
+- With `audit.on_error = "fail-open"` and `log.level = "error"`, an event
+  that the audit log could not store was lost without a trace. gosftpd now
+  writes it to the operational log whatever `log.level` is, with the reason.
+
 ### Security
 
-Found by the check against the security checklist
+Most of these were found by the check against the security checklist
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)).
 
 - **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
@@ -213,6 +231,15 @@ Found by the check against the security checklist
 - Closing a download or a listing that failed (an I/O error on a network
   filesystem) sent the client the error's text, which names the host path;
   it now gets "operation failed", as for other errors.
+- A private key given by mistake to `gosftpd user add --key` was repeated in
+  the error, on the terminal and in the logs of whatever ran the command. A
+  private key is now refused, there and in an `authorized_keys` file or
+  setting, with what to give instead, and never repeated. A public key in
+  the SSH2 format, as PuTTYgen saves it, gets the command that converts it.
+- When every password hash in the configuration had the same parameters, and
+  those were cheaper than gosftpd's own, such as hashes imported from
+  another system, an unknown user name took longer to refuse than a wrong
+  password: the time told which names exist.
 - The release signs `digests.txt`, which names the image's digest, as it
   signs `checksums.txt`: `digests.txt.sigstore.json`. The verification in
   [docs/install.md](docs/install.md#verify-a-release) checks it before it

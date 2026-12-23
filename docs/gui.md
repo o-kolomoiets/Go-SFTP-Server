@@ -145,13 +145,11 @@ their user name and the command for OpenSSH's `sftp`. **Copy** puts one on
 the clipboard. Send the **Host key fingerprint** with them: it lets them
 check that they reached your computer and nobody in between. The
 **known_hosts line** does the same for OpenSSH clients without asking. With
-several people, the details show one of them: send each person their own user
-name, also in the command.
+several people, choose each of them under **User**, which changes the command
+too, and send them their own.
 
-When sharing starts, the last line of the window (scroll down to it) shows
-this computer's addresses. Note them, as the next message replaces them.
-People on the same network use one of them as the host, or the host name.
-For everyone else, see [People on another
+People on the same network use one of **This computer's addresses** as the
+host, or the host name. For everyone else, see [People on another
 network](#people-on-another-network).
 
 Sharing goes on while the window is open and the computer is awake: for a
@@ -262,8 +260,13 @@ Folders can be added and switched between **People may upload** and **Read
 only**, also while sharing, and removed while another one is left. That does
 not change what the people already in the list may do: set it for each of
 them under **Access…**. Someone with upload access to a folder that you make
-read-only can then neither upload to it nor download from it. Removing a
-folder only stops sharing it: its files stay where they are.
+read-only can then neither upload to it nor download from it; the window
+names them. Removing a folder only stops sharing it: its files stay where
+they are.
+
+When you moved or renamed a shared folder, the window says that it was not
+found. **Find…** next to it shares it from its new place, and the people who
+may use it keep their access.
 
 **When a change applies.** At once for everyone who connects from then on.
 Someone who is connected keeps their old access until they disconnect: the
@@ -287,10 +290,10 @@ can tell them.
 finished uploads, downloads and changes, also refused and failed ones,
 newest first, with the time, the person, what happened, the size and the
 file. Type in the filter to find a person, a file or what happened. **Clear
-activity** hides what is listed now; the audit log keeps every entry. The
-common warnings from gosftpd are shown in plain words, such as a shared
-folder that was moved or whose disk is not connected, others as gosftpd
-wrote them.
+activity** hides what is listed now; the audit log keeps every entry.
+gosftpd's **Warnings** stand below, with the time and how often each came:
+the common ones in plain words, such as a shared folder that was moved or
+whose disk is not connected, others as gosftpd wrote them.
 
 ## Stop sharing
 
@@ -346,11 +349,12 @@ its window shows, which would undo a change made meanwhile.
 
 PERM is `read`, `upload`, `readwrite` or `full`.
 
-**Settings you add to `config.toml` by hand, such as limits, do not last:**
-the app writes the whole file again when you change a folder, the port or
-the choice for existing files, and when the first person with a password
-comes or the last one goes. For a server with settings of its own, use
-[gosftpd without the app](install.md).
+**Settings you add to `config.toml` by hand, such as limits, last only until
+the app writes the file again.** It does when you change a folder, the port
+or the choice for existing files, and when the first person with a password
+comes. The app names them when it opens, and before it writes the file it
+asks whether to drop them; after **No**, nothing has changed. For a server
+with settings of its own, use [gosftpd without the app](install.md).
 
 To start from scratch, quit the app and delete the state directory (on
 Linux, `rm -r ~/.config/gosftpd-gui`): the next start creates a new host
@@ -361,13 +365,13 @@ key, which people's programs will warn about.
 - **"Error: Could not listen on …. Another program may use port 2022:
   choose another port."**: another program, perhaps another SFTP server,
   listens on that port. Choose another **Port** and **Start sharing** again.
-  When the message says "permission denied", the port is below 1024, which
-  Linux keeps for the system: choose a higher one.
-- **"… does not exist"**: a shared folder was moved, renamed or deleted, or
-  its disk is not connected. Put it back or connect the disk, or **Remove**
-  the folder while another one is left. When it was the only one, make a
-  folder of that name again, start sharing, add the new folder and then
-  remove the old one.
+- **"This system keeps ports below 1024 for itself"**: choose a **Port** of
+  1024 or more, such as 2022.
+- **"The folder … was not found"**: a shared folder was moved, renamed or
+  deleted, or its disk is not connected. Press **Find…** next to it and
+  choose where it is now. When its disk was not connected, connect it and
+  press **Find…** too. A folder that is gone for good can be removed while
+  another one is left; when it was the only one, add the new folder first.
 - **macOS says the app is damaged or cannot be opened**: download the
   `.dmg` again and check it against `checksums.txt`, then follow the steps
   under [macOS](#macos).
@@ -384,12 +388,12 @@ key, which people's programs will warn about.
 What their program says tells you where to look. **"Connection refused"** or
 **"timed out"** means that they did not reach gosftpd:
 
-1. The bottom of the window says **Sharing on port …**. If not, press
-   **Start sharing**.
+1. The first line under **Activity** says **Sharing**. If not, press **Start
+   sharing**.
 2. They use the right port: 2022, not 22.
 3. They use an address that leads to this computer. On your own network,
-   take one of the addresses from the bottom of the window: the host name
-   does not work from every device. From elsewhere, see
+   take one of **This computer's addresses** under **Connection details**:
+   the host name does not work from every device. From elsewhere, see
    [People on another network](#people-on-another-network).
 4. This computer's firewall lets the port in:
    - **macOS:** in System Settings, Network, Firewall, the firewall is off or

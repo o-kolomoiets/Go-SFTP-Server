@@ -274,17 +274,22 @@ server grows by a few kilobytes.
     per person (`name`, `access`, `keys`, `password`, `expires`,
     `status` and the `_off` flags), for the People screen.
 - **`config show --json`.** The part of the effective configuration the
-  GUI reads, as JSON, with the names of the keys: `file`,
-  `server.listen`, `server.host_keys`, `auth.methods`,
-  `defaults.on_conflict`, the `mounts` (path, `read_only`, `create`,
-  `on_conflict`), `audit.output` and `reload.disconnect_removed_users`.
-  No user, hook or secret is in it. The Folders screen reads it, and the
-  GUI builds the next `init --force` from it, so `config.toml` stays the
-  only record of the GUI's settings.
-  - `init` has no per-folder `on_conflict` and only an all-or-nothing
-    `--no-create`. A folder whose `on_conflict` or `create` differs from
-    the others, by a hand edit, would be reset by the next `init
-    --force`; the GUI says so before it rebuilds.
+  GUI reads, as JSON, with the names of the keys: `file`, `include`,
+  `server.listen`, `server.host_keys`, `server.host_key_auto_generate`,
+  `auth.methods`, `defaults.on_conflict`, the `mounts` (path,
+  `read_only`, `create`, `on_conflict`), `audit.output` and
+  `reload.disconnect_removed_users`. No user, hook or secret is in it.
+  The Folders screen reads it, and the GUI builds the next `init --force`
+  from it, so `config.toml` stays the only record of the GUI's settings.
+  - `init --force` writes the whole file, so it drops what was added by
+    hand, such as `[limits]`, and gives `create` and `on_conflict` the
+    same value for every folder. `set_in_file` names every key the file
+    sets, without its value, so the GUI can tell which of them are not
+    its own. It names them when it opens, and asks before it writes the
+    file without them; a key that appeared meanwhile stops the change
+    before anything is written. What needs no `init` (a person with a
+    key, access, a password while password logins are on) goes on without
+    a question.
 
 ### The state directory
 
@@ -429,6 +434,11 @@ Otherwise the environment could:
   - A generated password is removed from the window when its dialog
     closes.
   - The clipboard holds only what the person copies (see Secrets).
+- **Names from others are plain text.** The people who connect choose the
+  names of the files they upload, and Qt shows a text that looks like
+  HTML as formatted text, with pictures from this computer's files. So
+  every label and dialog is set to plain text, and the tooltips of the
+  activity table are escaped.
 - **Qt.**
   - The GUI links Qt Core, Gui and Widgets. Gui brings Qt DBus on Linux
     for the accessibility bridge.
@@ -649,7 +659,13 @@ In all four:
   screen reader announces them. Without an event, a changed label is not
   spoken.
 - Errors from gosftpd are shown as it wrote them, in the status line and
-  in a details pane, never hidden behind a generic message.
+  in a details pane, never hidden behind a generic message. Where the
+  window knows what to do, it says that first: a port in use or kept by
+  the system, and a folder that was not found.
+- A folder that was moved keeps its name and its people: **Find…** gives
+  it its new path. gosftpd refuses a configuration with a missing folder,
+  so with several of them nothing is saved until the last one is found or
+  removed, and the window says so.
 - The folder picker is `QFileDialog::getExistingDirectory`: NSOpenPanel on
   macOS (read), Qt's dialog on Linux, or the desktop portal's where one is
   configured.
