@@ -23,12 +23,16 @@ the [server packages](install.md) instead.
 
 ## Install
 
-Releases from v0.6.0 carry the app next to the server: the
-[releases page](https://github.com/o-kolomoiets/go-sftp-server/releases) lists
-`gosftpd-gui…` files for Linux (amd64) and macOS (Apple silicon). Each comes
-with the gosftpd it runs, so it does not need the server package, and does
-not use one that is installed. The release's `checksums.txt` lists them:
-[verify it](install.md#verify-a-release) as for the server.
+Releases from v0.6.0 carry the app next to the server; until v0.6.0 is out,
+its release candidate
+[v0.6.0-rc.2](https://github.com/o-kolomoiets/go-sftp-server/releases/tag/v0.6.0-rc.2)
+has it. The [releases page](https://github.com/o-kolomoiets/go-sftp-server/releases)
+lists `gosftpd-gui…` files for Linux (amd64: a PC with an Intel or AMD
+processor) and macOS (Apple silicon). Each comes with the gosftpd it runs,
+so it does not need the server package, and does not use one that is
+installed. The app installs without it, but you can check first that a file
+is the one the project published: the release's `checksums.txt` lists it, and
+[verifying a release](install.md#verify-a-release) says how.
 
 ### Linux
 
@@ -43,7 +47,8 @@ Take the package of your system:
 
 It uses the system's Qt 6, which the package manager installs with it.
 Where the desktop's software center installs downloaded packages, opening
-the file there installs it. In a terminal:
+the file there installs it. In a terminal, in the folder with the downloaded
+file (such as `cd ~/Downloads`):
 
 ```sh
 sudo apt install ./gosftpd-gui_*_amd64.deb          # Debian, Ubuntu
@@ -103,20 +108,34 @@ external disk, macOS asks once whether the app may access it.
 
 ![The window before sharing: the folder Inbox, a person named partner with a public key, port 2022.](assets/gui-share.png)
 
-1. **Add folder…** and choose the folder to share. Each folder is shared
-   under its name, **Inbox** here. **People may upload** lets people add
-   files; **Read only** lets them only download.
-2. Under **People**, give the person a **Name**, and how they sign in:
-   - a **Password**: type one, or **Generate…** a strong one. Send it to
-     them by another way than the connection details, such as by phone.
-   - their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
-     which they [make and send you](#a-key-instead-of-a-password). Never
-     accept a private key.
+1. **Add folder…** and choose the folder to share.
+   - With **People may upload**, the people you add put files into it. They
+     see the names of what is there, but cannot open or delete it.
+   - With **Read only**, they only download.
+   - For someone who does both, choose **Read and write** under **Access…**
+     once sharing has started ([People and folders](#people-and-folders)).
+
+   People see the folder under its name, **Inbox** here. Letters other than
+   a to z in the name become `-`; a name with none left becomes **Folder**.
+2. Under **People**, give the person a **Name** and say how they sign in.
+   They type the name as their user name: lowercase letters, digits, `.`,
+   `_` and `-`, at most 32, the first one a letter or a digit, such as
+   `anna`.
+   - A **Password**: type one, or **Generate…** a strong one, which the app
+     shows only once: copy it before you close the message. The app does not
+     refuse a weak password. Send it to them by another way than the
+     connection details, such as by phone.
+   - Their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
+     which they [make and send you](#a-key-instead-of-a-password). It is not
+     a secret. Never accept a private key.
 3. Under **Server**, the **Port** is 2022 unless you change it, and **When
    an upload has the name of an existing file** says what happens then:
-   keep both (the new file gets another name, the default), refuse the
-   upload, replace the old file, or replace it and keep the old one as a
-   version.
+   - keep both, the default: the new file gets another name;
+   - refuse the upload;
+   - replace the old file. This works only for people with read and write or
+     full access; anyone else's upload is then refused;
+   - replace it and keep the old one as a version, in the hidden folder
+     `.versions` inside the shared one.
 4. **Start sharing**.
 
 ![The window while sharing: the connection details, with the host, port, user, host key fingerprint, known_hosts line and sftp command, each with a Copy button.](assets/gui-sharing.png)
@@ -125,14 +144,20 @@ The **Connection details** are what the person needs: the host, the port,
 their user name and the command for OpenSSH's `sftp`. **Copy** puts one on
 the clipboard. Send the **Host key fingerprint** with them: it lets them
 check that they reached your computer and nobody in between. The
-**known_hosts line** does the same for OpenSSH clients without asking.
+**known_hosts line** does the same for OpenSSH clients without asking. With
+several people, the details show one of them: send each person their own user
+name, also in the command.
 
-At the bottom, the window shows this computer's addresses. People on the
-same network use one of them as the host, or the host name. For everyone
-else, see [People on another network](#people-on-another-network).
+When sharing starts, the last line of the window (scroll down to it) shows
+this computer's addresses. Note them, as the next message replaces them.
+People on the same network use one of them as the host, or the host name.
+For everyone else, see [People on another
+network](#people-on-another-network).
 
 Sharing goes on while the window is open and the computer is awake: for a
-long upload, turn automatic sleep off.
+long upload, turn automatic sleep off. `gosftpd-gui --start-sharing` starts
+sharing as soon as the app opens, once a folder has been shared before: use
+it as the command among your desktop's startup programs.
 
 ## What the other person does
 
@@ -170,15 +195,20 @@ with macOS, Windows 10 and later, and most Linux systems.
 
 With a key there is no password to send, guess or leak. The person makes a
 pair of files once, in a terminal (**Terminal** on macOS, **PowerShell** on
-Windows):
+Windows), and prints the public one:
 
 ```sh
 ssh-keygen -t ed25519
+cat ~/.ssh/id_ed25519.pub
 ```
 
-They keep `id_ed25519`, the private key, to themselves and give its place to
-their SFTP program. They send you `id_ed25519.pub`: its one line is what
-goes into **Public key**.
+The first command asks where to keep the key: Enter takes the usual place,
+the folder `.ssh` in their home folder. It also asks for a passphrase that
+protects the key, which may stay empty. They send you the line that the
+second one prints: that is what goes into **Public key**. The other file,
+`id_ed25519`, is the private key. They keep it to themselves and choose it as
+the key file in their SFTP program (WinSCP offers to convert it to its own
+format).
 
 ## People on another network
 
@@ -213,45 +243,63 @@ have arrived.
 
 ## People and folders
 
-While sharing, the window lists each person with what they may do:
+Once you have shared a folder, the window lists each person with what they
+may do, also while not sharing:
 
 - **Access…** sets, folder by folder: no access, read (download), upload
-  (add new files), read and write (download, upload, replace), or full
-  (also delete).
+  (add new files), read and write (download and upload), or full (also
+  delete). What an upload over an existing file does is the choice under
+  **Server**.
 - **Password…** sets a new password.
 - **Disable** stops the person signing in, and ends their open
   connections; **Enable** lets them in again. **Remove** deletes the
   person.
-- **Add person** adds someone else, with access to every folder.
+- **Add person** adds someone else: they may upload to the folders that
+  people may upload to, and download from the read-only ones. Change that
+  with **Access…**.
 
-Folders can be added and switched to read only while sharing, and
-removed while another one is left. Changes apply at once, without
-disconnecting anyone else. A change that gosftpd applies only when it
-starts again, such as a new folder where Landlock confines it, restarts it
-at once when nobody is connected; while someone is, the window names who
-and offers **Restart now**. When a change moves a
-person's files, for example their only folder becomes one of two, the
-window says how their paths change, so you can tell them.
+Folders can be added and switched between **People may upload** and **Read
+only**, also while sharing, and removed while another one is left. That does
+not change what the people already in the list may do: set it for each of
+them under **Access…**. Someone with upload access to a folder that you make
+read-only can then neither upload to it nor download from it. Removing a
+folder only stops sharing it: its files stay where they are.
+
+**When a change applies.** At once for everyone who connects from then on.
+Someone who is connected keeps their old access until they disconnect: the
+window says so and offers **Restart now**. **Disable** and **Remove** end
+that person's connections at once.
+
+Some changes need gosftpd to start again, such as a new folder on Linux,
+where Landlock, a protection in the kernel, keeps gosftpd inside the folders
+it shared when it started. The app restarts gosftpd by itself when nobody is
+connected; while someone is, the window names who and offers **Restart
+now**, which waits up to 30 seconds for them to finish and then cuts their
+transfers. When a change moves a person's files, for example when their only
+folder becomes one of two, the window says how their paths change, so you
+can tell them.
 
 ## Activity
 
 ![The activity after an upload: partner uploaded /report.pdf, 49.2 kB.](assets/gui-activity.png)
 
 **Activity** shows whether sharing runs, who is connected, and the latest
-finished uploads, downloads and changes, newest first, with the time, the
-person, what happened, the size and the file. Type in the filter to find a
-person or a file. **Clear activity** hides what is listed now; the audit
-log keeps every entry. Warnings from gosftpd are shown in plain words,
-such as a shared folder that was moved or whose disk is not connected.
+finished uploads, downloads and changes, also refused and failed ones,
+newest first, with the time, the person, what happened, the size and the
+file. Type in the filter to find a person, a file or what happened. **Clear
+activity** hides what is listed now; the audit log keeps every entry. The
+common warnings from gosftpd are shown in plain words, such as a shared
+folder that was moved or whose disk is not connected, others as gosftpd
+wrote them.
 
 ## Stop sharing
 
 **Stop sharing** waits up to 30 seconds for connected people to finish,
 then stops; **Stop now** ends their connections at once. Closing the
-window stops sharing too: it asks first when someone is connected. The
-app keeps the folders, the people and the host key: the next time you
-open it, **Start sharing** shares them again, and people's programs
-connect as before.
+window stops sharing too: it asks first when someone is connected, and then
+stays open for up to 30 seconds while they finish. The app keeps the
+folders, the people and the host key: the next time you open it, **Start
+sharing** shares them again, and people's programs connect as before.
 
 The app never leaves gosftpd running behind it: even when the app is
 killed or crashes, gosftpd stops, as on `kill -TERM`. One copy runs per
@@ -268,14 +316,16 @@ The app keeps gosftpd's files in its state directory, with mode 0700:
 - `config.toml`, the configuration, and `users.d/`, a file per person;
 - the host key, `ssh_host_ed25519_key`, and its `.pub`;
 - `audit/audit.jsonl`, the [audit log](audit-log.md) of every sign-in,
-  transfer and change.
+  transfer and change. It grows with every transfer: to start a new one,
+  stop sharing and delete it, or have logrotate cut it with `copytruncate`
+  ([Rotation](audit-log.md#rotation)).
 
 The app's own settings, such as what **Clear activity** hid, are in
 `gosftpd-gui.conf` next to the state directory.
 
-Every action is a gosftpd command, with `--config` set to the state
-directory's `config.toml`. You can run them yourself, with the app's
-gosftpd (`/usr/libexec/gosftpd-gui/gosftpd`, on Arch
+Every action is a gosftpd command on the state directory's `config.toml`,
+which `--config` names (`--out` for `init`). You can run them yourself, with
+the app's gosftpd (`/usr/libexec/gosftpd-gui/gosftpd`, on Arch
 `/usr/lib/gosftpd-gui/gosftpd`, on macOS
 `gosftpd-gui.app/Contents/MacOS/gosftpd`). Quit the app first: it reads
 the configuration when it opens, and **Start sharing** writes the folders
@@ -283,24 +333,41 @@ its window shows, which would undo a change made meanwhile.
 
 | In the app | gosftpd command |
 |---|---|
-| Start sharing, with folders and a port | `gosftpd init --force …`, then `gosftpd serve --config …` |
-| Add a person with a password | `gosftpd user add NAME --password-stdin --write --access FOLDER=PERM` |
+| Start sharing | `gosftpd init --force --out CONFIG --state-dir DIR --dir FOLDER=PATH --listen :2022 …` when something changed, then `gosftpd serve --config CONFIG …` |
+| Add, remove or switch a folder; the choice for existing files | `gosftpd init --force …` again. Before a folder goes, `gosftpd user set NAME --access …`, or `--no-access`, for each person who had it |
+| Add a person with a password | `gosftpd user add NAME --password-stdin --write --access FOLDER=PERM`; before the first one, `gosftpd init --force … --password-logins` |
 | Add a person with a public key | `gosftpd user add NAME --key 'ssh-ed25519 …' --write --access FOLDER=PERM` |
-| Access… | `gosftpd user set NAME --access FOLDER=PERM` |
+| Access… | `gosftpd user set NAME --access FOLDER=PERM`, or `--no-access` |
 | Password… | `gosftpd user set NAME --password-stdin` |
 | Disable, Enable, Remove | `gosftpd user disable NAME`, `user enable NAME`, `user remove NAME` |
+| Any change while sharing | then a reload, `kill -HUP` |
+| Stop sharing, Stop now | `kill -TERM` once, or twice |
 | The lists in the window | `gosftpd config show --json`, `gosftpd user list --json` |
 
-To start from scratch, quit the app and delete the state directory: the
-next start creates a new host key, which people's programs will warn
-about.
+PERM is `read`, `upload`, `readwrite` or `full`.
+
+**Settings you add to `config.toml` by hand, such as limits, do not last:**
+the app writes the whole file again when you change a folder, the port or
+the choice for existing files, and when the first person with a password
+comes or the last one goes. For a server with settings of its own, use
+[gosftpd without the app](install.md).
+
+To start from scratch, quit the app and delete the state directory (on
+Linux, `rm -r ~/.config/gosftpd-gui`): the next start creates a new host
+key, which people's programs will warn about.
 
 ## Troubleshooting
 
 - **"Error: Could not listen on …. Another program may use port 2022:
   choose another port."**: another program, perhaps another SFTP server,
-  listens on that port.
-  Choose another **Port** and **Start sharing** again.
+  listens on that port. Choose another **Port** and **Start sharing** again.
+  When the message says "permission denied", the port is below 1024, which
+  Linux keeps for the system: choose a higher one.
+- **"… does not exist"**: a shared folder was moved, renamed or deleted, or
+  its disk is not connected. Put it back or connect the disk, or **Remove**
+  the folder while another one is left. When it was the only one, make a
+  folder of that name again, start sharing, add the new folder and then
+  remove the old one.
 - **macOS says the app is damaged or cannot be opened**: download the
   `.dmg` again and check it against `checksums.txt`, then follow the steps
   under [macOS](#macos).

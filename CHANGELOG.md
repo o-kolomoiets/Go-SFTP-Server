@@ -10,14 +10,15 @@ Incompatible changes are prefixed with **BREAKING:**.
 
 A desktop app, `gosftpd-gui`, that shares folders from your own computer
 without a terminal ([docs/gui.md](docs/gui.md)). Uploads with OpenSSH's
-`sftp` about twice as fast, and a quarter less CPU time for many small files
+`sftp` about twice as fast, and a third less CPU time for many small files
 ([docs/benchmarks.md](docs/benchmarks.md)). And fixes for what a check of
 the code against the security checklist found
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)):
 uploads already open can no longer fill the disk, and connections that
 never log in can no longer keep others out for good. An existing v0.5.0
 configuration needs no change, but read Upgrading below if you have an old
-RSA host key or a monitor that keeps connections open.
+RSA host key, a monitor that keeps connections open, or a script that runs
+`gosftpd init --force`.
 
 ### Added
 
@@ -34,17 +35,18 @@ RSA host key or a monitor that keeps connections open.
     user, the host key's fingerprint, the `known_hosts` line and the `sftp`
     command;
   - see under Activity who is connected and the latest finished uploads,
-    downloads and changes, with the time, the person, the size and the
-    file, a filter, and gosftpd's warnings in plain words;
+    downloads and changes, also refused and failed ones, with the time, the
+    person, the size and the file, a filter, and gosftpd's warnings;
   - change a password, or disable or remove someone, which ends their
     connections at once.
 
-  Changes apply while sharing. A connected person gets a changed access
-  when they connect again, and the app says so before a change that moves
-  someone's paths. When a change needs a restart of gosftpd (under Landlock,
-  a new folder), the app restarts it if nobody is connected, and otherwise
-  offers to. Closing the window stops sharing, after asking when someone is
-  connected. The app refuses to run as root.
+  Changes apply while sharing, for a connected person once they connect
+  again. The app warns before a change that moves someone's paths, and when
+  a change needs a restart of gosftpd (under Landlock, a new folder) it
+  restarts it if nobody is connected, and otherwise offers to. Closing the
+  window stops sharing, after asking when someone is connected.
+  `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
+  run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
   later, an rpm for Fedora 44 and later, an rpm for EL 9 with EPEL, and an
   Arch package, which use the system's Qt 6; and for macOS 14.4 or later on
@@ -73,8 +75,10 @@ RSA host key or a monitor that keeps connections open.
     `server.stop` instead of serving on unseen.
   - `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
     `--on-conflict`, `--audit-output` (it creates the file's directory, mode
-    0700), `--read-only MOUNT`, `--password-logins`,
-    `--disconnect-removed-users`, `--no-user` and `--no-create`.
+    0700), `--read-only MOUNT`, `--password-logins`, `--no-user` (add no
+    user), `--no-create` (a missing folder is an error, and is not created)
+    and `--disconnect-removed-users` (a reload closes the connections of
+    users it removes or disables).
   - `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
     replaces a user's access in its included file, keeping comments, after
     checking the configuration. `user add` and `user set` take
@@ -115,43 +119,45 @@ RSA host key or a monitor that keeps connections open.
   KiB without `-B`: gosftpd answers `limits@openssh.com`
   ([ADR 0004](docs/adr/0004-limits-extension.md)), as OpenSSH's own server
   does, with WRITEs of up to 261 120 bytes, READs of 32 KiB and the
-  session's `max_open_handles`. With `aes128-gcm@openssh.com`, a 1 GiB
-  upload went from 289 to 466 MiB/s with 37% less CPU time; 32 uploads at
-  once took about 2 MiB more memory each. OpenSSH's `sftp` without `-R` also
-  keeps at most `max_open_handles` requests in flight, so a value under 64
-  slows its transfers.
+  session's `max_open_handles`. With this and the next change, a 1 GiB upload
+  with `aes128-gcm@openssh.com` went from 289 to 617 MiB/s in the benchmarks;
+  32 uploads at once took about 2 MiB more memory each. OpenSSH's `sftp`
+  without `-R` also keeps at most `max_open_handles` requests in flight, so a
+  value under 64 slows its transfers.
 - gosftpd allocates 8 MiB at start that it never uses, a heap ballast, so
   that Go's garbage collector lets 8 MiB more garbage pile up between
   collections ([ADR 0014](docs/adr/0014-gc-ballast.md)): in the benchmarks a
-  1 GiB transfer took 10–44% less CPU time, most of them about a fifth, and
-  the upload above went from 466 to 617 MiB/s. The ballast takes no physical
-  memory on Linux and macOS (on Windows it is committed memory) but counts
-  in `go_memstats_heap_alloc_bytes` and `go_memstats_sys_bytes`; a transfer
-  took 7–10 MiB more memory. With `GOGC` set in the environment there is no
-  ballast ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
+  1 GiB transfer took 10–44% less CPU time, most of them about a fifth. The
+  ballast takes no physical memory on Linux and macOS (on Windows it is
+  committed memory) but counts in `go_memstats_heap_alloc_bytes` and
+  `go_memstats_sys_bytes`; a transfer took 7–10 MiB more memory. With `GOGC`
+  set in the environment there is no ballast
+  ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
 - Faster with many small files, lighter with large directories. Once a user
   had 4096 recorded uploads of their own, every new file scanned the whole
   record for the oldest entry: 12% of the CPU time of uploading 10 000 files
-  of 4 KiB. That record and the one of stat redirects now find it at once,
-  and the upload takes 25% less CPU time. A directory listing no longer
-  keeps the entries it has sent until the client closes it: listing 100 000
-  entries took 58 MiB, now 19 MiB, which the idle process kept too.
-- `gosftpd init --force` checks the new file with the users it includes, as
-  `config validate --check-fs` does, and writes it only if it is valid;
-  otherwise it prints the problems, exits with 2 and leaves the old file as
-  it was. It replaces the old file through a temporary file and a rename
-  instead of truncating it. With `--force`, a user without an
-  authorized_keys file and a symbolic link at `--out` are refused.
+  of 4 KiB. That record and the one of stat redirects now find it at once;
+  with the ballast above, the upload takes 35% less CPU time. A directory
+  listing no longer keeps the entries it has sent until the client closes
+  it: listing 100 000 entries took 58 MiB, now 29 MiB with the ballast.
+- **BREAKING:** `gosftpd init --force` checks the new file with the users it
+  includes, as `config validate --check-fs` does, and writes it only if it is
+  valid; otherwise it prints the problems, exits with 2 and leaves the old
+  file as it was. It replaces the old file through a temporary file and a
+  rename instead of truncating it. With `--force`, a user without an
+  authorized_keys file and a symbolic link at `--out` are refused. See
+  Upgrading.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
 - Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
   `golang.org/x/term` v0.49.0, `github.com/pkg/sftp` v1.13.13,
-  `github.com/spf13/pflag` v1.1.0 and
-  `github.com/landlock-lsm/go-landlock` v0.11.2. With them:
+  `github.com/spf13/pflag` v1.1.0,
+  `github.com/landlock-lsm/go-landlock` v0.11.2, and the current
+  `distroless/static-debian13:nonroot` as the image's base. With them:
   - keys that a client offers and the server refuses, as an SSH agent tries
     its keys, count toward `limits.max_auth_tries` only once there have been
-    that many of them, so a client with several keys is cut off later than
-    before;
+    that many of them: with the default of 6, a client is cut off at its
+    12th refused key instead of its 6th;
   - `--help` shows a boolean flag as `--name[=true|false]`, for example
     `--password-logins[=true|false]`. The flags are given as before; an
     invalid value such as `--password-logins=yes` now says that it must be
@@ -163,8 +169,8 @@ Found by the check against the security checklist
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)).
 
 - **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
-  keys already did; gosftpd refuses to start with a smaller one. See
-  Upgrading.
+  keys already did; gosftpd refuses to start with a smaller one, also as the
+  next or the previous key of a rotation. See Upgrading.
 - The time connections hold a slot before login without logging in counts
   toward a ban, one failure per `handshake_timeout` of it summed over the
   source's connections, at most one per connection, less the time gosftpd
@@ -212,12 +218,18 @@ Found by the check against the security checklist
 ### Upgrading
 
 - An RSA host key of fewer than 2048 bits stops the new version from
-  starting, and its `gosftpd hostkey rotate` cannot load it either. Rotate
-  to a new key with the version you run now (`gosftpd hostkey rotate`, see
-  [configuration.md](docs/configuration.md#host-keys)) before upgrading, so
-  clients learn the new key first. `ssh-keygen` has made 3072-bit RSA keys
-  by default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
-  affected.
+  starting, and its `gosftpd hostkey rotate` cannot load it either. Before
+  upgrading, rotate to a new key with the version you run now, all the way,
+  with a reload after each step: `gosftpd hostkey rotate`, and once clients
+  have learned the new key `--finish`, then `--retire`, which deletes the old
+  one ([configuration.md](docs/configuration.md#rotation)). The new version
+  refuses the small key also as `KEY.old`. `ssh-keygen` has made 3072-bit RSA
+  keys by default since OpenSSH 8.0, so only a key made with `-b` below 2048
+  is affected.
+- A script that runs `gosftpd init --force` without an authorized_keys file
+  now fails: give it `--authorized-keys FILE`, or `--no-user` and add the
+  users with `gosftpd user add`. When `--out` is a symbolic link, name the
+  file it points to.
 - A monitor that connects and waits for `handshake_timeout`, rather than
   closing at once, now counts toward a ban, and so does every connection of
   a client that keeps them open without logging in: list such monitors in
