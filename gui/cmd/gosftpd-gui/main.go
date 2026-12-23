@@ -39,15 +39,21 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gosftpd-gui", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard) // the usage goes where the case needs it, below
 	startSharing := fs.Bool("start-sharing", false, "start sharing at launch, as the Start sharing button does, if a folder was shared before")
 	gosftpd := fs.String("gosftpd", "", "the gosftpd to run (development builds only; a release runs the one shipped with it)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	if err := fs.Parse(args); err != nil {
+	switch err := fs.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, "gosftpd-gui shares folders of this computer over SFTP from a window.\n\nOptions:\n")
+		fs.SetOutput(stdout)
+		fs.PrintDefaults()
+		return 0
+	case err != nil:
+		fmt.Fprintf(stderr, "gosftpd-gui: %v\nRun 'gosftpd-gui --help' for the options.\n", err)
 		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "gosftpd-gui: unexpected argument %q\n", fs.Arg(0))
+	case fs.NArg() > 0:
+		fmt.Fprintf(stderr, "gosftpd-gui: unexpected argument %q\nRun 'gosftpd-gui --help' for the options.\n", fs.Arg(0))
 		return 2
 	}
 	if *showVersion {
@@ -63,6 +69,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if runtime.GOOS != "darwin" && !hasDisplay() {
+		fmt.Fprintln(stderr, "gosftpd-gui: no desktop to show its window on: neither DISPLAY nor WAYLAND_DISPLAY is set. "+
+			"Start it from a desktop session. On a server without one, use gosftpd itself: "+quickstart)
+		return 1
+	}
 	setPlatform()
 	// Only the program's name: Qt reads options such as -platform from
 	// its arguments.
@@ -74,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	a, lock, err := setup(*gosftpd)
 	if err != nil {
 		fmt.Fprintln(stderr, "gosftpd-gui:", err)
-		qt.QMessageBox_Critical(nil, "gosftpd", err.Error())
+		qtui.ShowError(err.Error())
 		return 1
 	}
 	defer func() { _ = lock.Release() }()
@@ -127,6 +138,26 @@ func setup(gosftpd string) (*app.App, *supervisor.Lock, error) {
 		a.PrefsPath = p
 	}
 	return a, lock, nil
+}
+
+// quickstart is where the server without a window is explained.
+const quickstart = "https://github.com/o-kolomoiets/Go-SFTP-Server/blob/main/docs/quickstart.md"
+
+// hasDisplay reports whether the environment names a desktop. Without one
+// Qt aborts the program, with a stack trace.
+func hasDisplay() bool {
+	for _, v := range []string{"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"} {
+		if os.Getenv(v) != "" {
+			return true
+		}
+	}
+	// Without WAYLAND_DISPLAY, Wayland's own default.
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "wayland-0")) //nolint:gosec // G703: the user's own directory
+	return err == nil
 }
 
 // allowedPlatforms are the Qt platform plugins the GUI runs on. Others

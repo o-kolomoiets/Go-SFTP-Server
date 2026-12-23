@@ -304,7 +304,10 @@ func TestInitErrors(t *testing.T) {
 		}, "Error: --audit-output: mkdir "},
 		{"no-create with a missing directory", func(dir, keys string) []string {
 			return []string{"--authorized-keys", keys, "--no-create", "--dir", "data=" + filepath.Join(dir, "data")}
-		}, "does not exist, and with --no-create it is never created"},
+		}, "does not exist (with --no-create each directory must exist"},
+		{"allow-missing without no-create", func(dir, keys string) []string {
+			return []string{"--authorized-keys", keys, "--allow-missing", "--dir", "data=" + filepath.Join(dir, "data")}
+		}, "Error: --allow-missing needs --no-create"},
 		{"force without keys", func(dir, _ string) []string {
 			return []string{"--force", "--dir", filepath.Join(dir, "inbox")}
 		}, "Error: no authorized_keys file for alice: with --force, pass --authorized-keys FILE, or --no-user"},
@@ -598,4 +601,64 @@ func TestInitNoCreateUserMount(t *testing.T) {
 	if code != exitUsage || !strings.Contains(stderr, filepath.Join(dir, "missing")+" does not exist") {
 		t.Errorf("exit %d\n%s%s", code, stdout, stderr)
 	}
+}
+
+// TestInitAllowMissing: with --allow-missing, a configuration is written
+// although a directory cannot be used now, with a warning that names it. The
+// rest is checked as without it, and serve needs the directory.
+func TestInitAllowMissing(t *testing.T) {
+	dir, _ := initSetup(t)
+	out := filepath.Join(dir, "state", "config.toml")
+	docs, file := filepath.Join(dir, "disk", "docs"), filepath.Join(dir, "file")
+	if err := os.Mkdir(filepath.Dir(out), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, file, "")
+	flags := []string{
+		"--out", out, "--state-dir", filepath.Dir(out), "--no-user", "--no-create", "--allow-missing",
+		"--dir", "inbox=" + filepath.Join(dir, "inbox"),
+	}
+	for i, tc := range []struct{ mount, problem string }{
+		{"docs=" + docs, "warning: mount docs: " + docs + " does not exist; gosftpd does not start until this is fixed\n"},
+		{"home=" + filepath.Join(docs, "{user}"), "warning: mount home: " + docs + " does not exist;"},
+		{"file=" + file, "warning: mount file: " + file + " is not a directory;"},
+	} {
+		args := append(slices.Clone(flags), "--dir", tc.mount)
+		if i > 0 {
+			args = append(args, "--force")
+		}
+		_, stderr := runInitOK(t, args...)
+		if !strings.Contains(stderr, tc.problem) || strings.Contains(stderr, "mount inbox") {
+			t.Errorf("%s: stderr %q, want %q", tc.mount, stderr, tc.problem)
+		}
+		name, path, _ := strings.Cut(tc.mount, "=")
+		if m := initLoad(t, out).Mounts[name]; m == nil || m.Path != path || m.Create {
+			t.Errorf("%s: written as %+v", tc.mount, m)
+		}
+		if code, _, _ := execute(t, "config", "validate", "--check-fs", "--config", out); code != exitUsage {
+			t.Errorf("%s: config validate --check-fs: exit %d, want %d", tc.mount, code, exitUsage)
+		}
+	}
+
+	// Another problem still refuses the file, and leaves the old one.
+	before, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := execute(t, append(append([]string{"init", "--force"}, flags...), "--dir", "docs="+docs, "--dir", "state="+filepath.Dir(out))...)
+	if code != exitUsage || !strings.Contains(stderr, "mounts.state.path: covers the configuration file") {
+		t.Errorf("a mount that covers the configuration: exit %d\n%s", code, stderr)
+	}
+	if after, err := os.ReadFile(out); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the old file changed: %v", err)
+	}
+
+	// Back in its place, the directory is served as before.
+	if err := os.MkdirAll(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr := runInitOK(t, append(slices.Clone(flags), "--force", "--dir", "docs="+docs)...); strings.Contains(stderr, "mount docs") {
+		t.Errorf("a warning about a directory that is there: %s", stderr)
+	}
+	initValid(t, out)
 }

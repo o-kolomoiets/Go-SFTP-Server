@@ -48,7 +48,7 @@ is in [architecture.md](architecture.md); how to propose a change is in
 | `make generate` | Man pages, shell completions, `THIRD_PARTY_LICENSES` and the image's empty directories, into `out/`, as a release makes them |
 | `make interop` | Real clients against a fresh build ([below](#interop)) |
 | `make bench` | The benchmarks against OpenSSH ([benchmarks.md](benchmarks.md)) |
-| `make gui` | Builds `bin/gosftpd-gui`; its first build takes minutes |
+| `make gui` | Builds `bin/gosftpd-gui`, to run as `bin/gosftpd-gui --gosftpd bin/gosftpd`; its first build takes minutes |
 | `make gui-packages` | The GUI's deb, rpm and Arch packages, built in containers as a release builds them; about half an hour cold |
 | `make gui-macos` | The GUI's macOS app in a `.dmg`, on macOS |
 | `make clean` | Removes `bin/`, `dist/`, `out/` and `coverage/` |

@@ -8,9 +8,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 
@@ -18,9 +18,8 @@ import (
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
 )
 
-// People and folders once a folder was shared (M5b-04): every change is
-// a gosftpd command, run at once, and read by gosftpd at once while it
-// shares (ADR 0013, "Lifecycle").
+// The people (M5b-04): the list of those of the configuration, the form
+// for a new one, and the dialogs that ask about them.
 
 // personRow is a person in the list.
 type personRow struct {
@@ -40,33 +39,20 @@ var permChoices = []permChoice{
 	{"", "No access"},
 	{"read", "Read: download files"},
 	{"upload", "Upload: add new files"},
-	{"readwrite", "Read and write: download, upload, replace"},
+	{"readwrite", "Read and write: download, upload, rename"},
 	{"full", "Full: also delete"},
 }
 
-// includes reports whether permissions a allow at least what b does, for
-// gosftpd's presets: full covers all, readwrite covers read and upload.
-func includes(a, b string) bool {
-	switch {
-	case a == b, b == "":
-		return true
-	case a == "full":
-		return slices.Contains([]string{"read", "upload", "readwrite"}, b)
-	case a == "readwrite":
-		return b == "read" || b == "upload"
-	}
-	return false
-}
+// permWords are the permission presets as the list of people shows them.
+var permWords = map[string]string{"readwrite": "read and write"}
 
-// narrows reports whether access after takes anything away that before
-// gave.
-func narrows(before, after map[string]string) bool {
-	for folder, p := range before {
-		if !includes(after[folder], p) {
-			return true
-		}
-	}
-	return false
+// onConflictChoices are the values of on_conflict in the order of their
+// combo box, with what they mean.
+var onConflictChoices = []permChoice{
+	{"rename", "Keep both: the new file gets another name"},
+	{"reject", "Refuse the upload"},
+	{"overwrite", "Replace the old file"},
+	{"version", "Replace it and keep the old one as a version"},
 }
 
 // pathsMove says how the person's paths change when their folders go
@@ -85,15 +71,6 @@ func pathsMove(name string, before, after map[string]string) string {
 	return fmt.Sprintf("%s keeps only %s, whose files move to the top: /%s/report.pdf becomes /report.pdf. Tell them, or their programs will not find the old paths.", name, folder, folder)
 }
 
-// onConflictChoices are the values of on_conflict in the order of their
-// combo box, with what they mean.
-var onConflictChoices = []permChoice{
-	{"rename", "Keep both: the new file gets another name"},
-	{"reject", "Refuse the upload"},
-	{"overwrite", "Replace the old file"},
-	{"version", "Replace it and keep the old one as a version"},
-}
-
 // showPeople lists the people of the configuration with what each may do.
 func (w *Window) showPeople() {
 	for _, r := range w.peopleRows {
@@ -109,7 +86,6 @@ func (w *Window) showPeople() {
 	for _, p := range w.cur.People {
 		w.addPersonRow(p)
 	}
-	w.updateEnabled()
 }
 
 func (w *Window) addPersonRow(p supervisor.Person) {
@@ -117,36 +93,58 @@ func (w *Window) addPersonRow(p supervisor.Person) {
 	l := qt.NewQHBoxLayout2()
 	l.SetContentsMargins(0, 0, 0, 0)
 	r.w.SetLayout(l.QLayout)
-	label := qt.NewQLabel3(personText(p))
-	label.SetWordWrap(true)
-	l.AddWidget2(label.QWidget, 1)
-	r.access = qt.NewQPushButton3("Access…")
+	l.AddWidget2(newLabel(personText(p)).QWidget, 1)
+	r.access = newButton("Access…", func() { w.editAccess(r.p) })
 	r.access.SetAccessibleName("Access of " + p.Name)
-	r.access.OnClicked(func() { w.editAccess(r.p) })
-	r.password = qt.NewQPushButton3("Password…")
+	r.password = newButton("Password…", func() { w.newPassword(r.p) })
 	r.password.SetAccessibleName("New password for " + p.Name)
-	r.password.OnClicked(func() { w.newPassword(r.p) })
+	toggle := "Disable"
 	if p.Status == "disabled" {
-		r.toggle = qt.NewQPushButton3("Enable")
-		r.toggle.SetAccessibleName("Enable " + p.Name)
-	} else {
-		r.toggle = qt.NewQPushButton3("Disable")
-		r.toggle.SetAccessibleName("Disable " + p.Name)
+		toggle = "Enable"
 	}
-	r.toggle.OnClicked(func() { w.toggle(r.p) })
-	r.remove = qt.NewQPushButton3("Remove")
+	r.toggle = newButton(toggle, func() { w.toggle(r.p) })
+	r.toggle.SetAccessibleName(toggle + " " + p.Name)
+	r.remove = newButton("Remove", func() { w.removePerson(r.p) })
 	r.remove.SetAccessibleName("Remove " + p.Name)
-	r.remove.OnClicked(func() { w.removePerson(r.p) })
 	for _, b := range []*qt.QPushButton{r.access, r.password, r.toggle, r.remove} {
 		l.AddWidget(b.QWidget)
 	}
 	w.peopleBox.AddWidget(r.w)
+	r.w.Show() // as in addRow
 	w.peopleRows = append(w.peopleRows, r)
 }
 
 // personText is a person as the list shows them: name, how they sign in,
 // what they may do, and whether they are disabled.
 func personText(p supervisor.Person) string {
+	how := signIn(p)
+	if len(how) == 0 {
+		how = append(how, "no way to sign in")
+	}
+	access := "No folder"
+	if len(p.Access) > 0 {
+		parts := make([]string, 0, len(p.Access))
+		for _, folder := range slices.Sorted(maps.Keys(p.Access)) {
+			perm := p.Access[folder]
+			if words, ok := permWords[perm]; ok {
+				perm = words
+			}
+			parts = append(parts, folder+": "+perm)
+		}
+		access = strings.Join(parts, ", ")
+	}
+	s := fmt.Sprintf("%s (%s). %s", p.Name, strings.Join(how, " or "), access)
+	switch p.Status {
+	case "disabled":
+		s += ". Disabled"
+	case "expired": // set by hand
+		s += ". Expired: they may no longer log in"
+	}
+	return s
+}
+
+// signIn is what the person signs in with.
+func signIn(p supervisor.Person) []string {
 	var how []string
 	if p.Password {
 		how = append(how, "password")
@@ -154,69 +152,107 @@ func personText(p supervisor.Person) string {
 	if p.Keys > 0 {
 		how = append(how, "public key")
 	}
-	if len(how) == 0 {
-		how = append(how, "no way to sign in")
+	return how
+}
+
+// accessForm is a dialog that asks what a person may do in each folder.
+type accessForm struct {
+	dlg    *qt.QDialog
+	combos []*qt.QComboBox // by folder, in the order of the configuration
+	ok     *qt.QPushButton
+	choice func() map[string]string // folder name to permissions
+}
+
+// newAccessForm builds the dialog for the person named name, who may do
+// access now. isNew is set for a person who is added: they need a folder.
+func (w *Window) newAccessForm(name string, folders []supervisor.Folder, access map[string]string, isNew bool) *accessForm {
+	f := &accessForm{dlg: qt.NewQDialog(w.win.QWidget)}
+	f.dlg.SetWindowTitle("Access of " + name)
+	l := qt.NewQVBoxLayout2()
+	f.dlg.SetLayout(l.QLayout)
+	intro := fmt.Sprintf("What %s may do in each folder", name)
+	if isNew {
+		intro += ", at least one"
 	}
-	access := "no folder"
-	if len(p.Access) > 0 {
-		parts := make([]string, 0, len(p.Access))
-		for _, folder := range slices.Sorted(maps.Keys(p.Access)) {
-			parts = append(parts, folder+": "+p.Access[folder])
+	if slices.ContainsFunc(folders, func(f supervisor.Folder) bool { return f.ReadOnly }) {
+		intro += ". In a read-only folder nobody changes anything, whatever you choose"
+	}
+	l.AddWidget(newLabel(intro + ":").QWidget)
+	form := qt.NewQFormLayout2()
+	values := make([][]string, len(folders))
+	f.choice = func() map[string]string {
+		m := map[string]string{}
+		for i, c := range f.combos {
+			if v := values[i][c.CurrentIndex()]; v != "" {
+				m[folders[i].Name] = v
+			}
 		}
-		access = strings.Join(parts, ", ")
+		return m
 	}
-	s := fmt.Sprintf("%s (%s). %s", p.Name, strings.Join(how, " or "), access)
-	if p.Status == "disabled" {
-		s += ". Disabled"
+	for n, folder := range folders {
+		c := newComboBox()
+		for _, ch := range permChoices {
+			c.AddItem(ch.label)
+			values[n] = append(values[n], ch.value)
+		}
+		cur := access[folder.Name]
+		i := slices.Index(values[n], cur)
+		if i < 0 { // set by hand: kept unless changed
+			c.AddItem("As set by hand: " + cur)
+			values[n] = append(values[n], cur)
+			i = len(values[n]) - 1
+		}
+		c.SetCurrentIndex(i)
+		text := folder.Name
+		if folder.ReadOnly {
+			text += " (read only)"
+		}
+		c.SetAccessibleName(text)
+		c.OnCurrentIndexChanged(func(int) { f.ok.SetEnabled(!isNew || len(f.choice()) > 0) })
+		label := newLabel(text + ":")
+		label.SetWordWrap(false)
+		label.SetBuddy(c.QWidget)
+		form.AddRow(label.QWidget, c.QWidget)
+		f.combos = append(f.combos, c)
 	}
-	return s
+	l.AddLayout(form.QLayout)
+	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, f.dlg.QWidget)
+	buttons.OnAccepted(f.dlg.Accept)
+	buttons.OnRejected(f.dlg.Reject)
+	l.AddWidget(buttons.QWidget)
+	f.ok = buttons.Button(qt.QDialogButtonBox__Ok)
+	f.ok.SetEnabled(!isNew || len(access) > 0)
+	return f
+}
+
+// askAccessForm asks with an accessForm: Window.askAccess, which tests
+// replace. ok is false when the person cancelled.
+func (w *Window) askAccessForm(name string, folders []supervisor.Folder, access map[string]string, isNew bool) (chosen map[string]string, ok bool) {
+	f := w.newAccessForm(name, folders, access, isNew)
+	defer f.dlg.DeleteLater()
+	if w.exec(f.dlg) != int(qt.QDialog__Accepted) {
+		return nil, false
+	}
+	return f.choice(), true
+}
+
+// newAccess is what a new person may do: with one folder, upload to it or
+// read it; with more, what the window asks for each. ok is false when
+// that was cancelled.
+func (w *Window) newAccess(name string, folders []supervisor.Folder) (access map[string]string, ok bool) {
+	if len(folders) == 1 {
+		return app.FullAccess(folders), true
+	}
+	if access, ok = w.askAccess(name, folders, nil, true); !ok || len(access) == 0 {
+		w.setStatus("Nothing was changed.")
+		return nil, false
+	}
+	return access, true
 }
 
 // editAccess asks what the person may do in each folder.
 func (w *Window) editAccess(p supervisor.Person) {
-	dlg := qt.NewQDialog(w.win.QWidget)
-	dlg.SetWindowTitle("Access of " + p.Name)
-	l := qt.NewQVBoxLayout2()
-	dlg.SetLayout(l.QLayout)
-	intro := qt.NewQLabel3(fmt.Sprintf("What %s may do in each folder:", p.Name))
-	intro.SetWordWrap(true)
-	l.AddWidget(intro.QWidget)
-	form := qt.NewQFormLayout2()
-	combos := map[string]*qt.QComboBox{}
-	values := map[string][]string{}
-	for _, f := range w.cur.Settings.Folders {
-		c := qt.NewQComboBox2()
-		var vals []string
-		for _, ch := range permChoices {
-			c.AddItem(ch.label)
-			vals = append(vals, ch.value)
-		}
-		cur := p.Access[f.Name]
-		i := slices.Index(vals, cur)
-		if i < 0 { // set by hand: kept unless changed
-			c.AddItem("As set by hand: " + cur)
-			vals = append(vals, cur)
-			i = len(vals) - 1
-		}
-		c.SetCurrentIndex(i)
-		c.SetAccessibleName(f.Name)
-		form.AddRow3(f.Name+":", c.QWidget)
-		combos[f.Name], values[f.Name] = c, vals
-	}
-	l.AddLayout(form.QLayout)
-	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, dlg.QWidget)
-	buttons.OnAccepted(dlg.Accept)
-	buttons.OnRejected(dlg.Reject)
-	l.AddWidget(buttons.QWidget)
-	ok := dlg.Exec() == int(qt.QDialog__Accepted)
-	access := map[string]string{}
-	for name, c := range combos {
-		if v := values[name][c.CurrentIndex()]; v != "" {
-			access[name] = v
-		}
-	}
-	dlg.DeleteLater()
-	if ok {
+	if access, ok := w.askAccess(p.Name, w.cur.Settings.Folders, p.Access, false); ok {
 		w.applyAccess(p, access)
 	}
 }
@@ -229,371 +265,263 @@ func (w *Window) applyAccess(p supervisor.Person, access map[string]string) {
 	if move := pathsMove(p.Name, p.Access, access); move != "" && !w.confirm("Change the paths of "+p.Name+"?", move) {
 		return
 	}
-	var narrowed []string
-	if narrows(p.Access, access) {
-		narrowed = []string{p.Name}
+	done := fmt.Sprintf("Changed what %s may do.", p.Name)
+	if w.cur.Settings.OnConflict == "overwrite" && slices.Contains(slices.Collect(maps.Values(access)), "upload") {
+		done += " " + cannotReplace([]string{p.Name})
 	}
-	w.change(fmt.Sprintf("Changed what %s may do.", p.Name), narrowed, func(ctx context.Context) (app.Change, error) {
-		return w.app.SetAccess(ctx, p.Name, access)
-	})
+	w.do(change{done: done, run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+		return w.app.SetAccess(ctx, cur, p.Name, access)
+	}})
 }
 
-// newPassword asks for a new password for the person, typed or generated.
-func (w *Window) newPassword(p supervisor.Person) {
-	dlg := qt.NewQDialog(w.win.QWidget)
-	dlg.SetWindowTitle("New password for " + p.Name)
+// passwordForm is the dialog that asks for a new password for a person,
+// typed or generated.
+type passwordForm struct {
+	dlg    *qt.QDialog
+	intro  *qt.QLabel
+	field  *qt.QLineEdit
+	warned bool // it says that OK may end their connection
+}
+
+func (w *Window) newPasswordForm(p supervisor.Person) *passwordForm {
+	f := &passwordForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit2(), warned: p.Password && w.cuts() && slices.Contains(w.who, p.Name)}
+	f.dlg.SetWindowTitle("New password for " + p.Name)
 	l := qt.NewQVBoxLayout2()
-	dlg.SetLayout(l.QLayout)
-	note := qt.NewQLabel3(fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name))
-	note.SetWordWrap(true)
-	l.AddWidget(note.QWidget)
+	f.dlg.SetLayout(l.QLayout)
+	intro := fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name)
+	if f.warned {
+		intro += fmt.Sprintf(" %s is connected: if they signed in with the old password, OK ends their connection at once, and a transfer under way is cut off.", p.Name)
+	}
+	f.intro = newLabel(intro)
+	l.AddWidget(f.intro.QWidget)
 	row := qt.NewQHBoxLayout2()
-	field := qt.NewQLineEdit2()
-	field.SetEchoMode(qt.QLineEdit__Password)
-	field.SetAccessibleName("New password")
-	gen := qt.NewQPushButton3("Generate…")
-	gen.SetAccessibleName("Generate a password")
-	gen.OnClicked(func() {
+	f.field.SetEchoMode(qt.QLineEdit__Password)
+	f.field.SetAccessibleName("New password")
+	gen := newButton("Generate…", func() {
 		pw := supervisor.GeneratePassword()
-		field.SetText(pw)
+		f.field.SetText(pw)
 		w.showGenerated(p.Name, pw)
 	})
-	row.AddWidget(field.QWidget)
+	gen.SetAccessibleName("Generate a password")
+	row.AddWidget(f.field.QWidget)
 	row.AddWidget(gen.QWidget)
 	l.AddLayout(row.QLayout)
-	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, dlg.QWidget)
-	buttons.OnAccepted(dlg.Accept)
-	buttons.OnRejected(dlg.Reject)
+	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, f.dlg.QWidget)
+	buttons.OnAccepted(f.dlg.Accept)
+	buttons.OnRejected(f.dlg.Reject)
 	l.AddWidget(buttons.QWidget)
-	ok := dlg.Exec() == int(qt.QDialog__Accepted)
-	pw := field.Text()
-	field.SetText("")
-	dlg.DeleteLater()
-	if ok {
-		w.applyPassword(p, pw)
+	return f
+}
+
+// newPassword asks for a new password for the person.
+func (w *Window) newPassword(p supervisor.Person) {
+	f := w.newPasswordForm(p)
+	ok := w.exec(f.dlg) == int(qt.QDialog__Accepted)
+	pw := f.field.Text()
+	f.field.SetText("")
+	f.dlg.DeleteLater()
+	if !ok {
+		w.oldPassword(p)
+		return
+	}
+	w.applyPassword(p, pw, f.warned)
+}
+
+// oldPassword says that the person has no new password: they may have
+// been sent the one that was generated.
+func (w *Window) oldPassword(p supervisor.Person) {
+	if p.Password {
+		w.setStatus(fmt.Sprintf("Nothing was changed: %s signs in with the old password.", p.Name))
+	} else {
+		w.setStatus(fmt.Sprintf("Nothing was changed: %s has no password.", p.Name))
 	}
 }
 
-// applyPassword gives the person a new password.
-func (w *Window) applyPassword(p supervisor.Person, pw string) {
+// applyPassword gives the person a new password. warned is whether the
+// window said already that this may end their connection.
+func (w *Window) applyPassword(p supervisor.Person, pw string, warned bool) {
 	if err := supervisor.CheckPassword(pw); err != nil {
 		w.fail(err.Error(), "")
 		return
 	}
-	w.change(p.Name+" has a new password.", nil, func(ctx context.Context) (app.Change, error) {
-		return w.app.SetPassword(ctx, p.Name, pw)
+	if p.Password && !warned && !w.mayCut(p.Name, "Change the password of "+p.Name+"?", " if they signed in with the old password") {
+		w.oldPassword(p)
+		return
+	}
+	w.do(change{
+		done:     p.Name + " has a new password.",
+		rewrites: w.cur.PasswordRewrites(),
+		run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+			return w.app.SetPassword(ctx, cur, p.Name, pw)
+		},
 	})
+}
+
+// mayCut asks before a change that ends the connections of the person
+// named name, when they are connected.
+func (w *Window) mayCut(name, question, when string) bool {
+	return !w.cuts() || !slices.Contains(w.who, name) || w.confirm(question, fmt.Sprintf("%s is connected. Their connection ends at once%s, and a transfer under way is cut off.", name, when))
+}
+
+// cuts reports whether gosftpd ends the connections of people who may not
+// sign in any more: always, unless that was turned off by hand.
+func (w *Window) cuts() bool {
+	return !slices.Contains(w.cur.ByHand, "reload.disconnect_removed_users")
 }
 
 // toggle disables or enables the person.
 func (w *Window) toggle(p supervisor.Person) {
 	if p.Status == "disabled" {
-		w.change(p.Name+" may log in again.", nil, func(ctx context.Context) (app.Change, error) {
-			return w.app.Enable(ctx, p.Name)
-		})
+		done := p.Name + " may log in again."
+		if expired(p, time.Now()) { // set by hand
+			done = p.Name + " is no longer disabled, but their access has expired: they may not log in."
+		}
+		w.do(change{done: done, run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+			return w.app.Enable(ctx, cur, p.Name)
+		}})
 		return
 	}
-	w.change(p.Name+" may no longer log in.", nil, func(ctx context.Context) (app.Change, error) {
+	if !w.mayCut(p.Name, "Disable "+p.Name+"?", "") {
+		return
+	}
+	w.do(change{done: p.Name + " may no longer log in.", run: func(ctx context.Context, _ app.Current) (app.Change, error) {
 		return w.app.Disable(ctx, p.Name)
-	})
+	}})
+}
+
+// expired reports whether the person's access has an end, and has passed it.
+func expired(p supervisor.Person, now time.Time) bool {
+	if p.Expires == nil {
+		return false
+	}
+	end, err := time.Parse(time.RFC3339, *p.Expires)
+	return err == nil && !now.Before(end)
 }
 
 func (w *Window) removePerson(p supervisor.Person) {
-	if !w.confirm("Remove "+p.Name+"?", p.Name+" may no longer log in, and their connections end. To let them in again, add them again.") {
+	ends := ""
+	if w.cuts() {
+		ends = ", and their connections end"
+	}
+	if !w.confirm("Remove "+p.Name+"?", p.Name+" may no longer log in"+ends+". To let them in again, add them again.") {
 		return
 	}
-	w.change(fmt.Sprintf("Removed %s.", p.Name), nil, func(ctx context.Context) (app.Change, error) {
+	w.do(change{done: fmt.Sprintf("Removed %s.", p.Name), run: func(ctx context.Context, _ app.Current) (app.Change, error) {
 		return w.app.Remove(ctx, p.Name)
+	}})
+}
+
+// addPerson adds the person of the form at once.
+func (w *Window) addPerson() {
+	p := w.form().Person
+	if p.Empty() {
+		w.fail("Fill in the person's name, and a password or their public key.", "")
+		w.focus(w.name.QWidget)
+		return
+	}
+	if err := p.Check(w.cur); err != nil {
+		w.refused(err)
+		return
+	}
+	var ok bool
+	if p.Access, ok = w.newAccess(p.Name, w.cur.Settings.Folders); !ok {
+		return
+	}
+	done := fmt.Sprintf("Added %s.", p.Name)
+	if w.state == sharing {
+		done = fmt.Sprintf("Added %s: the connection details are theirs now, to copy and send.", p.Name)
+	}
+	w.do(change{
+		done:     done,
+		rewrites: p.Password != "" && w.cur.PasswordRewrites(),
+		run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+			return w.app.AddPerson(ctx, cur, p)
+		},
+		then: func() {
+			w.clearPerson(p)
+			if w.state == sharing {
+				w.showUser(p.Name)
+				w.toDetails()
+			}
+		},
 	})
 }
 
-// addPerson adds the person of the form at once: they may use every
-// folder, uploading where people may upload.
-func (w *Window) addPerson() {
-	f := w.form()
-	p := f.Person
-	if p.Name == "" && p.Password == "" && p.Key == "" {
-		w.fail("Fill in the person's name, and a password or their public key.", "")
-		w.name.SetFocus()
-		return
-	}
-	access := f.Access()
-	w.changeThen(fmt.Sprintf("Added %s.", p.Name), nil, func(ctx context.Context) (app.Change, error) {
-		return w.app.AddPerson(ctx, p, access)
-	}, func() {
+// clearPerson empties the form of the person p, who was added, unless
+// someone else is being filled in already.
+func (w *Window) clearPerson(p app.NewPerson) {
+	if now := w.form().Person; now.Name == p.Name && now.Password == p.Password && now.Key == p.Key {
 		w.name.SetText("")
 		w.password.SetText("")
 		w.key.SetText("")
-	})
+	}
 }
 
-// setFolders writes the folders at once; narrowed are the people the
-// change takes something from.
-func (w *Window) setFolders(folders []supervisor.Folder, done string, narrowed []string) {
-	w.change(done, narrowed, func(ctx context.Context) (app.Change, error) {
-		return w.app.SetFolders(ctx, folders)
-	})
-}
-
-// listedFolders are the folders as the rows show them.
-func (w *Window) listedFolders() []supervisor.Folder {
-	out := make([]supervisor.Folder, 0, len(w.folders))
-	for _, r := range w.folders {
-		f := r.folder
-		f.ReadOnly = r.access.CurrentIndex() == accessRead
-		out = append(out, f)
+// nameHint says which names may be used, or which one to use instead of
+// name.
+func nameHint(name string) string {
+	if name == "" || supervisor.CheckName(name) == nil {
+		return "A name has " + supervisor.NameRule + "."
 	}
-	return out
-}
-
-// folderAccessChanged writes a folder made read-only, or open to uploads.
-func (w *Window) folderAccessChanged(r *folderRow) {
-	if !w.cur.Configured {
-		return
+	hint := "This name cannot be used. A name has " + supervisor.NameRule + "."
+	if n := supervisor.SuggestName(name); n != "" {
+		hint += " Try " + n + "."
 	}
-	readOnly := r.access.CurrentIndex() == accessRead
-	var narrowed []string
-	if readOnly {
-		for _, p := range w.cur.People {
-			if perm := p.Access[r.folder.Name]; perm != "" && perm != "read" {
-				narrowed = append(narrowed, p.Name)
-			}
-		}
-	}
-	done := r.folder.Name + " is read-only."
-	if !readOnly {
-		done = fmt.Sprintf("People may upload to %s, as what each may do allows.", r.folder.Name)
-	}
-	w.setFolders(w.listedFolders(), done, narrowed)
-}
-
-// removeSharedFolder stops sharing a folder of the configuration, after
-// asking when people have it.
-func (w *Window) removeSharedFolder(r *folderRow) {
-	var who, moves []string
-	for _, p := range w.cur.People {
-		if _, ok := p.Access[r.folder.Name]; ok {
-			who = append(who, p.Name)
-			after := maps.Clone(p.Access)
-			delete(after, r.folder.Name)
-			if move := pathsMove(p.Name, p.Access, after); move != "" {
-				moves = append(moves, move)
-			}
-		}
-	}
-	if len(who) > 0 && !w.confirm("Stop sharing "+r.folder.Name+"?",
-		strings.Join(append([]string{fmt.Sprintf("%s lose%s access to %s. Its files stay where they are.",
-			strings.Join(who, ", "), map[bool]string{true: "s"}[len(who) == 1], r.folder.Name)}, moves...), " ")) {
-		return
-	}
-	var folders []supervisor.Folder
-	for _, f := range w.listedFolders() {
-		if f.Path != r.folder.Path {
-			folders = append(folders, f)
-		}
-	}
-	w.setFolders(folders, fmt.Sprintf("Stopped sharing %s.", r.folder.Name), who)
+	return hint
 }
 
 // setOnConflict writes what an upload to an existing file does.
 func (w *Window) setOnConflict(i int) {
-	if !w.cur.Configured || i < 0 || i >= len(onConflictChoices) {
+	if i < 0 || i >= len(onConflictChoices) {
 		return
 	}
-	v := onConflictChoices[i].value
-	if v == w.cur.Settings.OnConflict {
-		return
+	ch := onConflictChoices[i]
+	done := "Uploads to an existing file: " + strings.ToLower(ch.label[:1]) + ch.label[1:] + "."
+	if ch.value == "overwrite" {
+		done += " " + replaceRisk
 	}
-	w.change("Uploads to an existing file: "+strings.ToLower(onConflictChoices[i].label[:1])+onConflictChoices[i].label[1:]+".", nil,
-		func(ctx context.Context) (app.Change, error) { return w.app.SetOnConflict(ctx, v) })
-}
-
-// change runs a change of the configuration off the main thread, reads
-// the configuration again and shows what the change did. done says what
-// it did; narrowed are the people it takes something from, who keep the
-// old access while they are connected (ADR 0005).
-func (w *Window) change(done string, narrowed []string, job func(context.Context) (app.Change, error)) {
-	w.changeThen(done, narrowed, job, nil)
-}
-
-// changeThen is change, calling then once the change succeeded.
-func (w *Window) changeThen(done string, narrowed []string, job func(context.Context) (app.Change, error), then func()) {
-	w.busy = true
-	wasSharing := w.state == sharing
-	w.updateEnabled()
-	w.setStatus("Saving…")
-	w.run(func(ctx context.Context) func() {
-		c, err := job(ctx)
-		cur, loadErr := w.app.Load(ctx)
-		return func() {
-			w.busy = false
-			if loadErr == nil {
-				w.cur = cur
-				w.showFolders()
-				w.showPeople()
-				w.refreshUser()
-			}
-			if err == nil && then != nil {
-				then()
-			}
-			w.changed(done, narrowed, c, firstError(err, loadErr), wasSharing)
-			w.afterChange()
+	if !w.cur.Configured {
+		if ch.value == "overwrite" {
+			done += " A person who may only upload, as a new one does, cannot replace files: their upload is refused. " +
+				"Once you share, press Access… next to the name to let them."
 		}
-	})
+		w.setStatus(done)
+		return
+	}
+	if ch.value == w.cur.Settings.OnConflict {
+		return
+	}
+	if only := uploadOnly(w.cur); ch.value == "overwrite" && len(only) > 0 {
+		done += " " + cannotReplace(only)
+	}
+	if len(w.who) > 0 {
+		done += fmt.Sprintf(" %s connected: for them it applies once they connect again.", isAre(w.who))
+	}
+	w.do(change{done: done, rewrites: true, run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+		return w.app.SetOnConflict(ctx, cur, ch.value)
+	}})
 }
 
-// afterChange closes the window if it was closed while the change ran.
-func (w *Window) afterChange() {
-	if !w.quitDone {
-		return
-	}
-	switch w.state {
-	case sharing:
-		w.stopSharing(false) // gosftpd's exit quits
-	case idle:
-		w.setState(idle) // quits
-	case loading, working, stopping, restarting, broken:
-		// A start, stop or restart under way quits when it ends.
-	}
-}
+// replaceRisk is what on_conflict overwrite can cost: gosftpd empties the
+// old file when the upload over it begins.
+const replaceRisk = "If such an upload breaks off, the old file is gone and only a part of the new one is there. " +
+	"To be safe from that, choose to keep the old one as a version."
 
-// changed shows what a change did: an error, a reload gosftpd refused, a
-// restart it needs, or the people who keep their old access. wasSharing
-// is whether gosftpd shared when the change began.
-func (w *Window) changed(done string, narrowed []string, c app.Change, err error, wasSharing bool) {
-	w.updateEnabled()
-	if wasSharing && w.state != sharing {
-		// gosftpd stopped, or stops, during the change: the status says
-		// so, and stays.
-		note := "Saved meanwhile: " + done + " It applies when sharing starts again."
-		if err != nil {
-			note = "The change made meanwhile failed: " + err.Error()
-		}
-		w.appendMore(joinNonEmpty(note, c.Warnings))
-		return
-	}
-	if err != nil {
-		summary := err.Error()
-		switch {
-		case c.Reloaded:
-			summary += " gosftpd read what was saved before the error, and uses it already."
-		case c.ReloadFailed != "":
-			summary += fmt.Sprintf(" gosftpd also refused to read the configuration (%s) and keeps sharing as before.", c.ReloadFailed)
-		}
-		w.fail(summary, joinNonEmpty(c.Warnings, c.ReloadDetail))
-		return
-	}
-	w.showMore(c.Warnings)
-	if c.ReloadFailed != "" {
-		w.fail(fmt.Sprintf("Saved, but gosftpd refused to read the change (%s) and keeps sharing as before. The change applies when sharing starts again.", c.ReloadFailed),
-			joinNonEmpty(c.ReloadDetail, c.Warnings))
-		return
-	}
-	msg := done
-	if c.Disconnected > 0 {
-		msg += fmt.Sprintf(" %d connection(s) of theirs ended.", c.Disconnected)
-	}
-	if w.state != sharing {
-		w.setStatus(msg)
-		return
-	}
-	// Who is connected now, not at the last poll: a restart without
-	// asking only with nobody connected.
-	w.pollActivity()
-	var keep []string
-	for _, n := range narrowed {
-		if slices.Contains(w.who, n) {
-			keep = append(keep, n)
+// uploadOnly are the people who may only upload to a folder: with
+// on_conflict overwrite, gosftpd refuses their uploads to an existing
+// file.
+func uploadOnly(cur app.Current) []string {
+	var names []string
+	for _, p := range cur.People {
+		if access, ok := effective(cur, p.Name); ok && slices.Contains(slices.Collect(maps.Values(access)), "upload") {
+			names = append(names, p.Name)
 		}
 	}
-	switch {
-	case len(c.RestartRequired) > 0 && len(w.who) == 0:
-		w.setStatus(msg + " The server starts again to apply it.")
-		w.restart(false)
-		return
-	case len(c.RestartRequired) > 0:
-		w.offerRestart = true
-		msg += fmt.Sprintf(" It applies once the server starts again (%s). %s connected: Restart now applies it and may cut their transfers; otherwise it applies when you next start sharing.",
-			strings.Join(c.RestartRequired, ", "), isAre(w.who))
-	case len(keep) > 0:
-		w.offerRestart = true
-		msg += fmt.Sprintf(" %s keep%s the old access until they disconnect; Restart now applies it to them too.",
-			strings.Join(keep, ", "), map[bool]string{true: "s"}[len(keep) == 1])
-	}
-	w.setStatus(msg)
-	w.updateEnabled()
+	return names
 }
 
-// refreshUser shows the connection details for another person when the
-// one shown was removed or disabled.
-func (w *Window) refreshUser() {
-	if w.state != sharing || w.user == "" {
-		return
-	}
-	if slices.ContainsFunc(w.cur.People, func(p supervisor.Person) bool { return p.Name == w.user && p.Status != "disabled" }) {
-		return
-	}
-	w.user = userFor(app.Form{}, w.cur)
-	w.fields["user"].SetText(w.user)
-	w.fields["command"].SetText(w.shown.SFTPCommand(w.user))
-}
-
-// restart stops gosftpd and starts it again (Restart now). ask is true
-// when the person pressed the button: with people connected, it asks
-// first and names them.
-func (w *Window) restart(ask bool) {
-	if w.state != sharing {
-		return
-	}
-	if ask && len(w.who) > 0 && !w.confirm("Restart now?",
-		isAre(w.who)+" connected. The server waits up to 30 s for them to finish, then cuts their transfers.") {
-		return
-	}
-	if w.state != sharing { // gosftpd exited while the question was open
-		return
-	}
-	w.offerRestart = false
-	w.setState(restarting)
-	w.setStatus("Restarting the server…")
-	user := w.user
-	w.run(func(ctx context.Context) func() {
-		d, err := w.app.Restart(ctx)
-		return func() {
-			if err != nil {
-				w.who = nil
-				w.setState(idle)
-				fmt.Fprintln(os.Stderr, "gosftpd-gui: restart:", err)
-				w.startFailed(err, "")
-				w.setStatus("Error: the server stopped to restart and did not start again. " + strings.TrimPrefix(w.status.Text(), "Error: "))
-				return
-			}
-			w.started(d, user)
-			if !w.quitDone {
-				w.setStatus("The server started again with the changes.")
-			}
-		}
-	})
-}
-
-// askYesNo asks a yes or no question: Window.confirm, which tests
-// replace.
-func (w *Window) askYesNo(title, text string) bool {
-	return qt.QMessageBox_Question2(w.win.QWidget, title, text, qt.QMessageBox__Yes, qt.QMessageBox__No) == int(qt.QMessageBox__Yes)
-}
-
-// showGenerated shows a generated password once, to copy. The dialog,
-// and so the password in plain text, goes when it closes.
-func (w *Window) showGenerated(who, p string) {
-	box := qt.NewQMessageBox6(qt.QMessageBox__Information, "Generated password",
-		fmt.Sprintf("The password for %s is:\n\n%s\n\nSend it to them in a safe way. It is shown only now: gosftpd keeps only a hash of it.", who, p),
-		qt.QMessageBox__Close, w.win.QWidget)
-	box.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
-	box.SetInformativeText("Other programs can read what you copy.")
-	copyButton := box.AddButton2("Copy password", qt.QMessageBox__ActionRole)
-	box.Exec()
-	if box.ClickedButton() != nil && box.ClickedButton().UnsafePointer() == copyButton.QAbstractButton.UnsafePointer() {
-		qt.QGuiApplication_Clipboard().SetText(p)
-		w.setStatus("Copied the password. Other programs can read what you copy.")
-	}
-	box.DeleteLater()
+// cannotReplace says that the people of names, who may only upload, are
+// refused under on_conflict overwrite.
+func cannotReplace(names []string) string {
+	return listed(names) + " may only upload, so cannot replace files: such an upload is refused. To let them, press Access… next to the name and choose Read and write."
 }

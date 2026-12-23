@@ -20,6 +20,26 @@ func execute(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	return code, out.String(), errOut.String()
 }
 
+// A usage error names the help of the command that was run, which lists its
+// flags, not that of gosftpd.
+func TestUsageErrorNamesTheCommand(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		args []string
+		help string
+	}{
+		{[]string{"init", "--config", "x"}, "gosftpd init"},
+		{[]string{"user", "add"}, "gosftpd user add"},
+		{[]string{"--no-such-flag"}, "gosftpd"},
+		{[]string{"no-such-command"}, "gosftpd"},
+	} {
+		code, _, stderr := execute(t, tt.args...)
+		if want := "Run '" + tt.help + " --help' for usage.\n"; code != exitUsage || !strings.HasSuffix(stderr, want) {
+			t.Errorf("%q: exit %d, stderr %q, want it to end with %q", tt.args, code, stderr, want)
+		}
+	}
+}
+
 func TestVersion(t *testing.T) {
 	t.Parallel()
 

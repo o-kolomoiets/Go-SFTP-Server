@@ -53,19 +53,47 @@ func newApp(t *testing.T) (a *App, inbox, docs string) {
 	return &App{G: supervisor.Gosftpd{Bin: testBin, Layout: supervisor.Layout{Dir: filepath.Join(dir, "state")}}}, inbox, docs
 }
 
-// reachable is a name of the server on all interfaces that its
-// known_hosts line lists: the machine's name if it resolves, else one of
-// its addresses. Loopback addresses are not listed.
+// reachable is a name of the server to connect to.
 func reachable(t *testing.T, d supervisor.Details) string {
 	t.Helper()
-	if _, err := net.DefaultResolver.LookupHost(t.Context(), d.Host); err == nil {
-		return d.Host
+	return gosftpdtest.Reachable(t, d.Host, d.Addresses)
+}
+
+// load reads the configuration, as the window does before each change.
+func load(t *testing.T, a *App) Current {
+	t.Helper()
+	cur, err := a.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(d.Addresses) > 0 {
-		return d.Addresses[0]
+	return cur
+}
+
+// share writes a first configuration with folders, a free port and p, who
+// may upload to the folders that are not read-only.
+func share(t *testing.T, a *App, p NewPerson, folders ...supervisor.Folder) {
+	t.Helper()
+	p.Access = FullAccess(folders)
+	if _, err := a.Apply(t.Context(), Current{}, Form{Folders: folders, Port: gosftpdtest.FreePort(t), Person: p}); err != nil {
+		t.Fatal(err)
 	}
-	t.Skip("the server has no name or address to connect to")
-	return ""
+}
+
+// start starts sharing, and stops at the end of the test.
+func start(t *testing.T, a *App) supervisor.Details {
+	t.Helper()
+	d, err := a.Start(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if a.Sharing() {
+			a.StopNow()
+			<-a.Done()
+			_ = a.Exited()
+		}
+	})
+	return d
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -82,29 +110,41 @@ func TestFormCheck(t *testing.T) {
 	folders := []supervisor.Folder{{Name: "Inbox", Path: "/srv/inbox"}}
 	nobody := Current{}
 	someone := Current{Configured: true, People: []supervisor.Person{{Name: "alice"}}}
+	const key = "ssh-ed25519 AAAA"
 	for _, tc := range []struct {
-		name string
-		form Form
-		cur  Current
-		want string // "" for none
+		name  string
+		form  Form
+		cur   Current
+		field Field
+		want  string // "" for none
 	}{
-		{"no folder", Form{Port: 2022, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, "choose a folder"},
-		{"port 0", Form{Folders: folders, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, "port"},
-		{"port too big", Form{Folders: folders, Port: 70000, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, "port"},
-		{"nobody at all", Form{Folders: folders, Port: 2022}, nobody, "add a person"},
-		{"nobody new, someone before", Form{Folders: folders, Port: 2022}, someone, ""},
-		{"no name", Form{Folders: folders, Port: 2022, Person: NewPerson{Password: "pw"}}, someone, "give the person a name"},
-		{"no secret", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob"}}, someone, "give bob a password or their public key"},
-		{"both", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "pw", Key: "ssh-ed25519 AAAA"}}, nobody, "not both"},
-		{"line break", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "a\nb"}}, nobody, "line break"},
-		{"password", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "pw"}}, nobody, ""},
-		{"key", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, ""},
-		{"on_conflict", Form{Folders: folders, Port: 2022, OnConflict: "keep", Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, "on_conflict"},
-		{"version", Form{Folders: folders, Port: 2022, OnConflict: "version", Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, ""},
+		{"no folder", Form{Port: 2022, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, FieldFolders, "choose a folder"},
+		{"folders of the configuration", Form{Port: 2022}, someone, 0, ""},
+		{"port 0", Form{Folders: folders, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, FieldPort, "port"},
+		{"port too big", Form{Folders: folders, Port: 70000, Person: NewPerson{Name: "a", Password: "pw"}}, nobody, FieldPort, "port"},
+		{"nobody at all", Form{Folders: folders, Port: 2022}, nobody, FieldName, "add a person"},
+		{"nobody new, someone before", Form{Folders: folders, Port: 2022}, someone, 0, ""},
+		{"no name", Form{Folders: folders, Port: 2022, Person: NewPerson{Password: "pw"}}, someone, FieldName, "give the person a name"},
+		{"a bad name", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "Ben Miller", Password: "pw"}}, nobody, FieldName, "for example ben.miller"},
+		{"a name twice", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "alice", Password: "pw"}}, someone, FieldName, "a person named alice already"},
+		{"no secret", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob"}}, someone, FieldPassword, "give bob a password or their public key"},
+		{"both", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "pw", Key: key}}, nobody, FieldPassword, "not both"},
+		{"line break", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "a\nb"}}, nobody, FieldPassword, "line break"},
+		{"password", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "pw"}}, nobody, 0, ""},
+		{"key", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Key: key}}, nobody, 0, ""},
+		{"private key", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Key: "-----BEGIN OPENSSH PRIVATE KEY----- b3Bl"}}, nobody, FieldKey, "private key"},
+		{"on_conflict", Form{Folders: folders, Port: 2022, OnConflict: "keep", Person: NewPerson{Name: "bob", Key: key}}, nobody, FieldOnConflict, "on_conflict"},
+		{"version", Form{Folders: folders, Port: 2022, OnConflict: "version", Person: NewPerson{Name: "bob", Key: key}}, nobody, 0, ""},
 	} {
 		err := tc.form.Check(tc.cur)
-		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: Check = %v", tc.name, err)
+			}
+			continue
+		}
+		if fe, ok := errors.AsType[*FieldError](err); !ok || fe.Field != tc.field || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Check = %v, want field %d and %q", tc.name, err, tc.field, tc.want)
 		}
 	}
 }
@@ -141,36 +181,22 @@ func TestShare(t *testing.T) {
 	// person with a key.
 	key, pub := gosftpdtest.KeyPair(t)
 	port := gosftpdtest.FreePort(t)
-	form := Form{
-		Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Docs", Path: docs, ReadOnly: true}},
-		Port:    port,
-		Person:  NewPerson{Name: "partner", Key: pub},
-	}
-	if _, err := a.Apply(ctx, cur, form); err != nil {
+	folders := []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Docs", Path: docs, ReadOnly: true}}
+	if _, err := a.Apply(ctx, cur, Form{Folders: folders, Port: port, Person: NewPerson{Name: "partner", Key: pub, Access: FullAccess(folders)}}); err != nil {
 		t.Fatal(err)
 	}
-	cur, err = a.Load(ctx)
-	if err != nil || !cur.Configured || cur.Port() != port || len(cur.People) != 1 || cur.Settings.PasswordLogins {
-		t.Fatalf("Load after the first share = %+v, %v", cur, err)
+	cur = load(t, a)
+	if !cur.Configured || cur.Port() != port || len(cur.People) != 1 || cur.Settings.PasswordLogins {
+		t.Fatalf("Load after the first share = %+v", cur)
 	}
 	if p := cur.People[0]; p.Name != "partner" || p.Keys != 1 || p.Access["Inbox"] != "upload" || p.Access["Docs"] != "read" {
 		t.Errorf("partner = %+v", p)
 	}
-	if want := []supervisor.Folder{form.Folders[1], form.Folders[0]}; !slices.Equal(cur.Settings.Folders, want) { // sorted by name
+	if want := []supervisor.Folder{folders[1], folders[0]}; !slices.Equal(cur.Settings.Folders, want) { // sorted by name
 		t.Errorf("folders = %+v, want %+v", cur.Settings.Folders, want)
 	}
 
-	d, err := a.Start(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if a.Sharing() {
-			a.StopNow()
-			<-a.Done()
-			_ = a.Exited()
-		}
-	})
+	d := start(t, a)
 	if d.Port != port || !strings.HasPrefix(d.HostKeyFingerprint, "SHA256:") {
 		t.Fatalf("details = %+v", d)
 	}
@@ -199,33 +225,67 @@ func TestShare(t *testing.T) {
 		t.Error("sharing after Exited")
 	}
 
-	// A later share changes only what changed: another port, Docs no
-	// longer shared, a person with a password. Partner loses Docs.
+	// A later share changes only what changed: another port, and a person
+	// with a password. The folders of the form are for a first share only.
 	port2 := gosftpdtest.FreePort(t)
-	form2 := Form{
-		Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}},
-		Port:    port2,
-		Person:  NewPerson{Name: "bob", Password: "correct horse"},
-	}
-	if _, err := a.Apply(ctx, cur, form2); err != nil {
+	if _, err := a.Apply(ctx, cur, Form{Folders: folders[:1], Port: port2, Person: NewPerson{Name: "bob", Password: "correct horse", Access: map[string]string{"Inbox": "upload"}}}); err != nil {
 		t.Fatal(err)
 	}
-	cur, err = a.Load(ctx)
-	if err != nil || cur.Port() != port2 || len(cur.Settings.Folders) != 1 || !cur.Settings.PasswordLogins || len(cur.People) != 2 {
-		t.Fatalf("Load after the second share = %+v, %v", cur, err)
+	cur = load(t, a)
+	if cur.Port() != port2 || len(cur.Settings.Folders) != 2 || !cur.Settings.PasswordLogins || len(cur.People) != 2 {
+		t.Fatalf("Load after the second share = %+v", cur)
 	}
-	for _, p := range cur.People {
-		if _, ok := p.Access["Docs"]; ok || p.Access["Inbox"] != "upload" {
-			t.Errorf("%s: access %v", p.Name, p.Access)
-		}
+	if bob := people(t, a)["bob"]; len(bob.Access) != 1 || bob.Access["Inbox"] != "upload" {
+		t.Errorf("bob: access %v", bob.Access)
 	}
-	// Nobody new: the folders and the port only.
-	if _, err := a.Apply(ctx, cur, Form{Folders: cur.Settings.Folders, Port: port2}); err != nil {
-		t.Errorf("Apply with nobody new: %v", err)
+	// Nothing new: nothing is written, also not over settings by hand.
+	edited := readConfig(t, a) + "\n[limits]\nmax_connections = 5\n"
+	writeConfig(t, a, edited)
+	cur = load(t, a)
+	if _, err := a.Apply(ctx, cur, Form{Port: port2}); err != nil || readConfig(t, a) != edited {
+		t.Errorf("Apply of what is there already: %v, or it changed the configuration", err)
 	}
-	// gosftpd's own checks: a name it refuses leaves the folders written.
-	if _, err := a.Apply(ctx, cur, Form{Folders: cur.Settings.Folders, Port: port2, Person: NewPerson{Name: "Bad Name", Password: "x"}}); err == nil {
-		t.Error("gosftpd accepted the user name \"Bad Name\"")
+	// Another port would drop them, for which the person must agree.
+	port3 := gosftpdtest.FreePort(t)
+	if _, err := a.Apply(ctx, cur, Form{Port: port3}); !isChanged(err) || readConfig(t, a) != edited {
+		t.Errorf("Apply over settings by hand: %v, or it changed the configuration", err)
+	}
+	cur.Drop = true
+	if _, err := a.Apply(ctx, cur, Form{Port: port3, Person: NewPerson{Name: "carol", Password: "pw", Access: map[string]string{"Docs": "read"}}}); err != nil {
+		t.Error(err)
+	}
+	if after := load(t, a); after.Port() != port3 || len(after.ByHand) != 0 || len(after.People) != 3 {
+		t.Errorf("after a change that drops them: %+v", after)
+	}
+	// The port was changed by hand meanwhile: the form does not set it back.
+	writeConfig(t, a, strings.Replace(readConfig(t, a), strconv.Itoa(port3), strconv.Itoa(port2), 1))
+	cur = load(t, a)
+	writeConfig(t, a, strings.Replace(readConfig(t, a), strconv.Itoa(port2), strconv.Itoa(port), 1))
+	if _, err := a.Apply(ctx, cur, Form{Port: port3}); !isChanged(err) || load(t, a).Port() != port {
+		t.Errorf("Apply over a port changed by hand = %v, port %d", err, load(t, a).Port())
+	}
+}
+
+// isChanged reports whether err refuses a change because the files are not
+// as the window showed them.
+func isChanged(err error) bool {
+	_, ok := errors.AsType[*supervisor.ChangedError](err)
+	return ok
+}
+
+func readConfig(t *testing.T, a *App) string {
+	t.Helper()
+	data, err := os.ReadFile(a.G.Layout.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func writeConfig(t *testing.T, a *App, text string) {
+	t.Helper()
+	if err := os.WriteFile(a.G.Layout.Config(), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -242,7 +302,8 @@ func TestStartErrors(t *testing.T) {
 	}
 	defer l.Close()
 	held := l.Addr().(*net.TCPAddr).Port
-	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: held, Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
+	folder := supervisor.Folder{Name: "Inbox", Path: inbox}
+	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{folder}, Port: held, Person: NewPerson{Name: "partner", Key: pub, Access: map[string]string{"Inbox": "upload"}}}); err != nil {
 		t.Fatal(err)
 	}
 	var se *supervisor.StartError
@@ -259,6 +320,22 @@ func TestStartErrors(t *testing.T) {
 	if _, err := a.Start(ctx, nil); !errors.As(err, &ve) {
 		t.Errorf("Start with another version = %v, want a VersionError", err)
 	}
+	a.Version = ""
+
+	// A folder that is gone.
+	if err := os.Rename(inbox, inbox+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Start(ctx, nil); !isMissing(err, "Inbox") {
+		t.Errorf("Start without the folder = %v, want a MissingError", err)
+	}
+}
+
+// isMissing reports whether err is about the folders of names, which were
+// not found.
+func isMissing(err error, names ...string) bool {
+	me, ok := errors.AsType[*MissingError](err)
+	return ok && slices.Equal(me.Names, names)
 }
 
 // A server that dies is reported with what it logged.
@@ -266,9 +343,7 @@ func TestUnexpectedExit(t *testing.T) {
 	a, inbox, _ := newApp(t)
 	ctx := t.Context()
 	_, pub := gosftpdtest.KeyPair(t)
-	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
-		t.Fatal(err)
-	}
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
 	d, err := a.Start(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -294,9 +369,7 @@ func TestWaitPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.Lock = lock
-	if _, err := first.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
-		t.Fatal(err)
-	}
+	share(t, first, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
 	if _, err := first.Start(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -339,31 +412,36 @@ func TestWaitPrevious(t *testing.T) {
 }
 
 // Stop now with someone connected is a stop that was asked for, not a
-// crash: gosftpd leaves the second SIGTERM to its default action.
+// crash, and the activity shows the upload it cut.
 func TestStopNowWithSession(t *testing.T) {
 	a, inbox, _ := newApp(t)
 	ctx := t.Context()
 	key, pub := gosftpdtest.KeyPair(t)
-	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
-		t.Fatal(err)
-	}
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
 	d, err := a.Start(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gosftpdtest.Session(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key)
-	waitFor(t, "partner to be connected", func() bool {
-		s, err := a.Poll()
-		return err == nil && slices.Equal(Names(s), []string{"partner"})
+	gosftpdtest.SlowUpload(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key, "/big.mov")
+	waitFor(t, "part of the upload", func() bool {
+		fi, err := os.Stat(filepath.Join(inbox, "big.mov"))
+		return err == nil && fi.Size() > 0
 	})
+	if s, err := a.Poll(); err != nil || !slices.Equal(Names(s), []string{"partner"}) {
+		t.Errorf("connected during the upload: %v, %v", s, err)
+	}
 	a.Stop()
 	a.StopNow()
 	<-a.Done()
 	if err := a.Exited(); err != nil {
 		t.Errorf("Exited after Stop now = %v", err)
 	}
-	if s, _ := a.Poll(); len(s) != 0 {
-		t.Errorf("connected after the exit: %v", s)
+	s, err := a.Activity()
+	if err != nil || len(s.Connected) != 0 {
+		t.Errorf("connected after the exit: %v, %v", s.Connected, err)
+	}
+	if len(s.Entries) != 1 || s.Entries[0].File != "/big.mov" || s.Entries[0].What != "Upload cut off: the file may be incomplete" {
+		t.Errorf("activity after Stop now cut an upload: %+v", s.Entries)
 	}
 }
 
@@ -373,7 +451,7 @@ func TestUnreadConfiguration(t *testing.T) {
 	form := func(t *testing.T, inbox string) Form {
 		t.Helper()
 		_, pub := gosftpdtest.KeyPair(t)
-		return Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "bob", Key: pub}}
+		return Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "bob", Key: pub, Access: map[string]string{"Inbox": "upload"}}}
 	}
 
 	// A configuration gosftpd cannot read.

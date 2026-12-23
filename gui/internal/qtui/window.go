@@ -9,13 +9,11 @@
 package qtui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -36,7 +34,7 @@ const (
 	working                 // writing the configuration, starting gosftpd
 	sharing                 // gosftpd serves
 	stopping                // gosftpd stops
-	restarting              // gosftpd stops and starts again (Restart now)
+	restarting              // gosftpd stops and starts again
 	broken                  // the configuration could not be read: nothing may change it
 )
 
@@ -49,9 +47,10 @@ type Options struct {
 
 // Window is the main window: the "Share a folder" screen.
 type Window struct {
-	app  *app.App
-	opts Options
-	win  *qt.QMainWindow
+	app    *app.App
+	opts   Options
+	win    *qt.QMainWindow
+	scroll *qt.QScrollArea // all but the buttons and the messages
 
 	folders     []*folderRow
 	folderRows  *qt.QVBoxLayout
@@ -62,6 +61,7 @@ type Window struct {
 	peopleRows  []*personRow
 	addPersonB  *qt.QPushButton
 	name        *qt.QLineEdit
+	nameNote    *qt.QLabel // which names may be used (nameHint)
 	usePassword *qt.QRadioButton
 	useKey      *qt.QRadioButton
 	password    *qt.QLineEdit
@@ -77,12 +77,16 @@ type Window struct {
 
 	details *qt.QGroupBox
 	fields  map[string]*qt.QLineEdit
+	userBox *qt.QComboBox // the user of the details: who may sign in
+	copyAll *qt.QPushButton
+	// detailControls are the controls of the details, as they stand there.
+	detailControls []*qt.QWidget
 
 	actState     *qt.QLabel
 	actFilter    *qt.QLineEdit
 	actClear     *qt.QPushButton
 	actTable     *qt.QTableWidget
-	actEmpty     *qt.QLabel
+	actNote      *qt.QLabel
 	actWarnings  *qt.QPlainTextEdit
 	actWarnLabel *qt.QLabel
 	snap         app.Snapshot // the activity, as last read
@@ -90,138 +94,159 @@ type Window struct {
 	actStateBare string       // the state shown, without who is connected
 
 	connected *qt.QLabel
+	waiting   *qt.QLabel // what does not apply yet (waits)
 	status    *qt.QLabel
 	more      *qt.QPlainTextEdit
 	poll      *qt.QTimer
 
 	cur      app.Current
+	shows    int // how often a configuration was shown
 	state    state
-	user     string             // the user of the connection details
+	user     string             // the user of the connection details, "" for nobody
+	users    []string           // the users they offer (userBox)
 	shown    supervisor.Details // the connection details shown
 	who      []string           // who is connected, as last shown
 	quitDone bool               // quit once gosftpd has exited
+	// has is what the people connected could do when they connected, by
+	// connection: folder name to permissions.
+	has map[string]map[string]string
+	// pending are the settings that apply only once gosftpd starts again.
+	// The window restarts it once nobody is connected. held is set after
+	// an error, until the next change: then only Restart now does.
+	pending []string
+	held    bool
+	// hurry ends the wait of a restart under way when it is closed; nil
+	// when there is none, or it was closed.
+	hurry chan struct{}
+	// leave has a restart under way not start gosftpd again, because the
+	// window was closed.
+	leave context.CancelFunc
 	// closing is set when the window is closed while a start is under
 	// way, for the job off the main thread not to start gosftpd.
 	closing atomic.Bool
-	// busy is set while a change of people or folders runs.
-	busy bool
-	// offerRestart shows Restart now: a change applies only once gosftpd
-	// starts again, or people connected keep their old access.
-	offerRestart bool
+	// busy is set while a change of people or folders runs, and dialogs
+	// counts the dialogs open.
+	busy    bool
+	dialogs int
+	// patience is how long a job off the main thread may take (run).
+	patience time.Duration
+	// checking is set while the window looks for the folders, which it
+	// last began at checked.
+	checking bool
+	checked  time.Time
+	// lost is the control that gets the focus back, nil for none, and
+	// keeping is set while keepFocus runs.
+	lost    *lostFocus
+	keeping bool
+	// note is what the window has to say about the configuration it
+	// opened with, until sharing starts for the first time.
+	note string
 	// confirm asks a yes or no question (askYesNo; tests replace it).
-	confirm func(title, text string) bool
+	confirm func(question, text string) bool
+	// askAccess asks what a person may do in each folder (askAccessForm;
+	// tests replace it).
+	askAccess func(name string, folders []supervisor.Folder, access map[string]string, isNew bool) (map[string]string, bool)
+	// askFolder asks for a folder and returns its path, "" for none
+	// (tests replace it).
+	askFolder func(title string) string
+	// askName asks for the name of a folder that cannot have its own
+	// (askNameForm; tests replace it).
+	askName func(path, suggested string, taken []string) (name string, ok bool)
 	// quit ends the program (tests replace it).
 	quit func()
 }
 
-// folderRow is a shared folder in the list.
-type folderRow struct {
-	folder supervisor.Folder
-	w      *qt.QWidget
-	access *qt.QComboBox
-	remove *qt.QPushButton
-}
-
-// Access choices of a folder, in the order of its combo box.
 const (
-	accessUpload = iota
-	accessRead
+	pollEvery  = 500 * time.Millisecond // the audit log
+	checkEvery = 10 * time.Second       // whether the folders are there
 )
-
-// detail is a line of the connection details, with the accessible name
-// of its Copy button.
-type detail struct{ key, label string }
-
-var detailLines = []detail{
-	{"host", "Host"},
-	{"port", "Port"},
-	{"user", "User"},
-	{"fingerprint", "Host key fingerprint"},
-	{"known_hosts", "known_hosts line"},
-	{"command", "Command"},
-}
 
 // New builds the window for a. It reads the configuration once it is
 // shown.
 func New(a *app.App, opts Options) *Window {
-	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}}
+	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}, patience: 2 * time.Minute}
 	w.confirm = w.askYesNo
+	w.askAccess = w.askAccessForm
+	w.askName = w.askNameForm
+	w.askFolder = func(title string) string {
+		w.dialogs++
+		defer func() { w.dialogs-- }()
+		home, _ := os.UserHomeDir()
+		return qt.QFileDialog_GetExistingDirectory3(w.win.QWidget, title, home)
+	}
 	w.quit = qt.QCoreApplication_Quit
 	w.win = qt.NewQMainWindow2()
-	w.win.SetWindowTitle("gosftpd: share a folder")
-	central := qt.NewQWidget2()
+	w.win.SetWindowTitle("Share a folder") // on Linux, Qt adds the app's name
+
 	page := qt.NewQVBoxLayout2()
-	central.SetLayout(page.QLayout)
-	scroll := qt.NewQScrollArea2()
-	scroll.SetWidgetResizable(true)
-	// It takes the focus, for keyboard scrolling: a screen reader names it.
-	scroll.SetAccessibleName("Share a folder")
-	scroll.SetWidget(central)
-	w.win.SetCentralWidget(scroll.QWidget)
-
-	intro := qt.NewQLabel3("Share folders on this computer with people you choose. " +
-		"They connect with an SFTP program, such as FileZilla, WinSCP or sftp, using the details shown once sharing starts.")
-	intro.SetWordWrap(true)
-	page.AddWidget(intro.QWidget)
-
+	page.AddWidget(newLabel("Share folders on this computer with people you choose. " +
+		"They connect with an SFTP program, such as FileZilla, WinSCP or sftp, using the details shown once sharing starts.").QWidget)
 	page.AddWidget(w.buildFolders().QWidget)
 	page.AddWidget(w.buildPeople().QWidget)
 	page.AddWidget(w.buildServer().QWidget)
-
-	buttons := qt.NewQHBoxLayout2()
-	w.start = qt.NewQPushButton3("Start sharing")
-	w.start.OnClicked(w.startSharing)
-	w.stop = qt.NewQPushButton3("Stop sharing")
-	w.stop.OnClicked(func() { w.stopSharing(false) })
-	w.stopNow = qt.NewQPushButton3("Stop now")
-	w.stopNow.SetAccessibleDescription("Ends the connections still open")
-	w.stopNow.OnClicked(func() { w.stopSharing(true) })
-	w.restartNow = qt.NewQPushButton3("Restart now")
-	w.restartNow.SetAccessibleDescription("Starts the server again to apply the last change")
-	w.restartNow.OnClicked(func() { w.restart(true) })
-	buttons.AddWidget(w.start.QWidget)
-	buttons.AddWidget(w.stop.QWidget)
-	buttons.AddWidget(w.stopNow.QWidget)
-	buttons.AddWidget(w.restartNow.QWidget)
-	buttons.AddStretch()
-	page.AddLayout(buttons.QLayout)
-
 	page.AddWidget(w.buildDetails().QWidget)
 	page.AddWidget(w.buildActivity().QWidget)
+	page.AddStretch()
+	content := qt.NewQWidget2()
+	content.SetLayout(page.QLayout)
+	w.scroll = qt.NewQScrollArea2()
+	w.scroll.SetWidgetResizable(true)
+	// It takes the focus, for keyboard scrolling: a screen reader names it.
+	w.scroll.SetAccessibleName("Share a folder")
+	w.scroll.SetWidget(content)
 
-	w.status = qt.NewQLabel2()
-	w.status.SetWordWrap(true)
+	// The buttons and what they led to stay in sight below the page.
+	frame := qt.NewQVBoxLayout2()
+	frame.AddWidget2(w.scroll.QWidget, 1)
+	frame.AddLayout(w.buildButtons().QLayout)
+	w.waiting = newLabel("")
+	w.waiting.SetVisible(false)
+	frame.AddWidget(w.waiting.QWidget)
+	w.status = newLabel("")
 	w.status.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
-	page.AddWidget(w.status.QWidget)
+	frame.AddWidget(w.status.QWidget)
 	w.more = qt.NewQPlainTextEdit2()
 	w.more.SetReadOnly(true)
 	w.more.SetAccessibleName("Details of the last message")
 	w.more.SetVisible(false)
-	page.AddWidget(w.more.QWidget)
-	page.AddStretch()
+	frame.AddWidget(w.more.QWidget)
+	central := qt.NewQWidget2()
+	central.SetLayout(frame.QLayout)
+	w.win.SetCentralWidget(central)
 
 	w.poll = qt.NewQTimer2(w.win.QObject)
-	w.poll.OnTimeout(w.pollActivity)
+	w.poll.OnTimeout(w.tick)
 
 	w.win.OnCloseEvent(w.closeEvent)
 	w.setState(loading)
 	return w
 }
 
+func (w *Window) buildButtons() *qt.QHBoxLayout {
+	w.start = newButton("Start sharing", w.startSharing)
+	w.stop = newButton("Stop sharing", w.stopClicked)
+	w.stopNow = newButton("Stop now", func() { w.stopSharing(true) })
+	w.stopNow.SetAccessibleDescription("Ends the connections still open")
+	w.restartNow = newButton("Restart now", w.restartClicked)
+	w.restartNow.SetAccessibleDescription("Starts the server again, to apply what waits for that")
+	buttons := qt.NewQHBoxLayout2()
+	for _, b := range []*qt.QPushButton{w.start, w.stop, w.stopNow, w.restartNow} {
+		buttons.AddWidget(b.QWidget)
+	}
+	buttons.AddStretch()
+	return buttons
+}
+
 func (w *Window) buildFolders() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Folders")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.noFolder = qt.NewQLabel3("No folder yet: add the folder people may upload to or read from.")
-	w.noFolder.SetWordWrap(true)
+	w.noFolder = newLabel("No folder yet: add the folder people may upload to or read from.")
 	l.AddWidget(w.noFolder.QWidget)
 	w.folderRows = qt.NewQVBoxLayout2()
 	l.AddLayout(w.folderRows.QLayout)
-	hint := qt.NewQLabel3("A person with one folder sees its files at the top. A person with more sees each folder as a directory with the name shown.")
-	hint.SetWordWrap(true)
-	l.AddWidget(hint.QWidget)
-	w.addFolder = qt.NewQPushButton3("Add folder…")
-	w.addFolder.OnClicked(w.chooseFolder)
+	l.AddWidget(newLabel("A person with one folder sees its files at the top. A person with more sees each folder as a directory with the name shown.").QWidget)
+	w.addFolder = newButton("Add folder…", w.chooseFolder)
 	row := qt.NewQHBoxLayout2()
 	row.AddWidget(w.addFolder.QWidget)
 	row.AddStretch()
@@ -233,8 +258,7 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("People")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.people = qt.NewQLabel2()
-	w.people.SetWordWrap(true)
+	w.people = newLabel("")
 	l.AddWidget(w.people.QWidget)
 	w.peopleBox = qt.NewQVBoxLayout2()
 	l.AddLayout(w.peopleBox.QLayout)
@@ -243,7 +267,13 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	w.name = qt.NewQLineEdit2()
 	w.name.SetAccessibleName("Name")
 	w.name.SetPlaceholderText("for example partner")
-	form.AddRow3("Name:", w.name.QWidget)
+	w.nameNote = newLabel("")
+	w.name.OnTextChanged(func(string) { w.hintName() })
+	w.hintName()
+	name := qt.NewQVBoxLayout2()
+	name.AddWidget(w.name.QWidget)
+	name.AddWidget(w.nameNote.QWidget)
+	form.AddRow4("Name:", name.QLayout)
 
 	how := qt.NewQHBoxLayout2()
 	w.usePassword = qt.NewQRadioButton3("Password")
@@ -259,9 +289,8 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	w.password = qt.NewQLineEdit2()
 	w.password.SetEchoMode(qt.QLineEdit__Password)
 	w.password.SetAccessibleName("Password")
-	w.generate = qt.NewQPushButton3("Generate…")
+	w.generate = newButton("Generate…", w.generatePassword)
 	w.generate.SetAccessibleName("Generate a password")
-	w.generate.OnClicked(w.generatePassword)
 	pw.AddWidget(w.password.QWidget)
 	pw.AddWidget(w.generate.QWidget)
 	form.AddRow4("Password:", pw.QLayout)
@@ -271,9 +300,8 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	w.key.SetPlaceholderText("ssh-ed25519 AAAA… (their public key, never a private key)")
 	form.AddRow3("Public key:", w.key.QWidget)
 	l.AddLayout(form.QLayout)
-	w.addPersonB = qt.NewQPushButton3("Add person")
-	w.addPersonB.SetAccessibleDescription("Adds the person at once, with access to every folder")
-	w.addPersonB.OnClicked(w.addPerson)
+	w.addPersonB = newButton("Add person", w.addPerson)
+	w.addPersonB.SetAccessibleDescription("Adds the person at once. With several folders, it first asks what they may do in each")
 	row := qt.NewQHBoxLayout2()
 	row.AddWidget(w.addPersonB.QWidget)
 	row.AddStretch()
@@ -281,17 +309,28 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	return box
 }
 
+// hintName says beside the name field which names may be used.
+func (w *Window) hintName() {
+	hint := nameHint(strings.TrimSpace(w.name.Text()))
+	if hint == w.nameNote.Text() {
+		return
+	}
+	w.nameNote.SetText(hint)
+	w.name.SetAccessibleDescription(hint)
+	announce(w.nameNote.QObject)
+}
+
 func (w *Window) buildServer() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Server")
 	form := qt.NewQFormLayout2()
 	box.SetLayout(form.QLayout)
-	w.port = qt.NewQSpinBox2()
+	w.port = newSpinBox()
 	w.port.SetRange(1, 65535)
 	w.port.SetValue(app.DefaultPort)
 	w.port.SetAccessibleName("Port")
 	w.port.SetMaximumWidth(120)
 	form.AddRow3("Port:", w.port.QWidget)
-	w.onConflict = qt.NewQComboBox2()
+	w.onConflict = newComboBox()
 	for _, ch := range onConflictChoices {
 		w.onConflict.AddItem(ch.label)
 	}
@@ -299,39 +338,6 @@ func (w *Window) buildServer() *qt.QGroupBox {
 	w.onConflict.OnActivated(w.setOnConflict)
 	form.AddRow3("When an upload has the name of an existing file:", w.onConflict.QWidget)
 	return box
-}
-
-func (w *Window) buildDetails() *qt.QGroupBox {
-	w.details = qt.NewQGroupBox3("Connection details")
-	l := qt.NewQVBoxLayout2()
-	w.details.SetLayout(l.QLayout)
-	note := qt.NewQLabel3("Send these to the people who connect. The fingerprint lets them check that they reach this computer.")
-	note.SetWordWrap(true)
-	l.AddWidget(note.QWidget)
-	form := qt.NewQFormLayout2()
-	for _, d := range detailLines {
-		field := qt.NewQLineEdit2()
-		field.SetReadOnly(true)
-		field.SetAccessibleName(d.label)
-		copyButton := qt.NewQPushButton3("Copy")
-		copyButton.SetAccessibleName("Copy " + strings.ToLower(d.label[:1]) + d.label[1:])
-		label := d.label
-		copyButton.OnClicked(func() {
-			qt.QGuiApplication_Clipboard().SetText(field.Text())
-			w.setStatus(fmt.Sprintf("Copied the %s. Other programs can read what you copy.", strings.ToLower(label[:1])+label[1:]))
-		})
-		row := qt.NewQHBoxLayout2()
-		row.AddWidget(field.QWidget)
-		row.AddWidget(copyButton.QWidget)
-		form.AddRow4(d.label+":", row.QLayout)
-		w.fields[d.key] = field
-	}
-	l.AddLayout(form.QLayout)
-	w.connected = qt.NewQLabel2()
-	w.connected.SetWordWrap(true)
-	l.AddWidget(w.connected.QWidget)
-	w.details.SetVisible(false)
-	return w.details
 }
 
 // Show shows the window and reads the configuration.
@@ -346,24 +352,28 @@ func (w *Window) Show() {
 				// Nothing may be written over a configuration that was
 				// not read (app.Apply refuses it too).
 				w.setState(broken)
-				w.fail("Could not read the configuration. Fix it, then start gosftpd-gui again.", err.Error())
+				w.fail("Could not read the configuration. Fix it, then start gosftpd-gui again.", joinNonEmpty(err.Error(), commandOf(err)))
 				return
 			}
-			w.loaded(cur)
+			w.show(cur)
+			w.checked = time.Now()
 			w.setState(idle)
 			// The activity, also while not sharing: what the log says.
-			w.pollActivity()
-			w.poll.Start(500)
-			if len(cur.Reset) > 0 {
-				w.showMore(fmt.Sprintf("The configuration gives %s settings of their own (on_conflict or create), set by hand. "+
-					"Changing the folders or the port here writes the configuration again with the settings of the other folders.",
-					strings.Join(cur.Reset, ", ")))
+			w.tick()
+			w.poll.Start(int(pollEvery / time.Millisecond))
+			if len(cur.ByHand) > 0 {
+				w.note = fmt.Sprintf("config.toml has settings made by hand: %s. gosftpd uses them. "+
+					"A change of the folders, of the port or of what happens with existing files writes the file again without them, "+
+					"and so does the first password: the window asks first.", strings.Join(cur.ByHand, ", "))
+				w.showMore(w.note)
 			}
 			switch {
 			case !cur.Configured:
 				w.setStatus("Add a folder and a person, then press Start sharing.")
 			case w.opts.StartSharing:
 				w.startSharing()
+			case len(cur.Missing) > 0:
+				w.setStatus(notFound(cur.Settings.Folders, cur.Missing))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -374,135 +384,56 @@ func (w *Window) Show() {
 // run calls job off the main thread with a context, then the function it
 // returns on the main thread.
 func (w *Window) run(job func(ctx context.Context) func()) {
+	limit := w.patience
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		done := job(ctx)
 		cancel()
 		mainthread.Start(done)
 	}()
 }
 
-// loaded shows the configuration that was read.
-func (w *Window) loaded(cur app.Current) {
-	w.cur = cur
-	w.showFolders()
-	if cur.Configured {
+// show shows the configuration cur. A port that was typed and not used yet
+// stays, unless the configuration has another one now.
+func (w *Window) show(cur app.Current) {
+	if cur.Configured && (!w.cur.Configured || cur.Port() != w.cur.Port()) {
 		w.port.SetValue(cur.Port())
 	}
-	w.showPeople()
+	w.cur = cur
+	w.showConfig()
 }
 
-// showFolders lists the folders of the configuration, and shows its
-// on_conflict.
-func (w *Window) showFolders() {
-	for _, r := range w.folders {
-		r.w.Hide()
-		r.w.DeleteLater()
-	}
-	w.folders = nil
-	for _, f := range w.cur.Settings.Folders {
-		w.addRow(f)
-	}
-	i := slices.IndexFunc(onConflictChoices, func(c permChoice) bool { return c.value == w.cur.Settings.OnConflict })
-	w.onConflict.SetCurrentIndex(max(i, 0))
-}
-
-// chooseFolder asks for a folder to share.
-func (w *Window) chooseFolder() {
-	home, _ := os.UserHomeDir()
-	path := qt.QFileDialog_GetExistingDirectory3(w.win.QWidget, "Choose a folder to share", home)
-	if path == "" {
-		return
-	}
-	w.AddFolder(path)
-}
-
-// AddFolder adds the folder at path to the list, which people may upload
-// to. Its name is none of the configuration's: a folder removed from the
-// list keeps its name until sharing starts again, and the people who had
-// it must not get the new folder in its place.
-func (w *Window) AddFolder(path string) {
-	path = filepath.Clean(path)
-	names := make([]string, 0, len(w.folders)+len(w.cur.Settings.Folders))
-	for _, r := range w.folders {
-		if r.folder.Path == path {
-			w.setStatus(fmt.Sprintf("%s is shared already, as %s.", path, r.folder.Name))
-			return
-		}
-		names = append(names, r.folder.Name)
-	}
-	for _, f := range w.cur.Settings.Folders {
-		if f.Path == path { // removed from the list, and added again
-			w.addRow(f)
-			w.setStatus(fmt.Sprintf("Added %s as %s again.", path, f.Name))
-			return
-		}
-		names = append(names, f.Name)
-	}
-	f := supervisor.Folder{Name: app.FolderName(path, names), Path: path}
-	if w.cur.Configured {
-		done := fmt.Sprintf("Shared %s as %s.", path, f.Name)
-		if len(w.cur.People) > 0 {
-			done += " Give people access to it with Access…."
-		}
-		w.setFolders(append(w.listedFolders(), f), done, nil)
-		return
-	}
-	w.addRow(f)
-	w.setStatus(fmt.Sprintf("Added %s as %s.", path, f.Name))
-}
-
-func (w *Window) addRow(f supervisor.Folder) {
-	r := &folderRow{folder: f, w: qt.NewQWidget2()}
-	l := qt.NewQHBoxLayout2()
-	l.SetContentsMargins(0, 0, 0, 0)
-	r.w.SetLayout(l.QLayout)
-	label := qt.NewQLabel3(fmt.Sprintf("%s: %s", f.Name, f.Path))
-	label.SetWordWrap(true)
-	l.AddWidget2(label.QWidget, 1)
-	r.access = qt.NewQComboBox2()
-	r.access.AddItem("People may upload")
-	r.access.AddItem("Read only")
-	if f.ReadOnly {
-		r.access.SetCurrentIndex(accessRead)
-	}
-	// On Linux Qt names a combo box by its current text: a screen reader
-	// takes what it is for from its buddy label. The name serves macOS.
-	r.access.SetAccessibleName("Access to " + f.Name)
-	label.SetBuddy(r.access.QWidget)
-	r.access.OnActivated(func(int) { w.folderAccessChanged(r) })
-	l.AddWidget(r.access.QWidget)
-	r.remove = qt.NewQPushButton3("Remove")
-	r.remove.SetAccessibleName("Remove " + f.Name)
-	r.remove.OnClicked(func() {
-		if w.cur.Configured {
-			w.removeSharedFolder(r)
-		} else {
-			w.removeRow(r)
-		}
+// showConfig shows the folders and the people as the configuration has
+// them, also after a change that was not made.
+func (w *Window) showConfig() {
+	w.shows++
+	w.keepFocus(func() {
+		w.showFolders()
+		w.showPeople()
+		w.showUser(w.user)
+		w.updateEnabled()
+		w.orderTabs()
 	})
-	l.AddWidget(r.remove.QWidget)
-	w.folderRows.AddWidget(r.w)
-	w.folders = append(w.folders, r)
-	w.updateEnabled()
 }
 
-func (w *Window) removeRow(r *folderRow) {
-	i := slices.Index(w.folders, r)
-	if i < 0 {
+// tick is the window's own work, every pollEvery: it reads the activity,
+// starts gosftpd again when that waited for the last person to disconnect,
+// and looks for the folders now and then.
+func (w *Window) tick() {
+	w.readActivity()
+	if w.restartDue() {
+		w.restart("")
 		return
 	}
-	w.folders = slices.Delete(w.folders, i, i+1)
-	r.w.Hide()
-	r.w.DeleteLater()
-	w.setStatus(fmt.Sprintf("Removed %s.", r.folder.Name))
-	w.updateEnabled()
-	w.addFolder.SetFocus()
+	w.showWaiting()
+	if time.Since(w.checked) >= checkEvery {
+		w.checked = time.Now()
+		w.checkFolders()
+	}
 }
 
 // generatePassword puts a new password in the password field and shows it
-// once, to copy. The dialog, and so the password in plain text, goes when
-// it closes.
+// once, to copy.
 func (w *Window) generatePassword() {
 	p := supervisor.GeneratePassword()
 	w.password.SetText(p)
@@ -516,11 +447,10 @@ func (w *Window) generatePassword() {
 
 // form is what the person filled in.
 func (w *Window) form() app.Form {
-	f := app.Form{Port: w.port.Value(), OnConflict: onConflictChoices[max(w.onConflict.CurrentIndex(), 0)].value}
-	for _, r := range w.folders {
-		fo := r.folder
-		fo.ReadOnly = r.access.CurrentIndex() == accessRead
-		f.Folders = append(f.Folders, fo)
+	f := app.Form{
+		Folders:    w.listedFolders(),
+		Port:       w.port.Value(),
+		OnConflict: onConflictChoices[max(w.onConflict.CurrentIndex(), 0)].value,
 	}
 	f.Person.Name = strings.TrimSpace(w.name.Text())
 	if w.usePassword.IsChecked() {
@@ -531,44 +461,88 @@ func (w *Window) form() app.Form {
 	return f
 }
 
-// startSharing writes the form to the configuration and starts gosftpd.
-func (w *Window) startSharing() {
-	if w.state != idle {
+// refused shows why the form cannot be used, and goes to its field.
+func (w *Window) refused(err error) {
+	w.fail(err.Error(), "")
+	fe, ok := errors.AsType[*app.FieldError](err)
+	if !ok {
 		return
 	}
-	f := w.form()
-	if err := f.Check(w.cur); err != nil {
-		w.fail(err.Error(), "")
-		w.focusFor(f)
+	switch fe.Field {
+	case app.FieldFolders:
+		w.focus(w.addFolder.QWidget)
+	case app.FieldPort:
+		w.focus(w.port.QWidget)
+	case app.FieldOnConflict:
+		w.focus(w.onConflict.QWidget)
+	case app.FieldName:
+		w.focus(w.name.QWidget)
+	case app.FieldPassword, app.FieldKey:
+		if w.usePassword.IsChecked() {
+			w.focus(w.password.QWidget)
+		} else {
+			w.focus(w.key.QWidget)
+		}
+	}
+}
+
+// focus moves the focus to c, and the page to where it is.
+func (w *Window) focus(c *qt.QWidget) {
+	c.SetFocus()
+	w.scroll.EnsureWidgetVisible(c)
+}
+
+// startSharing writes the form to the configuration and starts gosftpd.
+func (w *Window) startSharing() {
+	if w.state != idle || w.busy {
 		return
+	}
+	f, cur := w.form(), w.cur
+	if err := f.Check(cur); err != nil {
+		w.refused(err)
+		return
+	}
+	if !f.Person.Empty() {
+		folders := f.Folders
+		if cur.Configured {
+			folders = cur.Settings.Folders
+		}
+		var ok bool
+		if f.Person.Access, ok = w.newAccess(f.Person.Name, folders); !ok {
+			return
+		}
+	}
+	rewrites := cur.Configured && f.Port != cur.Port() || f.Person.Password != "" && cur.PasswordRewrites()
+	if rewrites && len(cur.ByHand) > 0 {
+		if !w.mayRewrite() {
+			if f.Port != cur.Port() {
+				w.port.SetValue(cur.Port())
+				w.setStatus(fmt.Sprintf("Nothing was changed: the settings made by hand stay, and the port is %d again.", cur.Port()))
+			}
+			return
+		}
+		cur.Drop = true
 	}
 	w.setState(working)
 	w.setStatus("Writing the configuration…")
-	cur := w.cur
 	w.run(func(ctx context.Context) func() {
 		warnings, applyErr := w.app.Apply(ctx, cur, f)
-		after, loadErr := w.app.Load(ctx)
-		if applyErr != nil || loadErr != nil {
+		after, loadErr := w.load()
+		if err := firstError(applyErr, loadErr); err != nil {
 			return func() {
-				if loadErr == nil {
-					w.cur = after
-					w.showPeople()
+				if loadErr == nil && after.Configured { // else the form is all there is
+					w.show(after)
 				}
 				w.setState(idle)
-				w.fail(firstError(applyErr, loadErr).Error(), warnings)
+				w.fail(summary(err), joinNonEmpty(commandOf(err), warnings))
 			}
 		}
 		if w.closing.Load() {
 			return func() { w.setState(idle) } // quits
 		}
 		mainthread.Start(func() {
-			w.cur = after
-			w.showPeople()
-			if f.Person.Name != "" {
-				w.name.SetText("")
-				w.password.SetText("")
-				w.key.SetText("")
-			}
+			w.show(after)
+			w.clearPerson(f.Person)
 			w.setStatus("Starting the server…")
 		})
 		details, err := w.app.Start(ctx, func(int) {
@@ -579,68 +553,42 @@ func (w *Window) startSharing() {
 		return func() {
 			if err != nil {
 				w.setState(idle)
-				w.startFailed(err, warnings)
+				w.startFailed(err, "", warnings)
 				return
 			}
-			w.started(details, userFor(f, after))
+			w.started(details, f.Person.Name, "")
+			w.toDetails()
 		}
 	})
 }
 
-// userFor is the user of the connection details: the person just added,
-// else the first who may log in.
-func userFor(f app.Form, cur app.Current) string {
-	if f.Person.Name != "" {
-		return f.Person.Name
+// startFailed shows why gosftpd did not start; before is what to say
+// first.
+func (w *Window) startFailed(err error, before, warnings string) {
+	if me, ok := errors.AsType[*app.MissingError](err); ok {
+		w.setMissing(me.Names)
+		w.fail(cmp.Or(before, "Sharing did not start. ")+notFound(w.cur.Settings.Folders, me.Names), warnings)
+		return
 	}
-	for _, p := range cur.People {
-		if p.Status != "disabled" {
-			return p.Name
-		}
+	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
+		w.fail(before+"This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", err.Error())
+		return
 	}
-	if len(cur.People) > 0 {
-		return cur.People[0].Name
+	se, ok := errors.AsType[*supervisor.StartError](err)
+	if !ok {
+		w.fail(before+err.Error(), joinNonEmpty(commandOf(err), warnings))
+		return
 	}
-	return ""
-}
-
-func firstError(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
+	if se.Kind != "listen" {
+		w.fail(before+se.Error(), joinNonEmpty(warnings, se.Stderr))
+		return
 	}
-	return nil
-}
-
-// focusFor moves the focus to the field a refused form needs.
-func (w *Window) focusFor(f app.Form) {
-	switch {
-	case len(f.Folders) == 0:
-		w.addFolder.SetFocus()
-	case f.Person.Name == "" && (len(w.cur.People) == 0 || f.Person.Password != "" || f.Person.Key != ""):
-		w.name.SetFocus()
-	case w.usePassword.IsChecked():
-		w.password.SetFocus()
-	default:
-		w.key.SetFocus()
+	why := "Another program may use this port: choose another one."
+	if strings.Contains(se.Message, "permission denied") {
+		why = "This system keeps ports below 1024 for itself: choose a higher one, such as 2022."
 	}
-}
-
-func (w *Window) startFailed(err error, warnings string) {
-	var se *supervisor.StartError
-	var ve *supervisor.VersionError
-	switch {
-	case errors.As(err, &se) && se.Kind == "listen":
-		w.fail(fmt.Sprintf("Could not listen on %s: %s. Another program may use port %d: choose another port.", se.Address, se.Message, w.port.Value()), joinNonEmpty(warnings, se.Stderr))
-		w.port.SetFocus()
-	case errors.As(err, &se):
-		w.fail(se.Error(), joinNonEmpty(warnings, se.Stderr))
-	case errors.As(err, &ve):
-		w.fail("This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", ve.Error())
-	default:
-		w.fail(err.Error(), warnings)
-	}
+	w.fail(fmt.Sprintf("%sCould not listen on %s: %s. %s", before, se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
+	w.focus(w.port.QWidget)
 }
 
 func joinNonEmpty(parts ...string) string {
@@ -653,39 +601,45 @@ func joinNonEmpty(parts ...string) string {
 	return strings.Join(out, "\n\n")
 }
 
-// started shows the connection details of the running server, and the
-// warnings it logged about its configuration. The commands' own warnings
-// are shown only when one fails: those of an init that wrote a
-// configuration without the person added next would mislead.
-func (w *Window) started(d supervisor.Details, user string) {
-	w.user, w.shown = user, d
-	w.fields["host"].SetText(d.Host)
-	w.fields["port"].SetText(strconv.Itoa(d.Port))
-	w.fields["user"].SetText(user)
-	w.fields["fingerprint"].SetText(d.HostKeyFingerprint)
-	w.fields["known_hosts"].SetText(d.KnownHosts)
-	w.fields["command"].SetText(d.SFTPCommand(user))
-	for _, f := range w.fields {
-		f.SetCursorPosition(0)
-	}
-	w.who = nil
-	w.offerRestart = false
+// started shows the connection details of the running server, for user or,
+// when that is "" or nobody who may sign in, for the first who may; msg
+// says what happened, "" for a first start. It shows the warnings the
+// server logged about its configuration. The commands' own warnings are
+// shown only when one fails: those of an init that wrote a configuration
+// without the person added next would mislead.
+func (w *Window) started(d supervisor.Details, user, msg string) {
+	w.showDetails(d, user)
+	w.who, w.has, w.pending, w.held = nil, nil, nil, false
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
-	msg := fmt.Sprintf("Sharing on port %d.", d.Port)
-	if len(d.Addresses) > 0 {
-		msg += " This computer's addresses: " + strings.Join(d.Addresses, ", ") + "."
+	if msg == "" {
+		msg = fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port)
 	}
 	w.setStatus(msg)
-	w.showMore(strings.Join(w.app.LogTail(), "\n"))
-	w.poll.Start(500)
+	w.showMore(joinNonEmpty(w.note, strings.Join(w.app.LogTail(), "\n")))
+	w.note = ""
 	done := w.app.Done()
 	go func() {
 		<-done
-		mainthread.Start(w.exited)
+		mainthread.Start(func() {
+			if w.app.Done() == done { // else a restart replaced this server
+				w.exited()
+			}
+		})
 	}()
 	if w.quitDone {
 		// The window was closed while the server started.
+		w.stopSharing(false)
+	}
+}
+
+// waits30 is what gosftpd does with the connections when it stops.
+const waits30 = "The server waits up to 30 s for them to finish, then cuts their transfers."
+
+// stopClicked is Stop sharing: with people connected it asks first and
+// names them.
+func (w *Window) stopClicked() {
+	if len(w.who) == 0 || w.confirm("Stop sharing?", isAre(w.who)+" connected. "+waits30) {
 		w.stopSharing(false)
 	}
 }
@@ -701,11 +655,7 @@ func (w *Window) stopSharing(now bool) {
 			w.stopSharing(true)
 			return
 		}
-		if len(w.who) > 0 {
-			w.setStatus(fmt.Sprintf("Stopping: waiting up to 30 s for %s to disconnect. Stop now ends their connections.", strings.Join(w.who, ", ")))
-		} else {
-			w.setStatus("Stopping…")
-		}
+		w.setStatus(w.stopText())
 	case w.state == stopping && now:
 		w.stopNow.SetEnabled(false)
 		w.setStatus("Stopping now…")
@@ -716,19 +666,17 @@ func (w *Window) stopSharing(now bool) {
 // exited is gosftpd's exit.
 func (w *Window) exited() {
 	if w.state == restarting {
-		return // the exit of the server Restart replaces: restart reports
+		return // the exit of the server Restart replaces: restarted reports
 	}
-	w.offerRestart = false
 	err := w.app.Exited()
-	w.who = nil
-	w.details.SetVisible(false)
+	w.who, w.has, w.pending, w.held = nil, nil, nil, false
 	w.setState(idle)
 	if err != nil {
 		// Also on stderr: a window closed to quit is gone before anyone
 		// reads it.
 		fmt.Fprintln(os.Stderr, "gosftpd-gui:", err)
-		summary, more, _ := strings.Cut(err.Error(), "\n")
-		w.fail(summary, more)
+		first, more, _ := strings.Cut(err.Error(), "\n")
+		w.fail(first, more)
 	} else {
 		w.setStatus("Sharing stopped.")
 	}
@@ -738,7 +686,7 @@ func (w *Window) exited() {
 // asking first when someone is connected.
 func (w *Window) closeEvent(super func(*qt.QCloseEvent), ev *qt.QCloseEvent) {
 	if w.state == sharing && len(w.who) > 0 {
-		if !w.confirm("Stop sharing?", isAre(w.who)+" connected. Closing the window stops sharing and may cut their transfers.") {
+		if !w.confirm("Stop sharing?", isAre(w.who)+" connected. Closing the window stops sharing. "+waits30) {
 			ev.Ignore()
 			return
 		}
@@ -766,19 +714,17 @@ func (w *Window) closeEvent(super func(*qt.QCloseEvent), ev *qt.QCloseEvent) {
 	case sharing:
 		w.quitDone = true
 		w.stopSharing(false)
-	case stopping, restarting:
-		// Quit once gosftpd has exited; a restart's new server is
-		// stopped as soon as it serves (started).
+	case stopping:
 		w.quitDone = true
+		w.whoChanged()
+	case restarting:
+		// The server does not start again: the restart becomes a stop
+		// (restarted). A new one that serves already is stopped (started).
+		w.quitDone = true
+		w.leave()
+		w.setStatus(w.stopText())
 	}
 	ev.Ignore()
-}
-
-func isAre(names []string) string {
-	if len(names) == 1 {
-		return names[0] + " is"
-	}
-	return strings.Join(names, ", ") + " are"
 }
 
 // setState enables what the person may do now.
@@ -794,11 +740,14 @@ func (w *Window) setState(s state) {
 // share the form is written by Start sharing; once a folder was shared,
 // people and folders change at once, also while sharing (a reload), but
 // not while a change, a start or a stop runs.
-func (w *Window) updateEnabled() {
+func (w *Window) updateEnabled() { w.keepFocus(w.enable) }
+
+func (w *Window) enable() {
 	configured := w.cur.Configured
 	editable := !w.busy && (w.state == idle || configured && w.state == sharing)
 	for _, r := range w.folders {
 		r.access.SetEnabled(editable)
+		r.find.SetEnabled(editable)
 		// A configuration needs a folder: the last one cannot go.
 		r.remove.SetEnabled(editable && (!configured || len(w.folders) > 1))
 	}
@@ -809,26 +758,29 @@ func (w *Window) updateEnabled() {
 			b.SetEnabled(editable)
 		}
 	}
-	for _, c := range []*qt.QWidget{w.name.QWidget, w.usePassword.QWidget, w.useKey.QWidget, w.onConflict.QWidget} {
-		c.SetEnabled(editable)
+	// What is typed for a new person waits for a button: it may go on
+	// while a change runs, or a restart that came by itself.
+	typing := w.state != loading && w.state != broken
+	for _, c := range []*qt.QWidget{w.name.QWidget, w.usePassword.QWidget, w.useKey.QWidget} {
+		c.SetEnabled(typing)
 	}
-	pw := editable && w.usePassword.IsChecked()
+	pw := typing && w.usePassword.IsChecked()
 	w.password.SetEnabled(pw)
 	w.generate.SetEnabled(pw)
-	w.key.SetEnabled(editable && !w.usePassword.IsChecked())
+	w.key.SetEnabled(typing && !w.usePassword.IsChecked())
 	w.addPersonB.SetVisible(configured)
 	w.addPersonB.SetEnabled(editable)
+	w.onConflict.SetEnabled(editable)
 	// The port changes when sharing starts.
 	w.port.SetEnabled(!w.busy && w.state == idle)
 	w.start.SetEnabled(!w.busy && w.state == idle)
 	w.stop.SetEnabled(w.state == sharing)
 	w.stopNow.SetEnabled(w.state == sharing || w.state == stopping)
-	w.restartNow.SetVisible(w.offerRestart && w.state == sharing)
 	// Clear activity once the first read of the log is done, off the
 	// window's thread.
 	w.actClear.SetEnabled(w.state != loading)
-	w.restartNow.SetEnabled(!w.busy)
 	w.details.SetVisible(w.state == sharing || w.state == stopping || w.state == restarting)
+	w.showWaiting()
 }
 
 // setStatus shows a message in the status line and announces it.
@@ -838,8 +790,10 @@ func (w *Window) setStatus(text string) {
 }
 
 // fail shows an error: the summary in the status line, and what gosftpd
-// wrote, as it wrote it, below.
+// wrote, as it wrote it, below. gosftpd does not start again by itself
+// then, which would wipe the error out, until the next change.
 func (w *Window) fail(summary, more string) {
+	w.held = true
 	w.setStatus("Error: " + summary)
 	w.showMore(more)
 }
@@ -849,19 +803,25 @@ func (w *Window) appendMore(text string) {
 	w.showMore(joinNonEmpty(w.more.ToPlainText(), text))
 }
 
+// showMore shows text in the details pane, "" for none.
 func (w *Window) showMore(text string) {
 	text = strings.TrimSpace(text)
 	w.more.SetPlainText(text)
+	w.more.SetFixedHeight(w.moreHeight(text))
 	w.more.SetVisible(text != "")
 }
 
-// announce tells screen readers that the text of obj changed: without an
-// event, a changed label is not spoken (ADR 0013, "Look and behaviour").
-func announce(obj *qt.QObject) {
-	if !qt.QAccessible_IsActive() {
-		return
+// moreHeight is the height of the details pane for text: what it needs, or
+// about seven lines, to scroll in, as the page needs the room.
+func (w *Window) moreHeight(text string) int {
+	const most = 120
+	border := 2 * (w.more.FrameWidth() + int(w.more.Document().DocumentMargin()))
+	metrics := w.more.FontMetrics()
+	// The status is as wide. A line wraps between words, so earlier.
+	width := max((w.status.Width()-border)*9/10, 1)
+	height := border
+	for line := range strings.Lines(text) {
+		height += (1 + metrics.HorizontalAdvance(line)/width) * metrics.LineSpacing()
 	}
-	ev := qt.NewQAccessibleEvent(obj, qt.QAccessible__NameChanged)
-	defer ev.Delete()
-	qt.QAccessible_UpdateAccessibility(ev)
+	return min(height+metrics.Leading()+2, most)
 }

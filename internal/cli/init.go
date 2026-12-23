@@ -42,12 +42,15 @@ type initOptions struct {
 	disconnect     bool // reload.disconnect_removed_users
 	noUser         bool
 	noCreate       bool
+	allowMissing   bool
+	disks          *config.Disks // set by runInit (tests: before)
 }
 
 // initMount is a [mounts.NAME] table that init writes.
 type initMount struct {
 	name, path string
 	readOnly   bool
+	missing    string // why its directory cannot be used now, with --allow-missing
 }
 
 func newInitCmd() *cobra.Command {
@@ -91,6 +94,7 @@ through a temporary file and a rename. users.d/ and the host key are kept.`,
 	f.BoolVar(&o.disconnect, "disconnect-removed-users", false, "on reload, close the connections of users who were removed or disabled")
 	f.BoolVar(&o.noUser, "no-user", false, "add no user; needs --dir, and a --dir with '=' must then start with a valid mount name")
 	f.BoolVar(&o.noCreate, "no-create", false, "never create the --dir directories: each must exist, and a missing one is an error at start")
+	f.BoolVar(&o.allowMissing, "allow-missing", false, "with --no-create, write the file although a --dir directory cannot be used now, such as one on a disk that is not connected (gosftpd starts only once it can)")
 	f.BoolVar(&o.force, "force", false, "overwrite an existing configuration file, if the new one passes the checks of config validate --check-fs")
 	return cmd
 }
@@ -109,6 +113,12 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 	if len(o.listen) == 0 {
 		o.listen = []string{":2022"}
 	}
+	if o.disks == nil {
+		o.disks = &config.Disks{Patience: startPatience}
+		if o.allowMissing { // what does not answer is as good as missing
+			o.disks.Patience = diskPatience
+		}
+	}
 	mounts, err := initMounts(o)
 	if err != nil {
 		return err
@@ -125,6 +135,11 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 			}
 		} else if !fileExists(keysFile) {
 			return usageError{fmt.Errorf("--authorized-keys %s does not exist", keysFile)}
+		} else if data, err := os.ReadFile(keysFile); err == nil {
+			// Not written into a configuration that could not start.
+			if what := auth.OtherKeyFormat(string(data)); what != "" {
+				return usageError{fmt.Errorf("--authorized-keys %s: %s", keysFile, what)}
+			}
 		}
 		if keysFile != "" {
 			keysFile = absPath(keysFile)
@@ -189,7 +204,14 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 	if o.force {
 		// The host key is loaded or generated before the rename, so that
 		// exit status 2 always means that the old file is as it was.
-		madeUsersDir, err = replaceConfig(errOut, o.out, data, usersDir, loadKey)
+		var missing []string
+		for _, m := range mounts {
+			if m.missing != "" {
+				missing = append(missing, m.name)
+			}
+		}
+		check := func(tmp, path string) error { return checkNewConfig(errOut, tmp, path, missing, o.disks) }
+		madeUsersDir, err = replaceConfig(o.out, data, usersDir, check, loadKey)
 		if err != nil {
 			return err
 		}
@@ -228,6 +250,9 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 			ro = " (read-only)"
 		}
 		fmt.Fprintf(w, "  mount %s -> %s%s\n", m.name, m.path, ro)
+		if m.missing != "" {
+			fmt.Fprintf(errOut, "warning: mount %s: %s; gosftpd does not start until this is fixed\n", m.name, m.missing)
+		}
 	}
 	if madeUsersDir {
 		fmt.Fprintf(w, "Created %s%c for gosftpd user add --write\n", usersDir, filepath.Separator)
@@ -241,10 +266,14 @@ func runInit(w, errOut io.Writer, o initOptions) (err error) {
 	}
 	cfgFlag := ""
 	if o.out != config.LocalFile {
-		cfgFlag = " --config " + o.out // not the file that serve finds by itself
+		cfgFlag = " --config " + shellQuote(o.out) // not the file that serve finds by itself
+	}
+	access := mounts[0].name + "=upload"
+	if mounts[0].readOnly {
+		access = mounts[0].name + "=read"
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
-	fmt.Fprintf(w, "  gosftpd user add NAME --key FILE --access %s=upload --write%s\n", mounts[0].name, cfgFlag)
+	fmt.Fprintf(w, "  gosftpd user add NAME --key FILE --access %s --write%s\n", shellQuote(access), cfgFlag)
 	fmt.Fprintf(w, "  gosftpd config validate --check-fs%s\n", cfgFlag)
 	fmt.Fprintf(w, "  gosftpd serve%s\n", cfgFlag)
 	return nil
@@ -275,7 +304,8 @@ func initUser(o initOptions) (string, error) {
 }
 
 // checkInitFlags checks the values of --listen and --on-conflict, so that
-// init never writes a file that config validate would refuse for them.
+// init never writes a file that config validate would refuse for them, and
+// that --allow-missing has something to allow.
 func checkInitFlags(o initOptions) error {
 	for i, addr := range o.listen {
 		_, port, err := net.SplitHostPort(addr)
@@ -289,11 +319,15 @@ func checkInitFlags(o initOptions) error {
 	if _, err := vfs.ParseConflictPolicy(o.onConflict); err != nil {
 		return usageError{fmt.Errorf("--on-conflict: %w", err)}
 	}
+	if o.allowMissing && !o.noCreate {
+		return usageError{errors.New("--allow-missing needs --no-create: without it gosftpd creates a missing directory at start")}
+	}
 	return nil
 }
 
 // initMounts turns the --dir values into mounts, with --read-only and,
-// with --no-create, a check that each directory exists.
+// with --no-create, a check that each directory exists: a problem, or with
+// --allow-missing noted in the mount.
 //
 // A value is NAME=PATH when the part before the first '=' is a valid mount
 // name. Otherwise the whole value is a path, named after its last element:
@@ -325,24 +359,13 @@ func initMounts(o initOptions) ([]initMount, error) {
 		case seen[strings.ToLower(n)]:
 			return nil, usageError{fmt.Errorf("--dir %q: the mount name %q is used twice; name them with --dir NAME=PATH", d, n)}
 		}
-		if o.noCreate {
-			check := abs
-			if filepath.Base(abs) == vfs.UserPlaceholder {
-				// One directory per user below it, as config validate
-				// --check-fs checks it: the parent must exist.
-				check = filepath.Dir(abs)
-			}
-			switch fi, err := os.Stat(check); {
-			case errors.Is(err, fs.ErrNotExist):
-				return nil, usageError{fmt.Errorf("--dir %q: %s does not exist, and with --no-create it is never created", d, check)}
-			case err != nil:
-				return nil, usageError{fmt.Errorf("--dir %q: %w", d, err)}
-			case !fi.IsDir():
-				return nil, usageError{fmt.Errorf("--dir %q: %s is not a directory", d, check)}
-			}
-		}
 		seen[strings.ToLower(n)] = true
 		mounts = append(mounts, initMount{name: n, path: abs})
+	}
+	if o.noCreate {
+		if err := initDirs(o, mounts); err != nil {
+			return nil, err
+		}
 	}
 	for _, ro := range o.readOnly {
 		i := slices.IndexFunc(mounts, func(m initMount) bool { return m.name == ro })
@@ -356,6 +379,46 @@ func initMounts(o initOptions) ([]initMount, error) {
 		mounts[i].readOnly = true
 	}
 	return mounts, nil
+}
+
+// initDirs checks the directory of each of the mounts, which come from
+// o.dirs in the same order.
+func initDirs(o initOptions, mounts []initMount) error {
+	paths := make([]string, len(mounts))
+	for i, m := range mounts {
+		paths[i] = m.path
+	}
+	silent := o.disks.Silent(paths)
+	for i, m := range mounts {
+		problem := initDirProblem(m.path, slices.Contains(silent, m.path))
+		if problem != "" && !o.allowMissing {
+			return usageError{fmt.Errorf("--dir %q: %s (with --no-create each directory must exist, unless --allow-missing is given)", o.dirs[i], problem)}
+		}
+		mounts[i].missing = problem
+	}
+	return nil
+}
+
+// initDirProblem says why the directory of a mount at path cannot be used,
+// "" when it can. For one directory per user ({user}) that is the one above
+// them, as config validate --check-fs checks it. silent says that its disk
+// does not answer.
+func initDirProblem(path string, silent bool) string {
+	if filepath.Base(path) == vfs.UserPlaceholder {
+		path = filepath.Dir(path)
+	}
+	if silent {
+		return vfs.NoAnswer(path)
+	}
+	switch fi, err := os.Stat(path); {
+	case errors.Is(err, fs.ErrNotExist):
+		return path + " does not exist"
+	case err != nil:
+		return err.Error()
+	case !fi.IsDir():
+		return path + " is not a directory"
+	}
+	return ""
 }
 
 // initAuditOutput returns what init writes as audit.output for the value
@@ -432,12 +495,11 @@ func initFile(o initOptions, name, keysFile, keyPath, auditOut string, mounts []
 }
 
 // replaceConfig writes data to path for init --force: to a temporary file
-// in the same directory, renamed to path only once the new configuration,
-// with the files it includes, passes the checks of config validate
-// --check-fs, and once beforeRename (the host key) has succeeded. It creates
+// in the same directory, renamed to path only once it passes check
+// (checkNewConfig) and beforeRename (the host key) has succeeded. It creates
 // usersDir before the check, as init does, and reports whether it did. On a
 // failure path stays as it was, and what replaceConfig created is removed.
-func replaceConfig(errOut io.Writer, path string, data []byte, usersDir string, beforeRename func() error) (madeUsersDir bool, err error) {
+func replaceConfig(path string, data []byte, usersDir string, check func(tmp, path string) error, beforeRename func() error) (madeUsersDir bool, err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return false, err
@@ -479,7 +541,7 @@ func replaceConfig(errOut io.Writer, path string, data []byte, usersDir string, 
 	if madeUsersDir, err = makeUsersDir(usersDir, fi); err != nil {
 		return madeUsersDir, err
 	}
-	if err = checkNewConfig(errOut, tmp, abs); err != nil {
+	if err = check(tmp, abs); err != nil {
 		return madeUsersDir, err
 	}
 	if err = beforeRename(); err != nil {
@@ -526,13 +588,15 @@ func writeTemp(path string, data []byte, like fs.FileInfo) (string, error) {
 
 // checkNewConfig loads tmp, the new configuration file that is to become
 // path, with the files it includes, and runs the checks of config validate
-// --check-fs on it, without the environment: they are about the file. It
-// prints the warnings as validate does and returns the problems.
-func checkNewConfig(errOut io.Writer, tmp, path string) error {
+// --check-fs on it, without the environment: they are about the file. The
+// directories of the mounts in missing are not checked. It prints the
+// warnings as validate does and returns the problems.
+func checkNewConfig(errOut io.Writer, tmp, path string, missing []string, disks *config.Disks) error {
 	c, err := config.Load(tmp)
 	if err != nil {
 		return notWritten(path, renamed(err, tmp, path))
 	}
+	c.Unavailable = missing
 	// Messages name the file as it will be. Files keeps tmp, for the
 	// checks of its mode and owner, which the rename keeps.
 	c.File = path
@@ -541,7 +605,7 @@ func checkNewConfig(errOut io.Writer, tmp, path string) error {
 			u.From = path
 		}
 	}
-	warns, err := checkConfig(c, true)
+	warns, err := checkConfig(c, disks)
 	if err == nil {
 		var more []string
 		_, more, err = c.Authenticator()

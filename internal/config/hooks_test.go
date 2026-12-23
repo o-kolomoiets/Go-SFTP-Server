@@ -184,7 +184,7 @@ func TestHookFilesInsideMount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c2.CheckFS(); err == nil || !strings.Contains(err.Error(), "a file of a hook") {
+		if _, err := c2.CheckFS(nil); err == nil || !strings.Contains(err.Error(), "a file of a hook") {
 			t.Errorf("%s: CheckFS = %v", h, err)
 		}
 	}
@@ -193,7 +193,7 @@ func TestHookFilesInsideMount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c2.CheckFS(); err != nil && strings.Contains(err.Error(), "a file of a hook") {
+	if _, err := c2.CheckFS(nil); err != nil && strings.Contains(err.Error(), "a file of a hook") {
 		t.Errorf("a directory argument was refused: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,6 +52,7 @@ type supervised struct {
 	logs    *lockedBuffer
 	details serveDetails
 	exited  chan struct{} // closed once cmd.Wait returned
+	logged  chan struct{} // closed once stderr was read to its end
 }
 
 // supervise starts the child of test, which serves the configuration file
@@ -66,7 +68,7 @@ func supervise(t *testing.T, test, path string) *supervised {
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+test+"$", "-test.count=1", "-test.timeout=5m")
 	cmd.Env = append(os.Environ(), stdinEOFEnv+"="+path,
 		"GOSFTPD_CONFIG=", "GOSFTPD_LISTEN=", "GOSFTPD_LOG_LEVEL=", "GOSFTPD_LOG_FORMAT=")
-	s := &supervised{cmd: cmd, logs: &lockedBuffer{}, exited: make(chan struct{})}
+	s := &supervised{cmd: cmd, logs: &lockedBuffer{}, exited: make(chan struct{}), logged: make(chan struct{})}
 	var childEnds [3]*os.File
 	for i, end := range []**os.File{&s.stdin, &s.stdout, &s.stderr} {
 		r, w, err := os.Pipe()
@@ -92,7 +94,7 @@ func supervise(t *testing.T, test, path string) *supervised {
 	for _, f := range childEnds {
 		f.Close()
 	}
-	go func() { _, _ = io.Copy(s.logs, s.stderr) }()
+	go func() { _, _ = io.Copy(s.logs, s.stderr); close(s.logged) }()
 
 	line := make(chan string, 1)
 	go func() {
@@ -108,13 +110,16 @@ func supervise(t *testing.T, test, path string) *supervised {
 	return s
 }
 
-// wait waits until the child exits and returns its wait status.
+// wait waits until the child exits, and logs has all it wrote, and returns
+// its wait status.
 func (s *supervised) wait(t *testing.T) syscall.WaitStatus {
 	t.Helper()
-	select {
-	case <-s.exited:
-	case <-time.After(time.Minute):
-		t.Fatalf("gosftpd does not exit:\n%s", s.logs.String())
+	for _, done := range []chan struct{}{s.exited, s.logged} {
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatalf("gosftpd does not exit:\n%s", s.logs.String())
+		}
 	}
 	ws, _ := s.cmd.ProcessState.Sys().(syscall.WaitStatus)
 	return ws
@@ -176,14 +181,15 @@ func TestServeStopOnStdinEOFKilledGUI(t *testing.T) {
 }
 
 // TestServeStopOnStdinEOFSecondSignal: end of file on stdin counts as the
-// first stop signal, so a SIGTERM during the drain that follows ends
-// gosftpd at once, as a second SIGTERM does ("Stop now" in the GUI).
+// first stop signal, so a SIGTERM during the drain that follows is the
+// second one ("Stop now" in the GUI). It ends the drain at once, and in
+// order: the audit log has the upload it cut, and server.stop.
 func TestServeStopOnStdinEOFSecondSignal(t *testing.T) {
 	stdinEOFChild()
 	t.Parallel()
 	dir := t.TempDir()
 	alice := newSigner(t)
-	path := detailsConfig(t, dir, `listen = ["127.0.0.1:0"]`, "", alice)
+	path := detailsConfig(t, dir, `listen = ["127.0.0.1:0"]`, "", alice) // shutdown_timeout is 30 s
 	audit := auditFile(t, filepath.Join(dir, "audit", "audit.jsonl"))
 	g := supervise(t, "TestServeStopOnStdinEOFSecondSignal", path)
 	c, err := detailsLogin(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(g.details.Port)), alice, ssh.InsecureIgnoreHostKey())
@@ -191,19 +197,36 @@ func TestServeStopOnStdinEOFSecondSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	f, err := c.Create("/cut.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("the first part")); err != nil {
+		t.Fatal(err)
+	}
 	if err := g.stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
 	waitLog(t, g.logs.String, `"msg":"stdin reached end of file; stopping as on SIGTERM"`)
 	waitLog(t, g.logs.String, `"msg":"shutting down"`) // the open session holds the drain
+	start := time.Now()
 	if err := g.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if ws := g.wait(t); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
-		t.Errorf("wait status %#x, want killed by SIGTERM:\n%s", ws, g.logs.String())
+	if ws := g.wait(t); ws.Signaled() || ws.ExitStatus() != exitOK {
+		t.Errorf("wait status %#x, want exit 0:\n%s", ws, g.logs.String())
 	}
-	if log := audit(); !strings.Contains(log, `"event":"server.start"`) || strings.Contains(log, `"event":"server.stop"`) {
-		t.Errorf("audit log:\n%s", log)
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("the stop took %v after the second signal", took)
+	}
+	if names := auditNames(t, audit()); names[len(names)-1] != "server.stop" || !slices.Contains(names, "session.end") {
+		t.Errorf("events %v", names)
+	}
+	if up := events(t, audit(), "fs.upload"); len(up) != 1 || up[0]["result"] != "aborted" || up[0]["final_path"] != "/cut.txt" || up[0]["bytes"] != 14.0 {
+		t.Errorf("fs.upload = %v", up)
+	}
+	if !strings.Contains(g.logs.String(), `"msg":"second signal: closed the connections that were open"`) {
+		t.Errorf("stderr:\n%s", g.logs.String())
 	}
 	// The sandbox step leaves the interfaces to be listed.
 	if strings.Contains(g.logs.String(), "cannot list the addresses") {

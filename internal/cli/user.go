@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -212,7 +213,7 @@ func writeUser(out, errOut io.Writer, name, block string, o userAddOptions) erro
 	u.From = path
 	c.Users[name] = u
 	c.Files = append(c.Files, path)
-	warns, err := checkConfig(c, false)
+	warns, err := checkConfig(c, nil)
 	if err != nil {
 		return err
 	}
@@ -389,7 +390,7 @@ func setUser(in io.Reader, out, errOut io.Writer, name string, o userSetOptions)
 	next := users[name]
 	next.From = u.From
 	c.Users[name] = next
-	warns, err := checkConfig(c, false)
+	warns, err := checkConfig(c, nil)
 	if err != nil {
 		return err
 	}
@@ -511,8 +512,12 @@ func editUser(out io.Writer, file, name, verb string, edit config.UserEdit) erro
 	return nil
 }
 
-// keyLines returns the key itself, or the usable lines of a key file.
+// keyLines returns the key itself, or the usable lines of a key file. Its
+// errors never repeat what may be a private key.
 func keyLines(arg string) ([]string, error) {
+	if what := auth.OtherKeyFormat(arg); what != "" {
+		return nil, fmt.Errorf("--key: %s", what)
+	}
 	if looksLikeKey(arg) {
 		line := strings.TrimSpace(arg)
 		if _, warns := auth.ParseAuthorizedKeys([]byte(line), "--key"); len(warns) > 0 {
@@ -520,9 +525,21 @@ func keyLines(arg string) ([]string, error) {
 		}
 		return []string{line}, nil
 	}
+	if len(arg) > maxKeyFileName || strings.ContainsAny(arg, "\r\n") {
+		return nil, errNoKey
+	}
 	data, err := os.ReadFile(arg)
-	if err != nil {
-		return nil, fmt.Errorf("--key: %w", err)
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err // without the name, which may be a piece of a private key
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errNoKey
+	case err != nil:
+		return nil, fmt.Errorf("--key: cannot read the file: %w", err)
+	}
+	if what := auth.OtherKeyFormat(string(data)); what != "" {
+		return nil, fmt.Errorf("--key %s: %s", arg, what)
 	}
 	var lines []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -544,6 +561,13 @@ func keyLines(arg string) ([]string, error) {
 	}
 	return lines, nil
 }
+
+// errNoKey is the error for a --key that is neither. It does not repeat it.
+var errNoKey = errors.New("--key: neither a public key (ssh-ed25519 AAAA...) nor the name of an existing file")
+
+// maxKeyFileName bounds the file name --key takes: a key pasted by mistake is
+// longer than most paths.
+const maxKeyFileName = 1024
 
 func looksLikeKey(s string) bool {
 	s = strings.TrimSpace(s)

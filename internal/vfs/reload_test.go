@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +175,80 @@ func TestReloadReplacedDirectory(t *testing.T) {
 	t.Cleanup(func() { t4.Close() })
 	if r := t4.Reopened(); len(r) != 0 {
 		t.Errorf("Reopened = %v for the directory of t1", r)
+	}
+}
+
+// Whether a mount's path still names its directory is found out without a look
+// through the open one: the disk may have been detached because it does not
+// answer, and nothing would end the wait for it.
+func TestCurrentAfterDetach(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot rename a directory that is open")
+	}
+
+	t1, base := reloadFixture(t)
+	keep := filepath.Join(base, "keep")
+	d := t1.Mount("keep").dir
+	_ = t1.Close() // every look through d fails now
+	if !d.current() {
+		t.Error("the path does not name the directory it was opened at")
+	}
+	if err := os.Rename(keep, keep+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if d.current() {
+		t.Error("a path that names nothing names the directory")
+	}
+	mustWrite(t, filepath.Join(keep, "f.txt"), "another")
+	if d.current() {
+		t.Error("the path of another directory names the first one")
+	}
+}
+
+// An upload is being stored from when it is closed until that has ended. Every
+// generation of the table knows of it.
+func TestStoring(t *testing.T) {
+	t.Parallel()
+	for _, temp := range []bool{false, true} { // whether it gets its name at the end
+		t1, base := reloadFixture(t)
+		t.Cleanup(func() { t1.Close() })
+		keep := filepath.Join(base, "keep")
+		sp := spec("keep", keep, ConflictRename)
+		sp.Options.AtomicUploads = temp
+		t2, _, err := t1.Reload([]MountSpec{sp}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { t2.Close() })
+		h, err := session(t, t2, "alice", t2.FullAccess()).OpenWrite("/keep/new.txt", OpenFlags{Write: true, Creat: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.WriteAt([]byte("data"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := t1.Storing(); len(got) != 0 {
+			t.Errorf("an open upload is being stored on %q", got)
+		}
+		t1.umu.Lock() // holds up the close, as a slow disk does
+		closed := make(chan error, 1)
+		go func() { closed <- h.Close(false) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for got := t1.Storing(); !slices.Equal(got, []string{keep}); got = t1.Storing() {
+			if time.Now().After(deadline) {
+				t.Errorf("being stored on %q, want %s", got, keep)
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t1.umu.Unlock()
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+		if got := t1.Storing(); len(got) != 0 {
+			t.Errorf("a stored upload is being stored on %q", got)
+		}
 	}
 }
 
@@ -350,5 +425,63 @@ func TestReloadRevokedWriteEndsOwnSetstat(t *testing.T) {
 	read := session(t, t2, "alice", []Grant{{"keep", PermList | PermRead}})
 	if err := read.Setstat("/keep/x.txt", times); !errors.Is(err, ErrDenied) {
 		t.Errorf("Setstat without write after a reload: %v", err)
+	}
+}
+
+// A mount whose disk does not answer keeps the directory that is open, and
+// nothing looks at it; one that is not open is unavailable, though an older
+// generation still has it.
+func TestReloadSilentMount(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot rename a directory that is open")
+	}
+
+	t1, base := reloadFixture(t)
+	t.Cleanup(func() { t1.Close() })
+	keep := filepath.Join(base, "keep")
+	// A look at it would find another directory, and open that.
+	if err := os.Rename(keep, keep+".old"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(keep, "f.txt"), "another")
+	specs := []MountSpec{spec("keep", keep, ConflictReject), spec("move", filepath.Join(base, "move"), ConflictRename)}
+	t2, warns, err := t1.Reload(specs, Options{Silent: []string{keep}})
+	if err != nil || len(warns) != 0 {
+		t.Fatal(err, warns)
+	}
+	if t2.Mount("keep").dir != t1.Mount("keep").dir || t2.Mount("keep").Options().OnConflict != ConflictReject || len(t2.Reopened()) != 0 {
+		t.Errorf("the mount got another directory (reopened %v) or not its new options", t2.Reopened())
+	}
+	if got := readVirtual(t, session(t, t2, "alice", t2.FullAccess()), "/keep/f.txt"); got != "keep" {
+		t.Errorf("read %q", got)
+	}
+
+	// The table before has it no more, or with another kind of mount.
+	t3, _, err := t2.Reload(specs[1:], Options{Silent: []string{keep}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = t2.Close()
+	home := spec("home", filepath.Join(keep, UserPlaceholder), ConflictRename)
+	for _, tc := range []struct {
+		prev *Table
+		spec MountSpec
+	}{{t3, specs[0]}, {t1, home}} {
+		next, warns, err := tc.prev.Reload([]MountSpec{tc.spec, specs[1]}, Options{Silent: []string{keep, home.Path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `mount "` + tc.spec.Name + `" is unavailable: ` + NoAnswer(keep); len(warns) != 1 || warns[0].Error() != want {
+			t.Errorf("warnings %v, want %s", warns, want)
+		}
+		if next.Mount(tc.spec.Name) != nil || next.Mount("move") == nil {
+			t.Errorf("%s was opened, or the other mount left out", tc.spec.Name)
+		}
+		_ = next.Close()
+	}
+	_ = t3.Close()
+	if got := t1.Mount("keep").dir.refs; got != 1 {
+		t.Errorf("the directory has %d references, want 1", got)
 	}
 }

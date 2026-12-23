@@ -227,15 +227,19 @@ func defaultDummy() PasswordHash {
 }
 
 // passwordClasses returns one dummy hash per class of the configured
-// hashes (at least the default class), sorted by class.
+// hashes, sorted by class, or the default class when there are none. The
+// default does not join configured ones: next to imported hashes of one
+// cheaper class, it would be the dummy of unknown users, who would then
+// cost more than the real ones.
 func passwordClasses(hashes []PasswordHash) []PasswordHash {
 	byClass := map[string]PasswordHash{}
-	d := defaultDummy()
-	byClass[d.class()] = d
 	for _, h := range hashes {
 		if _, ok := byClass[h.class()]; !ok {
 			byClass[h.class()] = h.dummy()
 		}
+	}
+	if len(byClass) == 0 {
+		return []PasswordHash{defaultDummy()}
 	}
 	out := make([]PasswordHash, 0, len(byClass))
 	for _, c := range slices.Sorted(maps.Keys(byClass)) {

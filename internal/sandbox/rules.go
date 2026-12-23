@@ -152,6 +152,9 @@ type planner struct {
 	c     *config.Config
 	named map[string]bool     // the named entries, by path
 	byDir map[string][]string // the base names of named files, by directory
+	// aside are the directories of the mounts in Config.Unavailable. They
+	// are never looked at: their disk may not answer.
+	aside map[string]bool
 	incs  []include
 	// verdicts memoizes dedication by directory; visiting holds the
 	// resolved directories being decided, against symlink loops.
@@ -188,8 +191,14 @@ type note struct {
 func newPlanner(in Input) *planner {
 	p := &planner{
 		in: in, fs: in.FS, c: in.Config,
-		named: map[string]bool{}, byDir: map[string][]string{},
+		named: map[string]bool{}, byDir: map[string][]string{}, aside: map[string]bool{},
 		verdicts: map[string]verdict{}, visiting: map[string]bool{},
+	}
+	for _, name := range p.c.Unavailable {
+		if m := p.c.Mounts[name]; m != nil {
+			dir, _ := mountDir(m)
+			p.aside[dir] = true
+		}
 	}
 	for _, t := range p.namedFiles() {
 		f := filepath.Clean(t.path)
@@ -363,6 +372,9 @@ func (p *planner) namedEntry(dir, name string) bool {
 		name == "lost+found" && p.fsRoot(dir):
 		return true
 	}
+	if p.aside[full] {
+		return false
+	}
 	info, err := p.fs.Stat(full)
 	if err != nil || !info.IsDir() {
 		return p.named[full] || p.derived(dir, name)
@@ -485,7 +497,7 @@ func (p *planner) auditDedicated(dir, file string) verdict {
 	// it is an olddir or nothing.
 	rotated := func(d, name string) bool {
 		full := filepath.Join(d, name)
-		if p.named[full] && full != audit {
+		if p.aside[full] || p.named[full] && full != audit {
 			return false
 		}
 		if info, err := p.fs.Stat(full); err == nil && info.IsDir() {
@@ -512,6 +524,10 @@ func (p *planner) auditDedicated(dir, file string) verdict {
 		// An olddir; not one that an include pattern goes through or
 		// that holds a named file, also while it is empty: the audit
 		// directory's write rights would reach it.
+		if p.aside[full] {
+			other = append(other, name)
+			continue
+		}
 		if info, err := p.fs.Stat(full); err == nil && info.IsDir() && !p.onPath(full) && !p.holdsNamed(full) {
 			if sub, err := p.fs.ReadDir(full); err == nil && !slices.ContainsFunc(sub, func(n string) bool { return !rotated(full, n) }) {
 				continue
@@ -628,6 +644,16 @@ func (p *planner) place(key, path string, fileRights, dirRights Rights) error {
 	return nil
 }
 
+// mountDir returns the directory of m, for a {user} mount its parent, and
+// whether it is that.
+func mountDir(m *config.Mount) (dir string, home bool) {
+	dir = filepath.Clean(m.Path)
+	if filepath.Base(dir) == vfs.UserPlaceholder {
+		return filepath.Dir(dir), true
+	}
+	return dir, false
+}
+
 // mountRules: a mount's directory, for a {user} mount its parent, through
 // the descriptor the mount holds open. A mount that is unavailable from the
 // start (Config.Unavailable) is not open and gets none.
@@ -641,7 +667,7 @@ func (p *planner) mountRules() error {
 			continue
 		}
 		m := p.c.Mounts[name]
-		dir := filepath.Clean(m.Path)
+		dir, home := mountDir(m)
 		key := toml.Key{"mounts", name, "path"}.String()
 		switch {
 		case p.c.EphemeralDir != "" && beneath(dir, filepath.Clean(p.c.EphemeralDir)):
@@ -650,10 +676,6 @@ func (p *planner) mountRules() error {
 			key = "--dir " + name
 		case p.c.Atmoz:
 			key = config.AtmozKey(m)
-		}
-		home := filepath.Base(dir) == vfs.UserPlaceholder
-		if home {
-			dir = filepath.Dir(dir)
 		}
 		rights := MountRW
 		if m.ReadOnly {

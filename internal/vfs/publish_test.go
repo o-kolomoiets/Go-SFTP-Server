@@ -4,6 +4,7 @@ package vfs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1352,7 +1353,7 @@ func TestCleanTempKeepsOpenUploads(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(share, tmp[0]), old, old); err != nil {
 		t.Fatal(err)
 	}
-	if n := s.t.CleanTemp(); n != 0 {
+	if n := s.t.CleanTemp(t.Context()); n != 0 {
 		t.Errorf("CleanTemp removed %d files of an open upload", n)
 	}
 	if err := h.Close(false); err != nil {
@@ -1406,7 +1407,12 @@ func TestCleanTemp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tbl.Close()
-	if n := tbl.CleanTemp(); n != 4 {
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if n := tbl.CleanTemp(stopped); n != 0 {
+		t.Errorf("CleanTemp removed %d files after the stop", n)
+	}
+	if n := tbl.CleanTemp(t.Context()); n != 4 {
 		t.Errorf("CleanTemp removed %d files, want 4", n)
 	}
 	for p, removed := range files {

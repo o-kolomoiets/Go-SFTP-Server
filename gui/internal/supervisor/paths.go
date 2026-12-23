@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -36,6 +37,9 @@ func (l Layout) Config() string { return filepath.Join(l.Dir, "config.toml") }
 // UsersDir is the directory of the people's files, users.d/.
 func (l Layout) UsersDir() string { return filepath.Join(l.Dir, "users.d") }
 
+// HostKey is the host key, which gosftpd generates.
+func (l Layout) HostKey() string { return filepath.Join(l.Dir, "ssh_host_ed25519_key") }
+
 // AuditLog is the audit log, in a directory of its own.
 func (l Layout) AuditLog() string { return filepath.Join(l.Dir, "audit", "audit.jsonl") }
 
@@ -46,6 +50,35 @@ func (l Layout) Ensure() error {
 		return err
 	}
 	return os.Chmod(l.Dir, 0o700) //nolint:gosec // G302: a directory needs the x bit
+}
+
+// sum is a digest of the configuration and the people's files: a change
+// that failed left them alone if it is the same as before.
+func (l Layout) sum() ([sha256.Size]byte, error) {
+	files, err := filepath.Glob(filepath.Join(l.UsersDir(), "*.toml"))
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	h := sha256.New()
+	for _, f := range append([]string{l.Config()}, files...) {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		fmt.Fprintf(h, "%q %d\n", f, len(data))
+		h.Write(data)
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
+}
+
+// Changed returns a function that reports whether the configuration or a
+// person's file differs from what it was at this call, or cannot be read.
+func (l Layout) Changed() func() bool {
+	before, err := l.sum()
+	return func() bool {
+		after, err2 := l.sum()
+		return err != nil || err2 != nil || before != after
+	}
 }
 
 // Exists reports whether the configuration was written: whether the GUI

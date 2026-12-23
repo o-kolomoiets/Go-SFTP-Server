@@ -426,6 +426,52 @@ func TestCloseDuringRetry(t *testing.T) {
 	})
 }
 
+// Interrupt is the deadline of Close, now: during Close, and before it,
+// when what still comes is dropped and logged for replay too.
+func TestInterrupt(t *testing.T) {
+	t.Parallel()
+	for _, before := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			m := obs.NewMetrics("test")
+			log, logs := testLog()
+			ft := &fakeTransport{fn: func(_ int, r *http.Request) (*http.Response, error) {
+				<-r.Context().Done() // a receiver that does not answer
+				return nil, r.Context().Err()
+			}}
+			d := New(Options{Log: log, Metrics: m, Transport: ft})
+			d.Update([]Spec{webhookSpec("notify")})
+			d.Notify(upload("alice", "/running.pdf"))
+			synctest.Wait()
+			start := time.Now()
+			if before {
+				d.Interrupt()
+				synctest.Wait()
+				d.Notify(upload("alice", "/late.pdf"))
+				synctest.Wait()
+				d.Close(start.Add(time.Hour))
+			} else {
+				d.Notify(upload("alice", "/late.pdf"))
+				closed := make(chan struct{})
+				go func() { d.Close(start.Add(time.Hour)); close(closed) }()
+				synctest.Wait()
+				d.Interrupt()
+				<-closed
+			}
+			if el := time.Since(start); el != 0 {
+				t.Errorf("before Close %v: it took %v", before, el)
+			}
+			if n := value(m, `gosftpd_hook_deliveries_total{result="dropped",type="webhook"}`); n != 2 || ft.count() != 1 {
+				t.Errorf("before Close %v: dropped %v, attempts %d", before, n, ft.count())
+			}
+			for _, p := range []string{"path=/running.pdf", "path=/late.pdf"} {
+				if !strings.Contains(logs.String(), p) {
+					t.Errorf("before Close %v: %s is not logged for replay:\n%s", before, p, logs)
+				}
+			}
+		})
+	}
+}
+
 func TestQueueFull(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

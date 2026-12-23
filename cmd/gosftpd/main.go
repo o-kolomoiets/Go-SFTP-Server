@@ -6,11 +6,18 @@ package main
 import (
 	"context"
 	"os"
+	"runtime"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/cli"
 	"github.com/o-kolomoiets/go-sftp-server/internal/gctune"
 	"github.com/o-kolomoiets/go-sftp-server/internal/sandbox"
 )
+
+// The kernel gives SIGTERM and SIGHUP to the main thread, if that does not
+// have one yet. In a call that waits for a disk, it would not take them until
+// the disk answers, and no other thread would either. So no goroutine runs on
+// it but main, which waits for no disk once gosftpd serves.
+func init() { runtime.LockOSThread() }
 
 func main() {
 	start()

@@ -6,11 +6,16 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/gosftpdtest"
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
@@ -19,12 +24,8 @@ import (
 // people returns the people of the configuration by name.
 func people(t *testing.T, a *App) map[string]supervisor.Person {
 	t.Helper()
-	cur, err := a.Load(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := map[string]supervisor.Person{}
-	for _, p := range cur.People {
+	for _, p := range load(t, a).People {
 		out[p.Name] = p
 	}
 	return out
@@ -35,24 +36,8 @@ func TestManageWhileSharing(t *testing.T) {
 	a, inbox, docs := newApp(t)
 	ctx := t.Context()
 	key, pub := gosftpdtest.KeyPair(t)
-	if _, err := a.Apply(ctx, Current{}, Form{
-		Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Docs", Path: docs, ReadOnly: true}},
-		Port:    gosftpdtest.FreePort(t),
-		Person:  NewPerson{Name: "partner", Key: pub},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	d, err := a.Start(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if a.Sharing() {
-			a.StopNow()
-			<-a.Done()
-			_ = a.Exited()
-		}
-	})
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs, ReadOnly: true})
+	d := start(t, a)
 	reloaded := func(what string, c Change, err error) {
 		t.Helper()
 		if err != nil || !c.Reloaded || c.ReloadFailed != "" {
@@ -61,24 +46,25 @@ func TestManageWhileSharing(t *testing.T) {
 	}
 
 	// A person with a password: password logins go on.
-	c, err := a.AddPerson(ctx, NewPerson{Name: "bob", Password: "correct horse"}, map[string]string{"Inbox": "upload"})
+	upload := map[string]string{"Inbox": "upload"}
+	c, err := a.AddPerson(ctx, load(t, a), NewPerson{Name: "bob", Password: "correct horse", Access: upload})
 	reloaded("add bob", c, err)
 	if p := people(t, a)["bob"]; !p.Password || p.Access["Inbox"] != "upload" {
 		t.Errorf("bob = %+v", p)
 	}
-	if _, err := a.AddPerson(ctx, NewPerson{Name: "carol"}, map[string]string{"Inbox": "upload"}); err == nil {
+	if _, err := a.AddPerson(ctx, load(t, a), NewPerson{Name: "carol", Access: upload}); err == nil {
 		t.Error("a person with neither a password nor a key was added")
 	}
-	if _, err := a.AddPerson(ctx, NewPerson{Name: "bob", Key: pub}, map[string]string{"Inbox": "upload"}); err == nil {
+	if _, err := a.AddPerson(ctx, load(t, a), NewPerson{Name: "bob", Key: pub, Access: upload}); err == nil {
 		t.Error("a second bob was added")
 	}
 
-	c, err = a.SetAccess(ctx, "bob", map[string]string{"Inbox": "readwrite", "Docs": "read"})
+	c, err = a.SetAccess(ctx, load(t, a), "bob", map[string]string{"Inbox": "readwrite", "Docs": "read"})
 	reloaded("bob's access", c, err)
 	if p := people(t, a)["bob"]; p.Access["Inbox"] != "readwrite" || p.Access["Docs"] != "read" {
 		t.Errorf("bob's access = %v", p.Access)
 	}
-	c, err = a.SetPassword(ctx, "partner", "another one")
+	c, err = a.SetPassword(ctx, load(t, a), "partner", "another one")
 	reloaded("partner's password", c, err)
 	if p := people(t, a)["partner"]; !p.Password || p.Keys != 1 {
 		t.Errorf("partner = %+v", p)
@@ -95,27 +81,27 @@ func TestManageWhileSharing(t *testing.T) {
 	if c.Disconnected != 1 || people(t, a)["partner"].Status != "disabled" {
 		t.Errorf("disable partner: %+v, %+v", c, people(t, a)["partner"])
 	}
-	c, err = a.Enable(ctx, "partner")
+	c, err = a.Enable(ctx, load(t, a), "partner")
 	reloaded("enable partner", c, err)
 
-	c, err = a.SetOnConflict(ctx, "reject")
+	c, err = a.SetOnConflict(ctx, load(t, a), "reject")
 	reloaded("on_conflict", c, err)
-	if cur, _ := a.Load(ctx); cur.Settings.OnConflict != "reject" {
-		t.Errorf("on_conflict = %q", cur.Settings.OnConflict)
+	if got := load(t, a).Settings.OnConflict; got != "reject" {
+		t.Errorf("on_conflict = %q", got)
 	}
-	if _, err := a.SetOnConflict(ctx, "keep"); err == nil {
+	if _, err := a.SetOnConflict(ctx, load(t, a), "keep"); err == nil {
 		t.Error("on_conflict \"keep\" was accepted")
 	}
 
 	// Docs goes: the people lose it.
-	c, err = a.SetFolders(ctx, []supervisor.Folder{{Name: "Inbox", Path: inbox}})
+	c, err = a.SetFolders(ctx, load(t, a), []supervisor.Folder{{Name: "Inbox", Path: inbox}})
 	reloaded("remove Docs", c, err)
 	for name, p := range people(t, a) {
 		if _, ok := p.Access["Docs"]; ok {
 			t.Errorf("%s still has Docs: %v", name, p.Access)
 		}
 	}
-	if _, err := a.SetFolders(ctx, nil); err == nil {
+	if _, err := a.SetFolders(ctx, load(t, a), nil); err == nil {
 		t.Error("the last folder was removed")
 	}
 
@@ -124,7 +110,7 @@ func TestManageWhileSharing(t *testing.T) {
 	if err := os.Mkdir(photos, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c, err = a.SetFolders(ctx, []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Photos", Path: photos}})
+	c, err = a.SetFolders(ctx, load(t, a), []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Photos", Path: photos}})
 	if err != nil || c.ReloadFailed != "" {
 		t.Fatalf("add Photos: %+v, %v", c, err)
 	}
@@ -133,11 +119,10 @@ func TestManageWhileSharing(t *testing.T) {
 		t.Errorf("landlock %q, restart required %q", landlock, c.RestartRequired)
 	}
 
-	// Removing bob, who had the only password, turns password logins
-	// off, and partner's own password keeps them on.
+	// partner's password keeps password logins on when bob goes.
 	c, err = a.Remove(ctx, "bob")
 	reloaded("remove bob", c, err)
-	if cur, _ := a.Load(ctx); !cur.Settings.PasswordLogins {
+	if !load(t, a).Settings.PasswordLogins {
 		t.Error("password logins went off while partner has a password")
 	}
 }
@@ -148,28 +133,183 @@ func TestRestart(t *testing.T) {
 	a, inbox, _ := newApp(t)
 	ctx := t.Context()
 	_, pub := gosftpdtest.KeyPair(t)
-	if _, err := a.Restart(ctx); !errors.Is(err, ErrNotSharing) {
+	if _, err := a.Restart(ctx, nil); !errors.Is(err, ErrNotSharing) {
 		t.Errorf("Restart while not sharing = %v", err)
 	}
-	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
-		t.Fatal(err)
-	}
-	d1, err := a.Start(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	d1 := start(t, a)
 	oldDone := a.Done()
-	d2, err := a.Restart(ctx)
+	d2, err := a.Restart(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.StopNow(); <-a.Done(); _ = a.Exited() })
 	<-oldDone
 	if d2.PID == d1.PID || d2.Port != d1.Port || d2.HostKeyFingerprint != d1.HostKeyFingerprint {
 		t.Errorf("before %+v, after %+v", d1, d2)
 	}
 	if err := a.Exited(); err != nil || !a.Sharing() {
 		t.Errorf("Exited after a restart = %v, sharing %v", err, a.Sharing())
+	}
+	// What would not start again is not stopped: without a folder or its
+	// host key, with a configuration that gosftpd refuses, with another
+	// version's gosftpd.
+	kept := func(what string, err error) {
+		t.Helper()
+		if _, ok := errors.AsType[*KeptError](err); !ok || !a.Sharing() {
+			t.Errorf("Restart %s = %v, sharing %v; want a KeptError", what, err, a.Sharing())
+		}
+		select {
+		case <-a.Done():
+			t.Errorf("Restart %s stopped the server", what)
+		default:
+		}
+	}
+	if err := os.Rename(inbox, inbox+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Restart(ctx, nil)
+	kept("without the folder", err)
+	if !isMissing(err, "Inbox") {
+		t.Errorf("Restart without the folder = %v, want a MissingError", err)
+	}
+	if err := os.Rename(inbox+".gone", inbox); err != nil {
+		t.Fatal(err)
+	}
+	good := readConfig(t, a)
+	writeConfig(t, a, good+"\n[no_such_table]\n")
+	_, err = a.Restart(ctx, nil)
+	kept("with a broken configuration", err)
+	writeConfig(t, a, strings.Replace(good, "host_key_auto_generate = true", "host_key_auto_generate = false", 1))
+	if err := os.Rename(a.G.Layout.HostKey(), a.G.Layout.HostKey()+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Restart(ctx, nil)
+	kept("without the host key", err)
+	if err := os.Rename(a.G.Layout.HostKey()+".gone", a.G.Layout.HostKey()); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, a, good)
+	a.Version = "v0.0.0-not-this"
+	_, err = a.Restart(ctx, nil)
+	kept("with another version", err)
+	a.Version = ""
+
+	// While it stops, there is nothing to restart.
+	a.Stop()
+	if _, err := a.Restart(ctx, nil); !errors.Is(err, ErrNotSharing) {
+		t.Errorf("Restart after Stop = %v", err)
+	}
+}
+
+// Restart waits for who is connected, until now is closed: also when it was
+// before the wait began. The activity shows the upload this cut. The server
+// that comes after is left alone.
+func TestRestartNow(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	key, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	d := start(t, a)
+	for _, early := range []bool{false, true} {
+		file := fmt.Sprintf("early-%v.mov", early)
+		gosftpdtest.SlowUpload(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key, file)
+		waitFor(t, "part of the upload", func() bool {
+			_, _ = a.Poll()
+			fi, err := os.Stat(filepath.Join(inbox, file))
+			return err == nil && fi.Size() > 0
+		})
+		done, now := a.Done(), make(chan struct{})
+		if early {
+			close(now)
+		}
+		restarted := make(chan error, 1)
+		go func() { _, err := a.Restart(t.Context(), now); restarted <- err }()
+		if !early {
+			waitFor(t, "the restart to wait", func() bool {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.stopping
+			})
+			select {
+			case <-done:
+				t.Fatal("the server did not wait for partner")
+			case <-time.After(300 * time.Millisecond):
+			}
+			close(now)
+		}
+		select {
+		case err := <-restarted:
+			if err != nil || !a.Sharing() || a.Done() == done {
+				t.Errorf("Restart = %v, sharing %v, another server %v", err, a.Sharing(), a.Done() != done)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("closing now did not end the wait")
+		}
+		if s, err := a.Activity(); err != nil || len(s.Entries) == 0 || s.Entries[0].File != "/"+file || s.Entries[0].What != "Upload cut off: the file may be incomplete" {
+			t.Errorf("activity after the restart cut %q: %+v, %v", file, s.Entries, err)
+		}
+		select {
+		case <-a.Done():
+			t.Error("the new server was stopped too")
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// Stop, while Restart still looks whether gosftpd would start again, is
+// the last word.
+func TestStopDuringRestart(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	_, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	start(t, a)
+	done := a.Done()
+
+	// A gosftpd whose config validate waits for the file go.
+	dir := t.TempDir()
+	asked, goOn := filepath.Join(dir, "asked"), filepath.Join(dir, "go")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2\" = 'config validate' ]; then\n\t: > '%s'\n\twhile ! [ -e '%s' ]; do sleep 0.01; done\nfi\nexec '%s' \"$@\"\n", asked, goOn, a.G.Bin)
+	bin := filepath.Join(dir, "gosftpd")
+	syscall.ForkLock.RLock() // else a process forked meanwhile holds it open: "text file busy"
+	err := os.WriteFile(bin, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.G.Bin = bin
+
+	restarted := make(chan error, 1)
+	go func() { _, err := a.Restart(t.Context(), nil); restarted <- err }()
+	waitFor(t, "config validate", func() bool { _, err := os.Stat(asked); return err == nil })
+	a.Stop()
+	if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-restarted; !errors.Is(err, ErrNotSharing) {
+		t.Errorf("Restart = %v", err)
+	}
+	<-done
+	if err := a.Exited(); err != nil || a.Sharing() {
+		t.Errorf("Exited = %v, sharing %v", err, a.Sharing())
+	}
+}
+
+// A change waits for the one under way.
+func TestOneChangeAtATime(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	_, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	a.changeMu.Lock()
+	cur, done := load(t, a), make(chan error, 1)
+	go func() { _, err := a.SetOnConflict(t.Context(), cur, "reject"); done <- err }()
+	select {
+	case err := <-done:
+		t.Errorf("a second change did not wait: %v", err)
+		done <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+	a.changeMu.Unlock()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }
 
@@ -192,32 +332,345 @@ func TestLogSince(t *testing.T) {
 
 // A change that fails half-way is still read by gosftpd, or the window
 // learns that gosftpd refused it: never a file that says one thing and a
-// server that does another, unseen.
+// server that does another, unseen. One that wrote nothing needs no reload.
 func TestHalfDoneChange(t *testing.T) {
 	a, inbox, docs := newApp(t)
 	ctx := t.Context()
-	if _, err := a.Apply(ctx, Current{}, Form{
-		Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Docs", Path: docs}},
-		Port:    gosftpdtest.FreePort(t),
-		Person:  NewPerson{Name: "bob", Password: "correct horse"},
-	}); err != nil {
+	_, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs})
+	start(t, a)
+
+	// Bob loses Docs, then init refuses to share the folder that holds the
+	// configuration.
+	c, err := a.SetFolders(ctx, load(t, a), []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "State", Path: a.G.Layout.Dir}})
+	if err == nil {
+		t.Fatal("the state directory was shared")
+	}
+	if !c.Reloaded && c.ReloadFailed == "" || len(people(t, a)["bob"].Access) != 1 {
+		t.Errorf("no reload after a half-done change: %+v, bob %+v", c, people(t, a)["bob"])
+	}
+
+	// A name that cannot be used, and one that gosftpd refuses: there was
+	// no anna yet when the window was shown.
+	cur, upload := load(t, a), map[string]string{"Inbox": "upload"}
+	if _, err := a.AddPerson(ctx, cur, NewPerson{Name: "anna", Key: pub, Access: upload}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Start(ctx, nil); err != nil {
+	for _, name := range []string{"Anna", "anna"} {
+		c, err = a.AddPerson(ctx, cur, NewPerson{Name: name, Key: pub, Access: upload})
+		if err == nil || c.Reloaded || c.ReloadFailed != "" {
+			t.Errorf("%s: %+v, %v; want no reload", name, c, err)
+		}
+	}
+	// Never shown, never given to gosftpd.
+	if _, err := a.AddPerson(ctx, cur, NewPerson{Name: "carol", Key: "-----BEGIN OPENSSH PRIVATE KEY----- c2VjcmV0", Access: upload}); err == nil || strings.Contains(err.Error(), "c2VjcmV0") {
+		t.Errorf("a private key: %v", err)
+	}
+}
+
+// A change of what the window does not show any more is refused, and the
+// server is not asked to read the configuration again.
+func TestChangedMeanwhile(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	ctx := t.Context()
+	folders := []supervisor.Folder{{Name: "Inbox", Path: inbox}}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, folders...)
+	start(t, a)
+	window := load(t, a)
+
+	edited := readConfig(t, a) + "\n[mounts.Docs]\npath = \"" + docs + "\"\n"
+	writeConfig(t, a, edited)
+	pics := filepath.Join(filepath.Dir(inbox), "Pics")
+	if err := os.Mkdir(pics, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.StopNow(); <-a.Done(); _ = a.Exited() })
+	for what, change := range map[string]func(Current) (Change, error){
+		"SetFolders": func(cur Current) (Change, error) {
+			return a.SetFolders(ctx, cur, append(slices.Clone(folders), supervisor.Folder{Name: "Pics", Path: pics}))
+		},
+		"SetOnConflict": func(cur Current) (Change, error) { return a.SetOnConflict(ctx, cur, "reject") },
+		"AddPerson": func(cur Current) (Change, error) {
+			return a.AddPerson(ctx, cur, NewPerson{Name: "anna", Password: "secret one", Access: map[string]string{"Inbox": "read"}})
+		},
+		"SetAccess": func(cur Current) (Change, error) {
+			return a.SetAccess(ctx, cur, "bob", map[string]string{"Inbox": "full"})
+		},
+		"SetPassword": func(cur Current) (Change, error) { return a.SetPassword(ctx, cur, "bob", "secret one") },
+		"Enable":      func(cur Current) (Change, error) { return a.Enable(ctx, cur, "bob") },
+	} {
+		if c, err := change(window); !isChanged(err) || c.Reloaded || readConfig(t, a) != edited {
+			t.Errorf("%s = %+v, %v; want a ChangedError and no reload", what, c, err)
+		}
+	}
+	// A setting made by hand goes only with a change that agrees to it.
+	writeConfig(t, a, edited+"\n[limits]\nmax_connections = 5\n")
+	window = load(t, a)
+	if _, err := a.SetOnConflict(ctx, window, "reject"); !isChanged(err) {
+		t.Errorf("SetOnConflict over a setting by hand = %v", err)
+	}
+	window.Drop = true
+	if c, err := a.SetOnConflict(ctx, window, "reject"); err != nil || !c.Reloaded {
+		t.Errorf("SetOnConflict that drops it = %+v, %v", c, err)
+	}
+	if cur := load(t, a); len(cur.ByHand) != 0 || len(cur.Settings.Folders) != 2 || cur.Settings.OnConflict != "reject" {
+		t.Errorf("after the change: %+v", cur)
+	}
+
+	// What bob may do was changed meanwhile.
+	window = load(t, a)
+	if _, err := a.SetAccess(ctx, window, "bob", map[string]string{"Docs": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetAccess(ctx, window, "bob", map[string]string{"Inbox": "full"}); !isChanged(err) {
+		t.Errorf("SetAccess = %v", err)
+	}
+	if got := people(t, a)["bob"].Access; len(got) != 1 || got["Docs"] != "read" {
+		t.Errorf("bob may use %v", got)
+	}
+}
+
+// warnings returns the texts of the snapshot's warnings that hold text.
+func warnings(t *testing.T, a *App, text string) []Warning {
+	t.Helper()
+	s, err := a.Activity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(s.Warnings, func(w Warning) bool { return !strings.Contains(w.Text, text) })
+}
+
+// A folder that goes away while sharing is named as missing, once, and is
+// shared again when it is back.
+func TestMissingFolder(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	ctx := t.Context()
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs})
+	start(t, a)
+	recheck := func(missing ...string) {
+		t.Helper()
+		if c, err := a.Recheck(ctx); err != nil || !c.Reloaded || len(c.RestartRequired) != 0 {
+			t.Fatalf("Recheck = %+v, %v", c, err)
+		}
+		if got := load(t, a).Missing; !slices.Equal(got, missing) {
+			t.Errorf("missing: %q, want %q", got, missing)
+		}
+	}
+	recheck()
 	if err := os.Rename(docs, docs+".gone"); err != nil {
 		t.Fatal(err)
 	}
-	// Removing bob, who has the only password, then fails to turn
-	// password logins off: init refuses the missing Docs.
-	c, err := a.Remove(ctx, "bob")
-	if err == nil {
-		t.Fatal("Remove succeeded with a folder missing")
+	const text = "The folder Docs was not found"
+	for range 2 { // each reload warns again
+		recheck("Docs")
+		waitFor(t, "the warning", func() bool { return len(warnings(t, a, text)) > 0 })
+		if ws := warnings(t, a, text); len(ws) != 1 || ws[0].Times != 1 || ws[0].Time.IsZero() {
+			t.Errorf("warnings: %+v", ws)
+		}
 	}
-	if !c.Reloaded && c.ReloadFailed == "" {
-		t.Errorf("no reload after a half-done change: %+v", c)
+	// Everything else can change meanwhile.
+	if c, err := a.SetOnConflict(ctx, load(t, a), "reject"); err != nil || !c.Reloaded {
+		t.Errorf("SetOnConflict with a folder missing: %+v, %v", c, err)
 	}
-	t.Logf("change: %+v, err: %v", c, err)
+	if c, err := a.Remove(ctx, "bob"); err != nil || !c.Reloaded || load(t, a).Settings.PasswordLogins {
+		t.Errorf("Remove = %+v, %v", c, err)
+	}
+	if err := os.Rename(docs+".gone", docs); err != nil {
+		t.Fatal(err)
+	}
+	recheck()
+	if ws := warnings(t, a, text); len(ws) != 0 {
+		t.Errorf("still warned of: %+v", ws)
+	}
+}
+
+func TestMissing(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{}
+	if got := a.Missing([]supervisor.Folder{
+		{Name: "there", Path: dir},
+		{Name: "file", Path: file},
+		{Name: "gone", Path: filepath.Join(dir, "gone")},
+		{Name: "in a file", Path: filepath.Join(file, "x")},
+		{Name: "made by gosftpd", Path: filepath.Join(dir, "gone"), Create: true},
+		{Name: "homes", Path: filepath.Join(dir, supervisor.UserPlaceholder)},
+		{Name: "gone homes", Path: filepath.Join(dir, "gone", supervisor.UserPlaceholder)},
+	}); !slices.Equal(got, []string{"file", "gone", "in a file", "gone homes"}) {
+		t.Errorf("Missing = %q", got)
+	}
+	if got := a.Missing(nil); got != nil {
+		t.Errorf("Missing of nothing = %q", got)
+	}
+}
+
+// A disk that does not answer counts as missing, holds up the others only
+// for a moment, and is asked once.
+func TestMissingHangs(t *testing.T) {
+	dir := t.TempDir()
+	answer := make(chan struct{})
+	var asked atomic.Int32
+	a := &App{looks: looks{stat: func(path string) (fs.FileInfo, error) {
+		if path == "/net/disk" {
+			asked.Add(1)
+			<-answer
+			path = dir
+		}
+		return os.Stat(path)
+	}}}
+	folders := []supervisor.Folder{{Name: "Net", Path: "/net/disk"}, {Name: "Inbox", Path: dir}}
+	for range 2 {
+		began := time.Now()
+		if got := a.Missing(folders); !slices.Equal(got, []string{"Net"}) || time.Since(began) > 2*statTimeout {
+			t.Errorf("Missing = %q after %s", got, time.Since(began))
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the disk was asked %d times", n)
+	}
+	close(answer)
+	waitFor(t, "the disk", func() bool { return len(a.Missing(folders)) == 0 })
+}
+
+// Each warning is shown once, where it came last; Clear activity hides
+// those shown so far.
+func TestWarnings(t *testing.T) {
+	a := &App{G: supervisor.Gosftpd{Layout: supervisor.Layout{Dir: t.TempDir()}}}
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	record := func(msg string) {
+		at = at.Add(time.Minute)
+		a.log(supervisor.LogRecord{Time: at, Level: "WARN", Msg: msg})
+	}
+	texts := func() string {
+		t.Helper()
+		var b strings.Builder
+		for _, w := range warnings(t, a, "") {
+			fmt.Fprintf(&b, "%s %s x%d\n", w.Time.Format("15:04"), w.Text, w.Times)
+		}
+		return b.String()
+	}
+	record("one")
+	record("two")
+	record("one")
+	if got := texts(); got != "10:02 WARN two x1\n10:03 WARN one x2\n" {
+		t.Errorf("warnings:\n%s", got)
+	}
+	if err := a.ClearActivity(); err != nil {
+		t.Fatal(err)
+	}
+	record("two")
+	if got := texts(); got != "10:04 WARN two x1\n" {
+		t.Errorf("after Clear activity:\n%s", got)
+	}
+	// Each counts, also past the lines kept.
+	for range 3 * maxLogTail {
+		record("two")
+	}
+	if ws := warnings(t, a, "two"); len(ws) != 1 || ws[0].Times != 3*maxLogTail+1 || len(a.LogTail()) != maxLogTail {
+		t.Errorf("many: %+v, %d lines kept", ws, len(a.LogTail()))
+	}
+}
+
+// A reload that succeeds takes away what gosftpd says of the configuration
+// at each reload, and what does not hold any more goes. What happened
+// stays, and so does what gosftpd said of Landlock when it started: it is
+// not said again.
+func TestWarningsAfterReload(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	start(t, a)
+	warn := func(msg, detail string) {
+		a.log(supervisor.LogRecord{Time: time.Now(), Level: "WARN", Msg: msg, Attrs: map[string]any{"detail": detail}})
+	}
+	warn("landlock", "at the start")
+	warn("configuration", "a test")
+	warn("accept failed, retrying", "")
+	recheck := func(want ...string) {
+		t.Helper()
+		if c, err := a.Recheck(t.Context()); err != nil || !c.Reloaded {
+			t.Fatalf("Recheck = %+v, %v", c, err)
+		}
+		var got []string
+		for _, w := range warnings(t, a, "") {
+			got = append(got, w.Text)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("warnings after a reload: %q, want %q", got, want)
+		}
+	}
+	const atStart, happened = "WARN landlock detail=at the start", "gosftpd could not accept a connection, and tries again."
+	recheck(atStart, happened)
+	warn("landlock", "at a reload")
+	recheck(atStart, happened)
+
+	// So does one that gosftpd makes by itself.
+	info := func(msg string) { a.log(supervisor.LogRecord{Time: time.Now(), Level: "INFO", Msg: msg}) }
+	texts := func() (out []string) {
+		t.Helper()
+		for _, w := range warnings(t, a, "") {
+			out = append(out, w.Text)
+		}
+		return out
+	}
+	warn("configuration", "before")
+	info(hasReloaded) // the last line of the reload before, which comes late
+	const before, during = "WARN configuration detail=before", "WARN configuration detail=during"
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, before}) {
+		t.Errorf("warnings before gosftpd reloads by itself: %q", got)
+	}
+	info(reloadsItself + "; and more")
+	warn("configuration", "during")
+	info("something else")
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, before, during}) {
+		t.Errorf("warnings while gosftpd reloads by itself: %q", got)
+	}
+	info(hasReloaded)
+	if got := texts(); !slices.Equal(got, []string{atStart, happened, during}) {
+		t.Errorf("warnings after gosftpd reloaded by itself: %q", got)
+	}
+}
+
+// Failed logins of the people of the configuration are listed, a series
+// from one address as one; those of others are not.
+func TestFailedLogins(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	key, pub := gosftpdtest.KeyPair(t)
+	other, _ := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	d := start(t, a)
+	load(t, a)
+	host := reachable(t, d)
+	try := func(user, key string) {
+		t.Helper()
+		if out, err := gosftpdtest.TrySFTP(t, host, d.Port, d.KnownHosts, user, key, "pwd\n"); err == nil {
+			t.Errorf("%s could sign in: %s", user, out)
+		}
+	}
+	entries := func() string {
+		t.Helper()
+		s, err := a.Activity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, e := range s.Entries {
+			fmt.Fprintf(&b, "%s %s x%d\n", e.User, e.What, e.Times)
+		}
+		return b.String()
+	}
+	try("nobody", other)
+	try("partner", other)
+	try("partner", other)
+	waitFor(t, "two failed logins as one", func() bool {
+		return entries() == "partner Could not sign in: wrong password or key (2 times) x2\n"
+	})
+	if _, err := a.Disable(t.Context(), "partner"); err != nil {
+		t.Fatal(err)
+	}
+	try("partner", key)
+	waitFor(t, "the login of someone disabled", func() bool {
+		return entries() == "partner Could not sign in: they are disabled x1\npartner Could not sign in: wrong password or key (2 times) x2\n"
+	})
 }

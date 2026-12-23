@@ -89,7 +89,8 @@ disconnect_removed_users = true
 func showMountsWant(dir, file string, listen []any) showObj {
 	return showObj{
 		"file":     file,
-		"server":   showObj{"listen": listen, "host_keys": showList(filepath.Join(dir, "keys", "ssh_host_ed25519_key"))},
+		"include":  showList("users.d/*.toml"),
+		"server":   showObj{"listen": listen, "host_keys": showList(filepath.Join(dir, "keys", "ssh_host_ed25519_key")), "host_key_auto_generate": true},
 		"auth":     showObj{"methods": showList("publickey", "password")},
 		"defaults": showObj{"on_conflict": "reject"},
 		"mounts": showObj{
@@ -98,6 +99,9 @@ func showMountsWant(dir, file string, listen []any) showObj {
 		},
 		"audit":  showObj{"output": filepath.Join(dir, "audit", "audit.jsonl")},
 		"reload": showObj{"disconnect_removed_users": true},
+		"set_in_file": showList("audit.output", "auth.methods", "config_version", "defaults.on_conflict", "include",
+			`mounts."My Docs".create`, `mounts."My Docs".path`, `mounts."My Docs".read_only`, "mounts.inbox.on_conflict", "mounts.inbox.path",
+			"reload.disconnect_removed_users", "server.host_key_auto_generate", "server.host_keys", "server.listen"),
 	}
 }
 
@@ -118,14 +122,16 @@ func TestConfigShowJSON(t *testing.T) {
 			want: func(dir, file string) showObj {
 				return showObj{
 					"file":     file,
-					"server":   showObj{"listen": showList(":2022"), "host_keys": showList(filepath.Join(dir, "k"))},
+					"include":  showList(),
+					"server":   showObj{"listen": showList(":2022"), "host_keys": showList(filepath.Join(dir, "k")), "host_key_auto_generate": false},
 					"auth":     showObj{"methods": showList("publickey")},
 					"defaults": showObj{"on_conflict": "rename"},
 					"mounts": showObj{
 						"m": showObj{"path": filepath.ToSlash(filepath.Join(dir, "m")), "read_only": false, "create": false, "on_conflict": "rename"},
 					},
-					"audit":  showObj{"output": "stdout"},
-					"reload": showObj{"disconnect_removed_users": false},
+					"audit":       showObj{"output": "stdout"},
+					"reload":      showObj{"disconnect_removed_users": false},
+					"set_in_file": showList("config_version", "mounts.m.path", "server.host_keys"),
 				}
 			},
 		},
@@ -215,6 +221,8 @@ func TestConfigShowJSONMatchesTOML(t *testing.T) {
 		t.Errorf("file = %q, but config show says %q", fromJSON["file"], first)
 	}
 	delete(fromJSON, "file")
+	delete(fromJSON, "set_in_file") // names of keys, not a key
+	delete(fromJSON, "include")     // config show prints what the files hold instead
 	showSameValues(t, "", fromJSON, fromTOML)
 }
 
@@ -319,9 +327,14 @@ exec = { argv = ["`+filepath.ToSlash(filepath.Join(dir, "scan"))+`", "--token=EX
 			t.Errorf("config show --json names %q:\n%s", s, jsonOut)
 		}
 	}
-	got := slices.Sorted(maps.Keys(decodeShowJSON(t, jsonOut)))
-	if want := []string{"audit", "auth", "defaults", "file", "mounts", "reload", "server"}; !slices.Equal(got, want) {
+	shown := decodeShowJSON(t, jsonOut)
+	got := slices.Sorted(maps.Keys(shown))
+	if want := []string{"audit", "auth", "defaults", "file", "include", "mounts", "reload", "server", "set_in_file"}; !slices.Equal(got, want) {
 		t.Errorf("keys = %q, want %q", got, want)
+	}
+	// Users and hooks are named only as the tables they are in.
+	if want := showList("auth.methods", "config_version", "hooks", "include", "mounts.inbox.path", "server.host_keys", "users"); !reflect.DeepEqual(shown["set_in_file"], want) {
+		t.Errorf("set_in_file = %q, want %q", shown["set_in_file"], want)
 	}
 }
 
@@ -362,7 +375,7 @@ func TestConfigShowJSONErrors(t *testing.T) {
 		{
 			name:  "argument",
 			extra: []string{"extra"},
-			want:  "Error: unknown command \"extra\" for \"gosftpd config show\"\nRun 'gosftpd --help' for usage.\n",
+			want:  "Error: unknown command \"extra\" for \"gosftpd config show\"\nRun 'gosftpd config show --help' for usage.\n",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

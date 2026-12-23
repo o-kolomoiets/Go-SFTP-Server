@@ -92,6 +92,54 @@ func TestParseAuthorizedKeys(t *testing.T) {
 	}
 }
 
+// A key in another format gets one warning, which says what to do and holds
+// nothing of the key; the lines around it count as before.
+func TestParseAuthorizedKeysOtherFormats(t *testing.T) {
+	t.Parallel()
+
+	good := authorizedLine(t, "", newKey(t))
+	const secret = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+	private := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + secret + "\nQyNTUxOQAAACBSzZ+nOrrk2WwG\n-----END OPENSSH PRIVATE KEY-----"
+	const putty = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: \nPublic-Lines: 1\nAAAAC3Nz\nPrivate-Lines: 1\nAAAA"
+	refused := `command="/bin/sh" ` + good
+	for _, tt := range []struct {
+		name, data string
+		keys       int
+		warnings   []string // where and a part of each
+	}{
+		{"OpenSSH private key", private, 0, []string{"keys:1: ", "private key"}},
+		{"on one line, as pasted into a field", strings.ReplaceAll(private, "\n", " "), 0, []string{"keys:1: ", "private key"}},
+		{"without its first line", secret, 0, []string{"keys:1: ", "private key"}},
+		{"PEM private key", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIE\n-----END RSA PRIVATE KEY-----", 0, []string{"keys:1: ", "private key"}},
+		{"PuTTY private key", putty + "\nPrivate-MAC: 00", 0, []string{"keys:1: ", "private key"}},
+		{"SSH2 public key", "---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"x\"\nAAAAC3Nz\n---- END SSH2 PUBLIC KEY ----", 0, []string{"keys:1: ", "ssh-keygen -i -f"}},
+		{"between good lines", good + "\n" + private + "\n" + good, 2, []string{"keys:2: ", "private key"}},
+		{"a wrong line after it", private + "\nnonsense", 0, []string{"keys:1: ", "private key", "keys:5: ", "cannot parse key"}},
+		{"a wrong line after a PuTTY key", putty + "\nPrivate-MAC: 00\nnonsense", 0, []string{"keys:1: ", "private key", "keys:9: ", "cannot parse key"}},
+		{"a refused line after a part of one", putty + "\n" + refused, 0, []string{"keys:1: ", "private key", "keys:8: ", "command="}},
+		{"a broken key after a part of one", secret + "\nssh-ed25519 AAAA alice", 0, []string{"keys:1: ", "private key", "keys:2: ", "cannot parse key"}},
+		{"a good and a wrong line after a part of one", secret + "\n" + good + "\nnonsense", 1, []string{"keys:1: ", "private key", "keys:3: ", "cannot parse key"}},
+		{"two in a row", secret + "\n" + putty + "\nPrivate-MAC: 00\n" + private, 0, []string{"keys:1: ", "private key", "keys:2: ", "private key", "keys:10: ", "private key"}},
+		{"a comment that names one", good + " MY PRIVATE KEY-----", 1, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			keys, warnings := ParseAuthorizedKeys([]byte(tt.data), "keys")
+			if len(keys) != tt.keys || len(warnings) != len(tt.warnings)/2 {
+				t.Fatalf("%d keys, warnings %q; want %d and %d", len(keys), warnings, tt.keys, len(tt.warnings)/2)
+			}
+			for i, w := range warnings {
+				if !strings.HasPrefix(w, tt.warnings[2*i]) || !strings.Contains(w, tt.warnings[2*i+1]) {
+					t.Errorf("warning %q, want %q", w, tt.warnings[2*i:2*i+2])
+				}
+				if strings.Contains(w, secret[:20]) {
+					t.Errorf("warning %q holds the key", w)
+				}
+			}
+		})
+	}
+}
+
 type fakeConn struct {
 	ssh.ConnMetadata
 	user string

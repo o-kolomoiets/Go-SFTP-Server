@@ -44,7 +44,7 @@ access = { data = "full" }
 		t.Fatal(err)
 	}
 	mustValidate(t, c)
-	if _, _, err := c.CheckFSReload(nil); err == nil || !strings.Contains(err.Error(), "covers the authorized_keys file of bob") {
+	if _, _, err := c.CheckFSReload(nil, nil); err == nil || !strings.Contains(err.Error(), "covers the authorized_keys file of bob") {
 		t.Errorf("a key file bind-mounted from a writable mount: %v", err)
 	}
 }

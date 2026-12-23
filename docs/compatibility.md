@@ -91,7 +91,7 @@ is planned in the ROADMAP's backlog, item 16.
 | Signal | Effect |
 |---|---|
 | SIGHUP | Reloads the configuration and reopens the audit log file ([Reload](operations.md#reload)). The atmoz and ephemeral modes ignore it. |
-| SIGTERM, SIGINT | Stop: new connections are refused, and open ones may finish within `server.shutdown_timeout` ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)). A second one stops at once. |
+| SIGTERM, SIGINT | Stop: new connections are refused, those that have not logged in are closed, and the others may finish within `server.shutdown_timeout` ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)). A second one stops at once. |
 
 ### Output for programs
 

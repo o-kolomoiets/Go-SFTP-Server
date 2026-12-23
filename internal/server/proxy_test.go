@@ -889,7 +889,7 @@ func TestProxySilentPeerDoesNotBlockAccept(t *testing.T) {
 			t.Error(err)
 		}
 		e.close()
-		if err := e.srv.Shutdown(t.Context()); err != nil {
+		if err := e.srv.Shutdown(t.Context(), nil); err != nil {
 			t.Error(err)
 		}
 	})

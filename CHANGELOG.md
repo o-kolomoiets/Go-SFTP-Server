@@ -31,20 +31,28 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   - add people with a password, typed or generated and shown once, or with
     their public key, and say what each may do in each folder: read, upload,
     read and write, or full;
-  - start sharing and copy the connection details to send them: host, port,
+  - start sharing and copy the connection details to send to each of them,
+    line by line or as one message: host, this computer's addresses, port,
     user, the host key's fingerprint, the `known_hosts` line and the `sftp`
     command;
-  - see under Activity who is connected and the latest finished uploads,
-    downloads and changes, also refused and failed ones, with the time, the
-    person, the size and the file, a filter, and gosftpd's warnings;
+  - see under Activity who is connected and the latest 2,000 uploads,
+    downloads and changes once they are done, also refused and failed ones,
+    and failed sign-ins, with the time, the person, the size, the folder and
+    the file, a filter, and gosftpd's warnings;
   - change a password, or disable or remove someone, which ends their
     connections at once.
 
-  Changes apply while sharing, for a connected person once they connect
-  again. The app warns before a change that moves someone's paths, and when
-  a change needs a restart of gosftpd (under Landlock, a new folder) it
-  restarts it if nobody is connected, and otherwise offers to. Closing the
-  window stops sharing, after asking when someone is connected.
+  Every change is saved at once, and while sharing applies to whoever
+  connects from then on. The window names what waits: a connected person
+  keeps the access they had until they disconnect, and what needs a restart
+  of gosftpd (under Landlock, a new folder) gets one by itself once nobody is
+  connected, or at once with **Restart now**. The app asks before a change
+  that cuts someone off or moves their paths, and before it drops settings
+  added to `config.toml` by hand; it never writes over a change made in the
+  files meanwhile. A shared folder that is moved, or whose disk is gone, is
+  marked, and no longer shared, while the others stay so; **Find…** shares it
+  from its new place, with the same people. Closing the window stops sharing,
+  after asking when someone is connected, as **Stop sharing** does.
   `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
   run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
@@ -76,9 +84,10 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   - `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
     `--on-conflict`, `--audit-output` (it creates the file's directory, mode
     0700), `--read-only MOUNT`, `--password-logins`, `--no-user` (add no
-    user), `--no-create` (a missing folder is an error, and is not created)
-    and `--disconnect-removed-users` (a reload closes the connections of
-    users it removes or disables).
+    user), `--no-create` (a missing folder is an error, and is not created),
+    `--allow-missing` (with it, only a warning when the file is written) and
+    `--disconnect-removed-users` (a reload closes the connections of users
+    it removes or disables).
   - `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
     replaces a user's access in its included file, keeping comments, after
     checking the configuration. `user add` and `user set` take
@@ -86,8 +95,9 @@ RSA host key, a monitor that keeps connections open, or a script that runs
     `hash-password` does), so neither the password nor its hash is an
     argument.
   - `gosftpd user list --json` and `gosftpd config show --json` print the
-    users, and the part of the configuration the app reads, as JSON. No
-    password hash, key or webhook URL is printed.
+    users, and the part of the configuration the app reads, as JSON;
+    `set_in_file` names every key that the file sets. No password hash, key
+    or webhook URL is printed.
 - [docs/gui.md](docs/gui.md), the app's guide: installing it, sharing a
   folder, what the other person does, letting in people from another
   network, people and folders, the activity, and what to do when people
@@ -150,8 +160,22 @@ RSA host key, a monitor that keeps connections open, or a script that runs
 - `gosftpd --help` and gosftpd(1) begin with how to share a folder. The help
   texts link to the migration guide instead of naming a file that the
   packages do not hold.
+- A second SIGTERM or SIGINT, given while gosftpd waits for open connections
+  to finish, closes them at once and ends the hooks, instead of ending the
+  process as it is. The audit log gets an `fs.upload` event for every upload
+  it cut, and `server.stop`; temporary upload files are removed. A third
+  signal ends the process.
+- Once gosftpd begins to stop, nobody logs in any more: it closes the
+  connections of clients that have not logged in yet, and refuses a login
+  that comes through all the same (`auth.failure` with the reason
+  `stopping`). Such a client was let in before, and cut off when
+  `shutdown_timeout` was over.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
+- A wrong command line names the help of the command that was run (`Run
+  'gosftpd user add --help' for usage.`), not only `gosftpd --help`. The next
+  steps that `gosftpd init` prints work as they are when a path needs quotes,
+  and for a read-only folder.
 - Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
   `golang.org/x/term` v0.49.0, `github.com/pkg/sftp` v1.13.13,
   `github.com/spf13/pflag` v1.1.0,
@@ -166,9 +190,36 @@ RSA host key, a monitor that keeps connections open, or a script that runs
     invalid value such as `--password-logins=yes` now says that it must be
     true or false.
 
+### Fixed
+
+- A mount whose disk does not answer, such as an NFS share whose server is
+  gone, held up a reload, a start and a stop for as long as the disk was
+  silent: a user you had disabled stayed connected, and only SIGKILL ended
+  gosftpd. Now a reload gives the disks 5 seconds, leaves such a mount as it
+  is, or out if it is new, and applies everything else; when the disk
+  answers, gosftpd reads its configuration again by itself (`server.reload`
+  with `trigger` `disk` in the audit log). A stop goes on without the
+  connections that the disk holds up, but waits for a slow one that still
+  stores uploads. A start and `gosftpd config validate --check-fs` fail after
+  30 seconds and name the mount
+  ([docs/operations.md](docs/operations.md#a-disk-that-does-not-answer)).
+- SIGTERM and SIGHUP could be held up, for as long as a disk took to answer
+  one of gosftpd's calls: with uploads on a slow disk, about one signal in
+  seven.
+- `gosftpd_mounts_unavailable` did not count a mount that a reload had to
+  leave out because its directory, though it passed the checks, could not be
+  opened.
+- With the audit log on stdout, the default, the next event killed the
+  server once the program reading its stdout had gone, as after `gosftpd
+  serve … | head`. Now writing the event fails, and `audit.on_error` says
+  what follows.
+- With `audit.on_error = "fail-open"` and `log.level = "error"`, an event
+  that the audit log could not store was lost without a trace. gosftpd now
+  writes it to the operational log whatever `log.level` is, with the reason.
+
 ### Security
 
-Found by the check against the security checklist
+Most of these were found by the check against the security checklist
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)).
 
 - **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
@@ -213,6 +264,16 @@ Found by the check against the security checklist
 - Closing a download or a listing that failed (an I/O error on a network
   filesystem) sent the client the error's text, which names the host path;
   it now gets "operation failed", as for other errors.
+- A private key given by mistake to `gosftpd user add --key` was repeated in
+  the error, on the terminal and in the logs of whatever ran the command. The
+  error no longer repeats what `--key` was given unless it names a file, and
+  a private key is refused, there and in an `authorized_keys` file or
+  setting, with what to give instead. A public key in the SSH2 format, as
+  PuTTYgen saves it, gets the command that converts it.
+- When every password hash in the configuration had the same parameters, and
+  those were cheaper than gosftpd's own, such as hashes imported from
+  another system, an unknown user name took longer to refuse than a wrong
+  password: the time told which names exist.
 - The release signs `digests.txt`, which names the image's digest, as it
   signs `checksums.txt`: `digests.txt.sigstore.json`. The verification in
   [docs/install.md](docs/install.md#verify-a-release) checks it before it

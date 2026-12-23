@@ -427,9 +427,30 @@ func TestPasswordClasses(t *testing.T) {
 	imported, _ := ParsePasswordHash(string(bc))
 	h, _ := HashPassword([]byte("pw"))
 	def, _ := ParsePasswordHash(h)
+	names := func(ds []PasswordHash) []string {
+		out := make([]string, len(ds))
+		for i, d := range ds {
+			out[i] = d.class()
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name   string
+		hashes []PasswordHash
+		want   []string
+	}{
+		{"no hash: the default", nil, []string{def.class()}},
+		{"the default", []PasswordHash{def}, []string{def.class()}},
+		// Unknown users then do the work of real ones, not the default's.
+		{"one imported class", []PasswordHash{imported, imported}, []string{imported.class()}},
+	} {
+		if got := names(passwordClasses(tt.hashes)); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: classes %q, want %q", tt.name, got, tt.want)
+		}
+	}
 	classes := passwordClasses([]PasswordHash{def, imported, def})
 	if len(classes) != 2 {
-		t.Fatalf("%d classes, want 2", len(classes))
+		t.Fatalf("classes %q, want 2", names(classes))
 	}
 	for _, d := range classes {
 		if d.verify([]byte("pw")) || d.verify(nil) {

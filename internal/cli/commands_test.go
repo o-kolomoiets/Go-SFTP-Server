@@ -154,6 +154,80 @@ func TestUserAddErrors(t *testing.T) {
 	}
 }
 
+// A private key given as the public one, as text, on one line as a form
+// field passes it, or in a file, is refused with what to give instead, and
+// the error holds nothing of it.
+func TestPrivateKeyRefused(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	const secret = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+	private := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + secret + "\nQyNTUxOQAAACBSzZ\n-----END OPENSSH PRIVATE KEY-----\n"
+	file := filepath.Join(dir, "id_ed25519")
+	writeFile(t, file, private)
+	out := filepath.Join(dir, "gosftpd.toml")
+	for _, args := range [][]string{
+		{"user", "add", "alice", "--access", "a=read", "--key", private},
+		{"user", "add", "alice", "--access", "a=read", "--key", strings.ReplaceAll(private, "\n", " ")},
+		{"user", "add", "alice", "--access", "a=read", "--key", file},
+		{"init", "--out", out, "--user", "alice", "--authorized-keys", file, "--dir", "a=" + dir},
+	} {
+		code, stdout, stderr := execute(t, args...)
+		if code != exitUsage || !strings.Contains(stderr, "this is a private key") || !strings.Contains(stderr, ".pub") {
+			t.Errorf("%q: exit %d; stderr %s", args[:2], code, stderr)
+		}
+		if strings.Contains(stdout+stderr, secret[:20]) {
+			t.Errorf("%q repeats the key: %s", args[:2], stderr)
+		}
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("init wrote a configuration that cannot start")
+	}
+	// Text that is no key as a whole may be a piece of one: it is not
+	// repeated either.
+	const body = "QyNTUxOQAAACBSzZnOrrk2WwG"
+	for name, arg := range map[string]string{
+		"a line of base64":       body,
+		"in quotes":              `"` + private + `"`,
+		"in quotes, on one line": `"` + strings.ReplaceAll(private, "\n", " ") + `"`,
+		"from its third line on": body + " -----END OPENSSH PRIVATE KEY-----",
+		"below PuTTY's header":   "Encryption: none Private-Lines: 1 " + body,
+		"too long for a name":    strings.Repeat(body, 60),
+	} {
+		code, stdout, stderr := execute(t, "user", "add", "alice", "--access", "a=read", "--key", arg)
+		if code != exitUsage || !strings.Contains(stderr, "Error: --key: ") || strings.Contains(stdout+stderr, body[:12]) || strings.Contains(stdout+stderr, secret[:20]) {
+			t.Errorf("%s: exit %d; stderr %s", name, code, stderr)
+		}
+	}
+	// A file that is there and cannot be read says why, not where.
+	if code, _, stderr := execute(t, "user", "add", "alice", "--access", "a=read", "--key", dir); code != exitUsage || !strings.Contains(stderr, "--key: cannot read the file: ") || strings.Contains(stderr, dir) {
+		t.Errorf("a directory: exit %d; stderr %s", code, stderr)
+	}
+}
+
+// The next steps that init prints can be pasted into a shell, whatever the
+// names, and give a user of a read-only folder what that folder allows.
+func TestInitNextSteps(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "my conf.toml")
+	code, stdout, stderr := execute(t, "init", "--out", out, "--no-user", "--dir", "My Docs="+filepath.Join(dir, "docs"))
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for _, want := range []string{
+		"  gosftpd user add NAME --key FILE --access 'My Docs=upload' --write --config '" + out + "'\n",
+		"  gosftpd serve --config '" + out + "'\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, stdout)
+		}
+	}
+	code, stdout, stderr = execute(t, "init", "--out", out, "--force", "--no-user", "--dir", "docs="+filepath.Join(dir, "docs"), "--read-only", "docs")
+	if code != exitOK || !strings.Contains(stdout, " --access docs=read --write") {
+		t.Errorf("read-only: exit %d: %s%s", code, stdout, stderr)
+	}
+}
+
 func TestInit(t *testing.T) {
 	home := isolate(t)
 	dir := t.TempDir()

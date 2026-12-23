@@ -7,7 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
 )
+
+// FolderNameRule says which names of folders gosftpd takes.
+const FolderNameRule = `letters from a to z, digits, spaces, ".", "_" and "-", at most 64, the first a letter or digit`
 
 // maxFolderName is the longest mount name gosftpd accepts.
 const maxFolderName = 64
@@ -21,13 +26,12 @@ var windowsDeviceNames = []string{
 }
 
 // FolderName returns the name the folder at path is shared under: its
-// base name made a mount name gosftpd accepts (letters, digits, ".", "_",
-// "-" and spaces, starting with a letter or digit, at most 64 bytes), and
-// unlike every name of taken, ignoring case. A name with nothing usable
-// becomes "Folder". People see the name as a directory when more than one
-// folder is shared.
+// base name made one that gosftpd takes (FolderNameRule), and unlike every
+// name of taken, ignoring case. A name with nothing usable becomes
+// "Folder". People see the name as a directory when more than one folder is
+// shared. A name that can be used is returned as it is.
 func FolderName(path string, taken []string) string {
-	base := sanitize(filepath.Base(filepath.Clean(path)))
+	base := sanitize(supervisor.Latin(filepath.Base(filepath.Clean(path))))
 	if base == "" {
 		base = "Folder"
 	}

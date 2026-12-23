@@ -6,6 +6,7 @@ package qtui
 
 import (
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 	"time"
@@ -20,24 +21,24 @@ import (
 // the audit log with a filter, and gosftpd's warnings in plain words.
 
 // activityColumns are the columns of the activity table.
-var activityColumns = []string{"Time", "Person", "What", "Size", "File"}
+var activityColumns = []string{"Time", "Person", "What", "Size", "Folder", "File"}
 
 func (w *Window) buildActivity() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Activity")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.actState = qt.NewQLabel2()
-	w.actState.SetWordWrap(true)
+	w.actState = newLabel("")
 	l.AddWidget(w.actState.QWidget)
 
 	row := qt.NewQHBoxLayout2()
 	w.actFilter = qt.NewQLineEdit2()
 	w.actFilter.SetAccessibleName("Filter activity")
-	w.actFilter.SetPlaceholderText("Filter by person, file or what happened")
+	w.actFilter.SetPlaceholderText("Filter by person, folder, file or what happened")
 	w.actFilter.OnTextChanged(func(string) { w.showActivity(true) })
-	w.actClear = qt.NewQPushButton3("Clear activity")
-	w.actClear.SetAccessibleDescription("Hides what is listed now. The activity log keeps every entry")
-	w.actClear.OnClicked(w.clearActivity)
+	w.actClear = newButton("Clear activity", w.clearActivity)
+	clears := "Hides every entry so far, also those that the filter leaves out. The activity log keeps them"
+	w.actClear.SetAccessibleDescription(clears)
+	w.actClear.SetToolTip(clears)
 	row.AddWidget(w.actFilter.QWidget)
 	row.AddWidget(w.actClear.QWidget)
 	l.AddLayout(row.QLayout)
@@ -54,11 +55,10 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
-	w.actEmpty = qt.NewQLabel3("Nothing yet: uploads, downloads and changes appear here once they finish.")
-	w.actEmpty.SetWordWrap(true)
-	l.AddWidget(w.actEmpty.QWidget)
+	w.actNote = newLabel("")
+	l.AddWidget(w.actNote.QWidget)
 
-	warnLabel := qt.NewQLabel3("Warnings:")
+	warnLabel := newLabel("Warnings:")
 	l.AddWidget(warnLabel.QWidget)
 	w.actWarnings = qt.NewQPlainTextEdit2()
 	w.actWarnings.SetReadOnly(true)
@@ -70,15 +70,27 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	return box
 }
 
-// pollActivity reads what gosftpd wrote to the audit log since the last
-// time: who is connected, and the activity.
-func (w *Window) pollActivity() {
+// readActivity reads what gosftpd wrote to the audit log since the last
+// time: who is connected, what waits for a restart, and the activity.
+func (w *Window) readActivity() {
 	snap, err := w.app.Activity()
 	if err != nil {
 		w.actState.SetText("The activity log cannot be read: " + err.Error())
 		return
 	}
 	w.snap = snap
+	has := map[string]map[string]string{}
+	for _, s := range snap.Connected {
+		access, known := w.has[s.ConnID]
+		if !known {
+			access, _ = w.now().to(s.User)
+		}
+		has[s.ConnID] = access
+	}
+	w.has = has
+	if w.state == sharing {
+		w.pending = snap.Pending
+	}
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who
@@ -88,6 +100,7 @@ func (w *Window) pollActivity() {
 		}
 		w.connected.SetText(text)
 		announce(w.connected.QObject)
+		w.whoChanged()
 	}
 	w.showActivity(false)
 }
@@ -115,30 +128,21 @@ func (w *Window) showActivity(force bool) {
 	key := time.Now().Format("2006-01-02 ") + entriesKey(entries)
 	if force || key != w.actShown {
 		w.actShown = key
-		w.actTable.SetRowCount(len(entries))
-		now := time.Now()
-		for i, e := range entries {
-			cells := []string{when(e.Time, now), e.User, e.What, size(e.Bytes, e.What), e.File}
-			for j, c := range cells {
-				item := qt.NewQTableWidgetItem2(c)
-				item.SetToolTip(c)
-				w.actTable.SetItem(i, j, item)
-			}
-		}
+		w.fillActivity(entries)
 	}
 	w.actTable.SetVisible(len(entries) > 0)
-	switch {
-	case len(s.Entries) == 0:
-		w.actEmpty.SetText("Nothing yet: uploads, downloads and changes appear here once they finish.")
-	case len(entries) == 0:
-		w.actEmpty.SetText("Nothing matches the filter.")
-	}
-	w.actEmpty.SetVisible(len(entries) == 0)
+	note := activityNote(len(entries), s, w.app.G.Layout.AuditLog())
+	w.actNote.SetText(note)
+	w.actNote.SetVisible(note != "")
 	warnings := s.Warnings
 	if len(warnings) > 10 {
 		warnings = warnings[len(warnings)-10:]
 	}
-	text := strings.Join(warnings, "\n")
+	lines := make([]string, 0, len(warnings))
+	for _, warning := range warnings {
+		lines = append(lines, warningText(warning, time.Now()))
+	}
+	text := strings.Join(lines, "\n")
 	if text != w.actWarnings.ToPlainText() {
 		w.actWarnings.SetPlainText(text)
 		if text != "" {
@@ -149,15 +153,72 @@ func (w *Window) showActivity(force bool) {
 	w.actWarnLabel.SetVisible(text != "")
 }
 
+// activityNote is what stands below the table when it lists shown entries
+// of s: why it is empty, and that the log, the file at path, has more.
+func activityNote(shown int, s app.Snapshot, path string) string {
+	var note []string
+	switch {
+	case len(s.Entries) == 0:
+		note = append(note, "Nothing yet: uploads, downloads and changes appear here once they finish.")
+	case shown == 0:
+		note = append(note, "Nothing matches the filter.")
+	}
+	if s.Older {
+		note = append(note, fmt.Sprintf("Only the latest entries are here. The activity log has all of them: %s.", path))
+	}
+	return strings.Join(note, " ")
+}
+
+// fillActivity lists the entries in the table.
+func (w *Window) fillActivity(entries []app.Entry) {
+	// Columns that fit their contents are measured again after every cell
+	// that changes, over all the rows: seconds for a full table. So once,
+	// at the end.
+	header := w.actTable.HorizontalHeader()
+	header.SetSectionResizeMode(qt.QHeaderView__Fixed)
+	w.actTable.SetRowCount(len(entries))
+	now := time.Now()
+	for i, e := range entries {
+		cells := []string{when(e.Time, now), e.User, e.What, size(e.Bytes, e.What), e.Folder, e.File}
+		for j, c := range cells {
+			item := qt.NewQTableWidgetItem2(c)
+			item.SetToolTip(plainToolTip(c))
+			w.actTable.SetItem(i, j, item)
+		}
+	}
+	header.SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
+}
+
+// plainToolTip is a tooltip that shows text as it is. Qt takes a tooltip
+// that looks like HTML for markup, and people who connect choose the names
+// of the files: <img src="…"> in one would have Qt read a file of this
+// computer.
+func plainToolTip(text string) string {
+	if text == "" {
+		return ""
+	}
+	return "<p style='white-space:pre-wrap'>" + html.EscapeString(text) + "</p>"
+}
+
+// warningText is a warning as the list shows it: when it came last, and
+// how often.
+func warningText(warning app.Warning, now time.Time) string {
+	text := when(warning.Time, now) + "  " + warning.Text
+	if warning.Times > 1 {
+		text += fmt.Sprintf(" (%d times)", warning.Times)
+	}
+	return text
+}
+
 // clearActivity hides what is listed: Clear activity.
 func (w *Window) clearActivity() {
 	if err := w.app.ClearActivity(); err != nil {
 		w.fail("Could not keep where the activity was cleared", err.Error())
 		return
 	}
-	w.pollActivity()
+	w.readActivity()
 	w.showActivity(true)
-	w.setStatus("Cleared the activity view. The activity log keeps every entry.")
+	w.setStatus("Cleared the activity view, also of what the filter left out. The activity log keeps every entry.")
 }
 
 // stateText is the server's state in plain words.

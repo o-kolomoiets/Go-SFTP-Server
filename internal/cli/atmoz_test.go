@@ -701,7 +701,7 @@ func TestAtmozUsageErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"serve", spec}, "Error: unknown command (argument 1, not shown: it looks like an atmoz user spec; give specs directly after the image name, without 'serve')\nRun 'gosftpd --help' for usage.\n"},
+		{[]string{"serve", spec}, "Error: unknown command (argument 1, not shown: it looks like an atmoz user spec; give specs directly after the image name, without 'serve')\nRun 'gosftpd serve --help' for usage.\n"},
 		{[]string{"config", "validate", spec}, "Error: unknown command (argument 1, not shown: it looks like an atmoz user spec; give specs directly after the image name, without 'config validate')\n"},
 		{[]string{" " + spec}, "Error: unknown command (argument 1, not shown: it looks like an atmoz user spec, but a spec starts with the user name and ':', without white space)\n"},
 		{[]string{":" + pw}, "Error: unknown command (argument 1, not shown: it looks like an atmoz user spec, but a spec starts with the user name and ':', without white space)\n"},

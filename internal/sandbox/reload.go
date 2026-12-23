@@ -11,7 +11,6 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
-	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
 // Ruleset is the ruleset applied at start, kept for reloads. Its rules are
@@ -126,11 +125,7 @@ func Uses(c *config.Config) []Use {
 // it again with the running read_only and create when the new ones are
 // not covered.
 func MountUse(name string, m *config.Mount) Use {
-	dir := filepath.Clean(m.Path)
-	home := filepath.Base(dir) == vfs.UserPlaceholder
-	if home {
-		dir = filepath.Dir(dir)
-	}
+	dir, home := mountDir(m)
 	u := Use{Key: toml.Key{"mounts", name, "path"}.String(), Path: dir, Need: MountRW}
 	if m.ReadOnly {
 		u.Need = MountRO

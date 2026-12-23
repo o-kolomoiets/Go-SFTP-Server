@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,27 +27,42 @@ type Entry struct {
 	Time   time.Time
 	User   string
 	What   string // what happened, in plain words
-	File   string // the path the person saw; for a rename, from → to
+	Folder string // the shared folder it was in, "" for a failed login
+	File   string // the path the person saw; for a rename, from → to; for a failed login, the address it came from
 	Bytes  int64  // uploads and downloads
 	Failed bool   // a refusal, or a result other than ok
+	Times  int    // how many failed logins in a row it stands for
 }
 
 // Describe puts an audit event of a transfer or change in plain words.
 func Describe(e supervisor.Event) Entry {
-	en := Entry{Time: e.Time, User: e.User, File: e.Path}
+	en := Entry{Time: e.Time, User: e.User, Folder: e.Mount, File: e.Path, Times: max(e.Times, 1)}
 	switch e.Name {
+	case "auth.failure":
+		why, ok := loginReasons[e.Reason]
+		if !ok {
+			why = plainReason(e.Reason)
+		}
+		en.What, en.File, en.Failed = "Could not sign in: "+why, "from "+e.RemoteHost(), true
+		if en.Times > 1 {
+			en.What += fmt.Sprintf(" (%d times)", en.Times)
+		}
 	case "fs.upload":
 		en.Bytes = e.Bytes
 		if e.FinalPath != "" {
 			en.File = e.FinalPath
 		}
-		switch e.Conflict {
-		case "renamed":
+		switch {
+		case e.Conflict == "renamed":
 			en.What = "Uploaded under another name: " + e.Path + " existed"
-		case "overwritten":
+		case e.Conflict == "overwritten":
 			en.What = "Uploaded, replacing the file"
-		case "versioned":
+		case e.Conflict == "versioned":
 			en.What = "Uploaded, the old file kept as a version"
+		case e.StartOffset > 0:
+			// The rest of an upload that broke off, or not: a program may
+			// add to any file. The event does not tell which.
+			en.What = "Uploaded, added to the end of the file"
 		default:
 			en.What = "Uploaded"
 		}
@@ -73,15 +90,16 @@ func Describe(e supervisor.Event) Entry {
 			en.What += " (" + e.Op + ")"
 		}
 		if e.Reason != "" {
-			en.What += ": " + strings.ReplaceAll(e.Reason, "_", " ")
-		}
-		if en.File == "" {
-			en.File = e.Mount
+			en.What += ": " + plainReason(e.Reason)
 		}
 	default:
 		en.What = e.Name
 	}
-	if e.Result != "" && e.Result != "ok" && e.Name != "fs.denied" {
+	switch {
+	case e.Result == "" || e.Result == "ok" || en.Failed:
+	case e.Name == "fs.upload":
+		en.What, en.Failed = failedUpload(e), true
+	default:
 		noun, ok := failedNouns[e.Name]
 		if !ok {
 			noun = e.Name
@@ -91,10 +109,29 @@ func Describe(e supervisor.Event) Entry {
 	return en
 }
 
+// failedUpload says how an upload failed, and that what arrived of it may
+// be in the folder, under the file's own name. Only "may": an upload that
+// would have become a new version leaves the file as it was, which the
+// event does not tell.
+func failedUpload(e supervisor.Event) string {
+	what := "Upload failed"
+	switch e.Result {
+	case "aborted":
+		what = "Upload cut off"
+	case "denied":
+		what = "Upload refused"
+	}
+	// Opening a file to replace it empties it.
+	if e.Bytes == 0 && e.Conflict != "overwritten" {
+		return what + ": nothing arrived"
+	}
+	return what + ": the file may be incomplete"
+}
+
 // failedNouns name an operation that failed.
 var failedNouns = map[string]string{
-	"fs.upload": "Upload", "fs.download": "Download", "fs.rename": "Rename", "fs.remove": "Delete",
-	"fs.mkdir": "Creating a folder", "fs.rmdir": "Removing a folder", "fs.setstat": "Changing times or permissions",
+	"fs.download": "Download", "fs.rename": "Rename", "fs.remove": "Delete", "fs.mkdir": "Creating a folder",
+	"fs.rmdir": "Removing a folder", "fs.setstat": "Changing times or permissions",
 }
 
 // plainResult says a result other than ok in plain words.
@@ -110,6 +147,41 @@ func plainResult(r string) string {
 	return strings.ReplaceAll(r, "_", " ")
 }
 
+// plainReason says why gosftpd refused something (fs.denied's reason).
+func plainReason(r string) string {
+	if text, ok := plainReasons[r]; ok {
+		return text
+	}
+	return strings.ReplaceAll(r, "_", " ")
+}
+
+// plainReasons are the reasons that name a setting, or that gosftpd's own
+// words put for the person who connects.
+var plainReasons = map[string]string{
+	"file exists (on_conflict=reject)":    "a file of this name exists",
+	"file too large (max_file_size)":      "the file is too large",
+	"not enough free space on the server": "not enough free space on this computer",
+	"existing data is immutable":          "what the file holds may not be changed",
+	"mount_unavailable":                   "the folder cannot be opened",
+}
+
+// loginReasons say why a login failed (auth.failure's reason): with one,
+// the password or key was right.
+var loginReasons = map[string]string{
+	"":                   "wrong password or key",
+	"disabled":           "they are disabled",
+	"expired":            "their access has expired",
+	"address":            "not allowed from this address",
+	"key_expired":        "their key has expired",
+	"key_revoked":        "their key was revoked",
+	"cert_expired":       "their certificate has expired",
+	"cert_not_yet_valid": "their certificate is not valid yet",
+	"cert_principal":     "their certificate is for someone else",
+	"cert_invalid":       "their certificate cannot be used",
+	"removed":            "what they sign in with was just changed",
+	"stopping":           "sharing was just being stopped",
+}
+
 // opVerbs say what a refused operation (fs.denied's op) would have done.
 var opVerbs = map[string]string{
 	"upload": "upload", "download": "download", "remove": "delete", "rename": "rename",
@@ -117,17 +189,18 @@ var opVerbs = map[string]string{
 	"list": "list a folder", "stat": "look at a file", "write": "write", "read": "read",
 }
 
-// Filter keeps the entries whose person, file or description contains
-// text, ignoring case; all of them for an empty text.
+// Filter keeps the entries that contain every word of text in their
+// person, folder, file or description, ignoring case; all of them for an
+// empty text.
 func Filter(entries []Entry, text string) []Entry {
-	text = strings.ToLower(strings.TrimSpace(text))
-	if text == "" {
+	words := strings.Fields(strings.ToLower(text))
+	if len(words) == 0 {
 		return entries
 	}
 	var out []Entry
 	for _, e := range entries {
-		if strings.Contains(strings.ToLower(e.User), text) || strings.Contains(strings.ToLower(e.File), text) ||
-			strings.Contains(strings.ToLower(e.What), text) {
+		all := strings.ToLower(e.User + "\n" + e.Folder + "\n" + e.File + "\n" + e.What)
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(all, w) }) {
 			out = append(out, e)
 		}
 	}
@@ -140,7 +213,19 @@ type Snapshot struct {
 	Landlock  string               // v2 to v5, off, unavailable; "" before server.start
 	Connected []supervisor.Session // the oldest first; none when not sharing
 	Entries   []Entry              // the newest first
-	Warnings  []string             // the newest last, in plain words
+	Older     bool                 // the log has older entries, which are not listed
+	Warnings  []Warning            // the newest last
+	// Pending are the settings that apply only once gosftpd starts again
+	// (Restart), as the last reload named them. That may be one that
+	// gosftpd made by itself, because a disk answered again.
+	Pending []string
+}
+
+// Warning is a warning or error of gosftpd, in plain words.
+type Warning struct {
+	Time  time.Time // of the last one
+	Text  string
+	Times int // how often it came
 }
 
 // Activity polls the audit log and returns what the activity view
@@ -151,26 +236,89 @@ func (a *App) Activity() (Snapshot, error) {
 	defer a.mu.Unlock()
 	s := Snapshot{Sharing: a.srv != nil, Connected: connected}
 	if s.Sharing {
-		s.Landlock = a.activity.Landlock
+		s.Landlock, s.Pending = a.activity.Landlock, a.activity.Pending
 	}
-	for _, e := range a.activity.Transfers {
+	s.Older = a.activity.Dropped || a.skipped
+	for _, e := range slices.Backward(a.activity.Transfers) {
 		s.Entries = append(s.Entries, Describe(e))
 	}
-	for _, e := range a.logTail {
-		s.Warnings = append(s.Warnings, e.plain)
+	for _, w := range a.warnings {
+		s.Warnings = append(s.Warnings, w.Warning)
 	}
 	return s, err
+}
+
+// warning is a Warning and what a reload does with it.
+type warning struct {
+	Warning
+	seq   int  // the number of the last line of the log that said it
+	state bool // about the configuration: every reload says it again while it holds
+}
+
+// maxWarnings is how many warnings the App keeps, each once.
+const maxWarnings = 50
+
+// warnLocked takes in a line of the log as a warning. One that is there
+// already moves to the end: each is shown once, at its last time. a.mu is
+// held.
+func (a *App) warnLocked(at time.Time, r supervisor.LogRecord) {
+	w := warning{Warning: Warning{Time: at, Text: PlainRecord(r), Times: 1}, seq: a.logSeq, state: a.repeated(r)}
+	if i := slices.IndexFunc(a.warnings, func(o warning) bool { return o.Text == w.Text }); i >= 0 {
+		if !w.state { // said again, not come again
+			w.Times += a.warnings[i].Times
+		}
+		a.warnings = slices.Delete(a.warnings, i, i+1)
+	}
+	a.warnings = append(a.warnings, w)
+	if len(a.warnings) > maxWarnings {
+		a.warnings = a.warnings[len(a.warnings)-maxWarnings:]
+	}
+}
+
+// What gosftpd logs when it begins to read its configuration again by
+// itself, because a disk that did not answer does, and once it has.
+const (
+	reloadsItself = "a disk that did not answer does now"
+	hasReloaded   = "configuration reloaded"
+)
+
+// reloadsItselfLocked follows, by the messages gosftpd logs, a reload that
+// nobody asked for. a.mu is held.
+func (a *App) reloadsItselfLocked(msg string) {
+	switch {
+	case strings.HasPrefix(msg, reloadsItself):
+		a.itself, a.itselfFrom, a.reloaded = true, a.logSeq, true
+	case msg == hasReloaded && a.itself:
+		a.itself = false
+		a.saidAgainLocked(a.itselfFrom)
+	}
+}
+
+// saidAgainLocked drops the warnings about the configuration up to the line
+// from of the log: a reload has succeeded that began after it, and what of
+// them still holds, it logged again. a.mu is held.
+func (a *App) saidAgainLocked(from int) {
+	a.warnings = slices.DeleteFunc(a.warnings, func(w warning) bool { return w.state && w.seq <= from })
+}
+
+// repeated reports whether a reload that succeeds logs r again while it
+// holds. What gosftpd says of Landlock when it starts holds until it stops,
+// and is said only then.
+func (a *App) repeated(r supervisor.LogRecord) bool {
+	return aboutConfiguration(r) || r.Msg == "landlock" && a.reloaded
 }
 
 // ClearActivity hides the entries shown so far, here and in later runs
 // of the GUI: the place in the audit log is kept in the preferences. The
 // audit log itself is never changed: it is the record of who uploaded
-// what (D20).
+// what (D20). The warnings shown so far go too.
 func (a *App) ClearActivity() error {
 	a.mu.Lock()
 	f := a.followerLocked()
 	pos := f.Position()
-	a.activity.Transfers = nil
+	a.activity.Clear()
+	a.skipped = false
+	a.warnings = nil
 	a.mu.Unlock()
 	if a.PrefsPath == "" {
 		return nil
@@ -242,6 +390,7 @@ func (a *App) followerLocked() *supervisor.Follower {
 	if err := a.follower.Last(maxActivityRead); err != nil {
 		a.follower = supervisor.NewFollower(path)
 	}
+	a.skipped = a.follower.Offset() > 0
 	return a.follower
 }
 
@@ -270,12 +419,11 @@ func (a *App) resumable(path string) bool {
 // log in plain words, by the start of their message. Others are shown as
 // gosftpd wrote them (ADR 0013, "Activity").
 var plainWarnings = []struct{ prefix, text string }{
-	{"mount unavailable", "A shared folder cannot be opened: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
 	{"refusing connection: audit log unavailable", "Connections are refused: the activity log cannot be written. Is the disk full?"},
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
-	{"banning source after repeated login failures", "An address is blocked for a while after repeated failed logins"},
 	{"closed connections that did not finish in time", "Stopping cut connections that did not finish in time."},
+	{"closed connections wait for a disk that does not answer", "The disk of a folder does not answer: sharing stopped without waiting for it."},
 	{"landlock: not available", "This system cannot confine gosftpd with Landlock: it shares without that protection."},
 	{"landlock: failed", "gosftpd could not confine itself with Landlock, and did not start."},
 	{"accept failed, retrying", "gosftpd could not accept a connection, and tries again."},
@@ -284,16 +432,67 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"panic while serving connection", "A connection failed because of an error in gosftpd. Please report it."},
 }
 
+// aboutConfiguration reports whether r is about the configuration as it is
+// now, not about something that happened: a reload that succeeds logs such
+// a warning again while it holds.
+func aboutConfiguration(r supervisor.LogRecord) bool {
+	return r.Msg == "configuration" || slices.ContainsFunc([]string{
+		"mount unavailable", "this setting changes only at restart", "host keys cannot be used", "cannot reopen the audit log",
+	}, func(prefix string) bool { return strings.HasPrefix(r.Msg, prefix) })
+}
+
+// plainDetails say warnings about the configuration in plain words: those
+// that the window's own changes, or a folder that went away, lead to. re
+// matches the record's detail, or its err.
+var plainDetails = []struct {
+	re   *regexp.Regexp
+	text string // $1 is the person or the folder
+}{
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .* does not answer: `), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
+	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not answer; the mount stays as it was`), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* outside the Landlock ruleset\b`), "The folder $1 is shared only once sharing starts again."},
+}
+
 // PlainRecord is a record of the operational log in plain words when it
 // is a known one, else as FormatRecord shows it.
 func PlainRecord(r supervisor.LogRecord) string {
+	detail, _ := r.Attrs["detail"].(string)
+	switch r.Msg {
+	case "mount unavailable":
+		detail, _ = r.Attrs["err"].(string)
+	case "mount unavailable for this session":
+		return fmt.Sprintf("%v could not use the folder %v: it cannot be opened.", r.Attrs["user"], r.Attrs["mount"])
+	case "banning source after repeated login failures":
+		return blocked(r)
+	}
+	if detail != "" {
+		for _, d := range plainDetails {
+			if m := d.re.FindStringSubmatchIndex(detail); m != nil {
+				return string(d.re.ExpandString(nil, d.text, detail, m))
+			}
+		}
+	}
 	for _, w := range plainWarnings {
 		if strings.HasPrefix(r.Msg, w.prefix) {
-			if src, ok := r.Attrs["source"]; ok && w.prefix == "banning source after repeated login failures" {
-				return fmt.Sprintf("%s: %v.", w.text, src)
-			}
 			return w.text
 		}
 	}
 	return FormatRecord(r)
+}
+
+// blocked says which address gosftpd blocks, for how long, and what ends
+// that.
+func blocked(r supervisor.LogRecord) string {
+	source, _ := r.Attrs["source"].(string) // a CIDR block
+	source = strings.TrimSuffix(source, "/32")
+	ns, _ := r.Attrs["duration"].(float64)
+	long := time.Duration(ns).String()
+	if d := time.Duration(ns); d%time.Minute == 0 {
+		long = fmt.Sprintf("%d min", d/time.Minute)
+	}
+	return fmt.Sprintf("%s is blocked for %s after repeated failed logins. To let it in at once, stop sharing and start again.", source, long)
 }

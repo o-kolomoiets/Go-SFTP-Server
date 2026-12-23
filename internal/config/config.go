@@ -54,6 +54,10 @@ type Config struct {
 	// file.
 	File  string   `toml:"-"`
 	Files []string `toml:"-"`
+	// SetInFile are the keys that File itself sets, sorted, without the
+	// tables that hold them: limits.max_connections, mounts.inbox.path.
+	// The keys below users and hooks appear only as "users" and "hooks".
+	SetInFile []string `toml:"-"`
 	// AnyUser is set in zero-config mode (serve --dir): every SSH user name
 	// is accepted with these keys and gets full access to every mount.
 	AnyUser *ZeroConfigUser `toml:"-"`
@@ -68,10 +72,10 @@ type Config struct {
 	// the atmoz loader warns about them in its own terms.
 	Atmoz bool `toml:"-"`
 	// Unavailable names mounts that cannot be served now: in atmoz mode a
-	// directory that could not be created or opened. CheckFS and the
-	// Landlock rules leave them out; serve passes them to vfs as
-	// unavailable, so that their users find them unavailable and the
-	// other mounts work.
+	// directory that could not be created or opened, and for init
+	// --allow-missing one that is missing. CheckFS and the Landlock rules
+	// leave them out; serve passes them to vfs as unavailable, so that
+	// their users find them unavailable and the other mounts work.
 	Unavailable []string `toml:"-"`
 	// Inlined are files that were read once, at start, into the
 	// configuration: in atmoz mode the users file and the key files of
@@ -440,6 +444,7 @@ func Load(path string) (*Config, error) {
 	for _, k := range md.Keys() {
 		c.defined[k.String()] = true
 	}
+	c.SetInFile = setKeys(md)
 	if c.Users == nil {
 		c.Users = map[string]*User{}
 	}
@@ -522,6 +527,21 @@ func printable(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// setKeys are the keys that a file sets, for Config.SetInFile.
+func setKeys(md toml.MetaData) []string {
+	var keys []string
+	for _, k := range md.Keys() {
+		switch {
+		case k[0] == "users" || k[0] == "hooks":
+			keys = append(keys, k[0])
+		case md.Type(k...) != "Hash": // not a table, whose keys follow
+			keys = append(keys, k.String())
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 func unknownKeys(file string, md toml.MetaData) error {

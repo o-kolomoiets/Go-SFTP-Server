@@ -2,7 +2,10 @@
 
 - **Status:** accepted, 2026-11-12; revised with M5b-02's CLI additions
   (2026-11-13), where the implementation and its review found the text
-  wrong or short. Amends:
+  wrong or short, and after v0.6.0-rc.2 (2026-12-23), when someone new to it
+  had used the app with only its guide and a review had looked for what a
+  change can lose: "One change at a time", "Restarts" and "Look and
+  behaviour". Amends:
   - ROADMAP §1.4 (the GUI paragraph);
   - ROADMAP §5: the M5b rows of the table, and M5b's items,
     Definition of Done, estimate and risks;
@@ -191,10 +194,10 @@ server grows by a few kilobytes.
   or a socket, and discards what is written to it. The GUI holds the
   write end. When the GUI exits for any reason, even SIGKILL or a crash,
   the kernel closes it and the server stops.
-  - With this flag, as with `--ephemeral`, `serve` catches SIGPIPE and
-    never stops catching it. It is caught, not ignored: an ignored
-    SIGPIPE would be inherited by the processes gosftpd starts (the
-    Landlock probe, exec hooks).
+  - `serve` catches SIGPIPE, with or without this flag, and never stops
+    catching it. It is caught, not ignored: an ignored SIGPIPE would be
+    inherited by the processes gosftpd starts (the Landlock probe, exec
+    hooks).
   - Without that, the stop would not happen. When the GUI dies, the
     server's stdout and stderr lose their reader, and its next write to
     stderr kills it. A review reproduced this with v0.5.0: with stderr's
@@ -239,6 +242,13 @@ server grows by a few kilobytes.
     later moves or renames is then an error at the next start ("the
     folder X was moved or deleted"). Today an empty folder would be
     created again at the old path.
+  - `--allow-missing`: with `--no-create`, a folder that cannot be used
+    now gives a warning, as on a reload, and not an error. Without it,
+    one folder on a disk that is not connected keeps the GUI from writing
+    any other change, also one that takes a folder from someone. The
+    first version kept such changes in the window until the folder was
+    found; a review showed a folder reported as removed that people still
+    used.
   - With `--force`, `init` checks the new file together with its
     includes, as `config validate --check-fs` does, and refuses to write
     an invalid one. It loads or generates the host key, then replaces
@@ -274,17 +284,20 @@ server grows by a few kilobytes.
     per person (`name`, `access`, `keys`, `password`, `expires`,
     `status` and the `_off` flags), for the People screen.
 - **`config show --json`.** The part of the effective configuration the
-  GUI reads, as JSON, with the names of the keys: `file`,
-  `server.listen`, `server.host_keys`, `auth.methods`,
-  `defaults.on_conflict`, the `mounts` (path, `read_only`, `create`,
-  `on_conflict`), `audit.output` and `reload.disconnect_removed_users`.
-  No user, hook or secret is in it. The Folders screen reads it, and the
-  GUI builds the next `init --force` from it, so `config.toml` stays the
-  only record of the GUI's settings.
-  - `init` has no per-folder `on_conflict` and only an all-or-nothing
-    `--no-create`. A folder whose `on_conflict` or `create` differs from
-    the others, by a hand edit, would be reset by the next `init
-    --force`; the GUI says so before it rebuilds.
+  GUI reads, as JSON, with the names of the keys: `file`, `include`,
+  `server.listen`, `server.host_keys`, `server.host_key_auto_generate`,
+  `auth.methods`, `defaults.on_conflict`, the `mounts` (path,
+  `read_only`, `create`, `on_conflict`), `audit.output` and
+  `reload.disconnect_removed_users`. No user, hook or secret is in it.
+  The Folders screen reads it, and the GUI builds the next `init --force`
+  from it, so `config.toml` stays the only record of the GUI's settings.
+  - `init --force` writes the whole file, so it drops what was added by
+    hand, such as `[limits]`, and gives `create` and `on_conflict` the
+    same value for every folder. `set_in_file` names every key the file
+    sets, without its value, so the GUI can tell which of them are not
+    its own. It names them when it opens, and asks before it writes the
+    file without them. What needs no `init` (a person with a key, access,
+    a password while password logins are on) goes on without a question.
 
 ### The state directory
 
@@ -325,7 +338,7 @@ Otherwise the environment could:
 
 | The person | The GUI runs |
 |---|---|
-| shares a folder for the first time | `init --force --no-user --no-create --disconnect-removed-users --dir FOLDER=PATH [--read-only FOLDER] --listen :2022 --audit-output STATE/audit/audit.jsonl [--password-logins]` |
+| shares a folder for the first time | `init --force --no-user --no-create --allow-missing --disconnect-removed-users --dir FOLDER=PATH [--read-only FOLDER] --listen :2022 --audit-output STATE/audit/audit.jsonl [--password-logins]` |
 | adds a person with a password, or gives a password to a person who has none | if nobody has a password yet, `init --force ... --password-logins` with the current settings; then `user add PERSON --password-stdin --access FOLDER=upload\|read --write`, or `user set PERSON --password-stdin` |
 | adds a person with a public key | `user add PERSON --key KEY --access FOLDER=... --write` |
 | changes what a person may do | `user set PERSON --access ...`. A person with exactly one folder sees it as `/` (`flatten`, the default), so going to or from one folder changes their paths (`/report.pdf` becomes `/Inbox/report.pdf`); the GUI says so before it applies the change. |
@@ -336,6 +349,27 @@ Otherwise the environment could:
 | changes anything while sharing | the commands above, then SIGHUP (ADR 0005) |
 | presses Stop, or closes the window | SIGTERM; see below |
 
+- **One change at a time, saved at once.** Once a folder was shared the
+  window shows the configuration, and keeps no list of its own that is
+  still to be saved: a folder or a person that it says is gone is gone.
+  - A change carries what the window showed: the settings, the people's
+    access and the settings made by hand that the person agreed to drop.
+    When the files have something else by then, it fails before it writes
+    anything, and the window shows them as they are. Disabling and removing
+    a person are not compared: they only take access away, and must not
+    fail for something else that changed.
+  - A folder that is not there does not hold up the others. gosftpd does
+    not start while one is missing, but one that runs shares the rest, and
+    `init --allow-missing` writes the file with a warning. The window looks
+    for the folders every 10 s, off its own thread, and marks those that
+    are gone. A folder whose path ends in `{user}` is there when the
+    directory above it is.
+  - gosftpd keeps a folder's directory open, and so would share it on after
+    it was moved, deleted or replaced by another one at the same path. The
+    window compares the directory it finds with the one gosftpd opened, and
+    has it reload when they differ, also when a folder is back. Not when the
+    folder's disk does not answer: then a reload changes nothing, and
+    gosftpd makes one by itself when it does.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give
@@ -345,53 +379,82 @@ Otherwise the environment could:
     host paths.
   - On a failure gosftpd keeps the running configuration, and the GUI
     says so in plain words.
+  - An event with a `trigger` is of a reload that gosftpd made by itself,
+    because a disk that did not answer does (ADR 0005). It is not the answer
+    to a SIGHUP, but what it says about restarts and warnings counts as
+    from any other.
+  - When no event comes within 20 s, the GUI says that the change is saved
+    but may not apply yet, and what ends people's connections all the same:
+    **Stop now**. A reload itself waits at most 5 s for the disks of the
+    folders (ADR 0005).
 - **Open connections keep their rights.** A reload does not take a folder
   or a right from a connection that is already open (ADR 0005).
   - Disabling or removing a person ends their connections at the reload,
     through `disconnect_removed_users`.
-  - After `user set` narrows someone's access, or a folder is removed,
-    the GUI names the people connected and says that they keep the old
-    access until they disconnect. It offers the same restart as below.
+  - So does another password, for whoever signed in with the old one. The
+    GUI says so before each of the three when the person is connected.
+  - Someone connected when a folder was moved keeps the directory they
+    have, wherever it is now; the GUI names them too.
+  - After `user set` narrows someone's access, or a folder is removed or
+    made read-only, the GUI names those of the people connected who keep
+    more than they have now, until they disconnect, and offers the same
+    restart as below. When a change gives someone connected more, it says
+    that they have it once they connect again.
 - **Restarts.** The GUI restarts gosftpd only for the keys a reload lists
   in `restart_required`, or when the person asks.
   - On Linux, under Landlock, a new folder and upload rights on a
     read-only folder are among those keys (ADR 0011). On macOS, and on
     Linux without Landlock, a reload applies them.
   - A restart is a SIGTERM, and a new `serve` once the old gosftpd has
-    exited. On SIGTERM gosftpd stops accepting and waits up to
-    `shutdown_timeout` (30 s by default) for every connection to end,
-    then closes the rest. An upload that takes longer is cut. Until it
-    exits, the old process still writes `session.end` and `server.stop`
-    to the audit log, whose events carry no pid. A second server on the
-    same port and log would mix its events with the new one's; a review
-    reproduced this with v0.5.0.
+    exited. On SIGTERM gosftpd stops accepting, closes the connections of
+    those who have not signed in yet, and waits up to `shutdown_timeout`
+    (30 s by default) for the others to end, then closes the rest. An
+    upload that takes longer is cut. Until it exits, the old process still
+    writes `session.end` and `server.stop` to the audit log, whose events
+    carry no pid. A second server on the same port and log would mix its
+    events with the new one's; a review reproduced this with v0.5.0.
   - So the GUI restarts only when no session is open: a `session.start`
-    without its `session.end`. If the person asks to restart at once, the
-    GUI names the people connected and says that their transfers may be
-    cut.
+    without its `session.end`. While one is, it names what waits and for
+    whom, and restarts by itself once the last one ends.
+  - **Restart now** does not wait for that: it asks, naming the people
+    connected, and says that their transfers may be cut. Pressed again
+    while gosftpd drains, it sends the second SIGTERM.
+  - Before it stops gosftpd the GUI checks what a start would refuse: the
+    version, that every folder is there, and `config validate --check-fs`.
+    When one fails, gosftpd is not stopped, and shares as before.
+  - After an error it does not restart by itself, so that the error stays
+    on the screen, until the next change or Restart now.
   - M5b-04's "never by a restart that drops uploads" becomes: never
     without the person's say while someone is connected.
 - **Stop and closing the window (Q3).** Closing the window stops
-  sharing. If someone is connected, the GUI first asks and names them.
+  sharing. If someone is connected, the GUI first asks and names them, as
+  it does before **Stop sharing**.
   - Stop sends SIGTERM. The window says "Stopping: waiting up to 30 s for
     partner to disconnect" and offers "Stop now", which sends the second
-    SIGTERM that ends gosftpd at once.
-  - "Stop now", like any SIGTERM after end of file on stdin, writes
-    neither `session.end` nor `server.stop`. So the GUI clears its list
-    of connected people when the child exits, and counts only sessions
-    after the last `server.start`.
+    SIGTERM. It ends the wait, not the process: gosftpd closes the
+    connections and still writes the uploads it cut (`fs.upload` with
+    `result` `aborted`), `session.end` and `server.stop`, so the activity
+    shows whose upload was cut.
+  - A gosftpd that is killed writes none of them. So the GUI clears its
+    list of connected people when the child exits, and counts only
+    sessions after the last `server.start`.
   - The GUI quits when the child has exited.
   - There is no tray icon and no background mode in v0.6.0.
 - **Activity.** The GUI follows the audit log (JSON lines):
   - `session.start` and `session.end` give who is connected;
+  - `auth.failure` gives the failed logins of the people in the
+    configuration, one entry for a series from one address. Those of other
+    names are left out: whoever finds the port tries names;
   - the `fs.*` events give the transfers. They are written when a file is
-    closed, so the list shows finished transfers, not running ones;
+    closed, so the list shows finished transfers, not running ones. It keeps
+    the latest 2,000, and says where the others are;
   - `server.start`, `server.stop` and `server.reload` give the state;
   - `server.start`'s `landlock` field gives the sandbox state.
 
   Known warnings of the operational log, such as a disk almost full, get
   a plain-words text; unknown ones are shown as gosftpd wrote them.
-- **Clearing the view.** "Clear activity" hides the entries shown so far.
+- **Clearing the view.** "Clear activity" hides the entries so far, also
+  those that the filter leaves out.
   The GUI keeps the audit log's size at that moment in its preferences
   and shows only what follows. It never changes the audit log, which is
   the record of who uploaded what (D20).
@@ -429,6 +492,11 @@ Otherwise the environment could:
   - A generated password is removed from the window when its dialog
     closes.
   - The clipboard holds only what the person copies (see Secrets).
+- **Names from others are plain text.** The people who connect choose the
+  names of the files they upload, and Qt shows a text that looks like
+  HTML as formatted text, with pictures from this computer's files. So
+  every label and dialog is set to plain text, and the tooltips of the
+  activity table are escaped.
 - **Qt.**
   - The GUI links Qt Core, Gui and Widgets. Gui brings Qt DBus on Linux
     for the accessibility bridge.
@@ -459,10 +527,12 @@ Otherwise the environment could:
   - `--password-stdin` reads one line, so the GUI refuses passwords with
     CR, LF or other control characters.
   - Only the argon2id hash is stored.
-  - A generated password is shown once to copy and is not kept: 16
-    URL-safe characters from `crypto/rand`, 96 bits. Putting it on the
-    clipboard is the person's choice, and the GUI says that other
-    programs can read the clipboard.
+  - A generated password is shown once to copy and is not kept: 20
+    characters from `crypto/rand` in groups of four, each one of 32 that do
+    not look like another, 100 bits. Its dialog stays open when it is
+    copied, since the next copy overwrites it. Putting it on the clipboard
+    is the person's choice, and the GUI says that other programs can read
+    the clipboard.
   - People are added with public keys only, never private keys.
   - gosftpd generates the host key (mode 0600) in the state directory.
 - **Defaults no weaker than the CLI's.**
@@ -640,8 +710,20 @@ In all four:
 
 - One window. "Share a folder" is the first-run screen; "People and
   folders" and "Activity" come next (M5b-03 to M5b-05).
+- The page scrolls; the buttons that start and stop, what waits, and the
+  message about the last change stay below it, in sight of whatever led to
+  them.
 - Qt's own layouts and widgets: forms with labels and group boxes, and a
   table for the transfers with Tab navigation turned off inside it.
+- The mouse wheel only scrolls. Qt's combo boxes and number fields change
+  under a wheel that passes over them, and so what people may do.
+- Tab goes through the window from top to bottom. A change lists the
+  folders and the people anew and disables what cannot be used meanwhile:
+  the control that had the focus gets it back.
+- A question stands in the box itself, since a title is easily missed, and
+  Enter answers No: the window asks only before what cannot be undone.
+- A new person gets the one folder there is. With several, the window asks
+  for each, and none is chosen beforehand.
 - Every input control, and every button whose text repeats ("Copy"),
   gets an explicit `accessibleName`: the label's text without its colon,
   or "Copy host", "Copy port" and so on.
@@ -649,7 +731,11 @@ In all four:
   screen reader announces them. Without an event, a changed label is not
   spoken.
 - Errors from gosftpd are shown as it wrote them, in the status line and
-  in a details pane, never hidden behind a generic message.
+  in a details pane, never hidden behind a generic message. Where the
+  window knows what to do, it says that first: a port in use or kept by
+  the system, and a folder that was not found.
+- A folder that was moved keeps its name and its people: **Find…** gives
+  it its new path.
 - The folder picker is `QFileDialog::getExistingDirectory`: NSOpenPanel on
   macOS (read), Qt's dialog on Linux, or the desktop portal's where one is
   configured.

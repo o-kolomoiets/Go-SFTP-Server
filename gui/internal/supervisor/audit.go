@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -31,11 +32,17 @@ type Event struct {
 	Mount           string    `json:"mount"`
 	Conflict        string    `json:"conflict"`
 	Bytes           int64     `json:"bytes"`
+	StartOffset     int64     `json:"start_offset"` // of an upload that added to a file
 	Result          string    `json:"result"`
 	Reason          string    `json:"reason"`
 	RestartRequired string    `json:"restart_required"`
+	Trigger         string    `json:"trigger"` // of a reload that gosftpd made by itself: disk
 	Disconnected    int       `json:"disconnected"`
 	Landlock        string    `json:"landlock"`
+	Attempts        int       `json:"attempts"`
+
+	// Times is how many events in a row Activity put together in this one.
+	Times int `json:"-"`
 }
 
 // ReloadResult is a server.reload event.
@@ -199,19 +206,27 @@ type Session struct {
 }
 
 // MaxTransfers is how many transfers Activity keeps.
-const MaxTransfers = 200
+const MaxTransfers = 2000
 
 // Activity is what the audit log says now: whether gosftpd serves, who
-// is connected and the latest transfers, newest first.
+// is connected and the latest transfers.
 type Activity struct {
 	Running   bool
 	Landlock  string // server.start's landlock: v2 to v5, off, unavailable, ...
 	Sessions  map[string]Session
-	Transfers []Event
+	Transfers []Event // the newest last
+	Dropped   bool    // there were more transfers, older ones
+	// Pending are the settings that wait for a restart: what the last
+	// reload named, also one that gosftpd made by itself.
+	Pending []string
+	// Known are the people of the configuration. Failed logins of others
+	// are not listed: anyone who finds the server tries names.
+	Known map[string]bool
 }
 
 // transferEvents are the events Activity lists: finished transfers and
-// changes, and what was refused.
+// changes, and what was refused. It lists the failed logins of people it
+// knows too.
 var transferEvents = map[string]bool{
 	"fs.upload": true, "fs.download": true, "fs.rename": true, "fs.remove": true,
 	"fs.mkdir": true, "fs.rmdir": true, "fs.setstat": true, "fs.denied": true,
@@ -227,11 +242,14 @@ func (a *Activity) Apply(e Event) {
 	case e.Name == "server.start":
 		// Only sessions after the last server.start count: a stop that
 		// was cut short wrote no session.end.
-		a.Running, a.Landlock = true, e.Landlock
+		a.Running, a.Landlock, a.Pending = true, e.Landlock, nil
 		clear(a.Sessions)
+	case e.Name == "server.reload":
+		if r := e.reloadResult(); r.OK { // else it serves what it did
+			a.Pending = r.RestartRequired
+		}
 	case e.Name == "server.stop":
-		a.Running = false
-		clear(a.Sessions)
+		a.Exited()
 	case e.Name == "session.start":
 		a.Sessions[key] = Session{ConnID: e.ConnID, SessionID: e.SessionID, User: e.User, RemoteAddr: e.RemoteAddr, Since: e.Time}
 	case e.Name == "session.end":
@@ -242,27 +260,62 @@ func (a *Activity) Apply(e Event) {
 				delete(a.Sessions, k)
 			}
 		}
-	case transferEvents[e.Name]:
-		a.Transfers = slices.Insert(a.Transfers, 0, e)
-		if len(a.Transfers) > MaxTransfers {
-			a.Transfers = a.Transfers[:MaxTransfers]
+	case e.Name == "auth.failure":
+		// With no attempt, whoever it was left before they tried.
+		if !a.Known[e.User] || e.Attempts == 0 {
+			return
 		}
+		// Programs try again and again: one entry for a series from one
+		// address, so that it does not push the transfers out.
+		if n := len(a.Transfers); n > 0 && sameLogin(a.Transfers[n-1], e) {
+			e.Times = max(a.Transfers[n-1].Times, 1) + 1
+			a.Transfers[n-1] = e
+			return
+		}
+		a.list(e)
+	case transferEvents[e.Name]:
+		a.list(e)
 	}
 }
+
+// list adds e to the transfers, which keep the newest.
+func (a *Activity) list(e Event) {
+	a.Transfers = append(a.Transfers, e)
+	if n := len(a.Transfers) - MaxTransfers; n > 0 {
+		a.Transfers, a.Dropped = a.Transfers[n:], true
+	}
+}
+
+// sameLogin reports whether two events are failed logins of one person
+// from one address for one reason.
+func sameLogin(x, y Event) bool {
+	return x.Name == y.Name && x.User == y.User && x.Reason == y.Reason && x.RemoteHost() == y.RemoteHost()
+}
+
+// RemoteHost is the address of the one who connected, without the port.
+func (e Event) RemoteHost() string {
+	if host, _, err := net.SplitHostPort(e.RemoteAddr); err == nil {
+		return host
+	}
+	return e.RemoteAddr
+}
+
+// Clear forgets the transfers so far.
+func (a *Activity) Clear() { a.Transfers, a.Dropped = nil, false }
 
 // Exited is gosftpd's exit: nobody is connected any more, also after a
 // stop that wrote neither session.end nor server.stop (Stop now, or a
 // stop after the GUI died).
 func (a *Activity) Exited() {
-	a.Running = false
+	a.Running, a.Pending = false, nil
 	clear(a.Sessions)
 }
 
-// Reset forgets everything: the log became another file or shorter, and
-// Poll reads it again from its start.
+// Reset forgets the transfers: the log became another file or shorter, and
+// Poll reads it again from its start. Who is connected stays, and what
+// waits for a restart: that log does not tell of what came before.
 func (a *Activity) Reset() {
-	running := a.Running
-	*a = Activity{Running: running}
+	*a = Activity{Running: a.Running, Landlock: a.Landlock, Sessions: a.Sessions, Pending: a.Pending, Known: a.Known}
 }
 
 // Connected returns the sessions, the oldest first.

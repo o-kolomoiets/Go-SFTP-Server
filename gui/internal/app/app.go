@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os/exec"
 	"path/filepath"
@@ -45,38 +46,76 @@ type App struct {
 	// PrefsPath is the GUI's preferences file (gosftpd-gui.conf), where
 	// Clear activity keeps its place in the audit log; "" keeps none.
 	PrefsPath string
+	// ReloadTimeout is how long gosftpd may take to read a change, 0 for
+	// 20 s: a disk that does not answer holds it up for a few at most.
+	ReloadTimeout time.Duration
 
 	mu       sync.Mutex
 	srv      *supervisor.Server
 	stopping bool
 	follower *supervisor.Follower
+	skipped  bool // the follower began after older entries of the log
 	activity supervisor.Activity
 	logTail  []logEntry
-	logSeq   int // the number of the last entry of logTail
+	logSeq   int // the number of the last line of the log
+	warnings []warning
+	reloaded bool // the server has read its configuration again since its start
+	// itself is set while gosftpd reads its configuration again without
+	// having been asked to; itselfFrom is logSeq when that began.
+	itself     bool
+	itselfFrom int
+	// seen is what the last look found where a folder should be, by path:
+	// nil for nothing. shared is what of it gosftpd opened (Look).
+	seen, shared map[string]fs.FileInfo
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
+	looks    looks
 }
 
-// logEntry is a warning or error of gosftpd's operational log, numbered
-// so that a reload can tell what it logged.
+// logEntry is a warning or error of gosftpd's operational log as gosftpd
+// wrote it, numbered so that a reload can tell what it logged.
 type logEntry struct {
-	seq   int
-	text  string // as gosftpd wrote it
-	plain string // in plain words, when it is a known one
+	seq  int
+	text string
 }
 
 func (a *App) admin() supervisor.Admin { return supervisor.Admin{G: a.G} }
 
-// Current is the configuration as the window shows it.
+// adminOf changes the configuration that the window showed as cur.
+func (a *App) adminOf(cur Current) supervisor.Admin {
+	seen := &supervisor.Seen{Settings: cur.Settings, People: cur.People}
+	if cur.Drop {
+		seen.Drop = cur.ByHand
+	}
+	return supervisor.Admin{G: a.G, Seen: seen}
+}
+
+// Current is the configuration as the window shows it. The methods that
+// change it take the one that the person saw: they change nothing, and
+// fail with a *supervisor.ChangedError, when that would undo what was
+// changed in the files since.
 type Current struct {
 	Configured bool // a folder was shared before: the configuration exists
 	Settings   supervisor.Settings
-	// Reset are the folders a hand edit set apart (on_conflict, create):
-	// the next change of the folders resets them.
-	Reset  []string
-	People []supervisor.Person
+	// ByHand are the names of the settings that were made by hand: a
+	// change that writes config.toml again drops them. Those are the
+	// changes of the folders, the port and on_conflict, and the first
+	// password (PasswordRewrites).
+	ByHand []string
+	// Drop is set for a change whose person agreed to lose ByHand with it.
+	Drop bool
+	// Missing are the names of the folders that are not where they were:
+	// moved, renamed or deleted, or on a disk that is not connected.
+	// gosftpd does not start while one is; one that runs shares the
+	// others.
+	Missing []string
+	People  []supervisor.Person
 }
+
+// PasswordRewrites reports whether giving someone a password writes
+// config.toml again: the first password turns password logins on.
+func (c Current) PasswordRewrites() bool { return c.Configured && !c.Settings.PasswordLogins }
 
 // Port is the port the configuration listens on: that of its first
 // address, DefaultPort when it has none.
@@ -101,9 +140,6 @@ func (c Current) Port() int {
 // their grants would go to new folders that happen to have the names of
 // their old ones.
 func (a *App) Load(ctx context.Context) (Current, error) {
-	// The first read of the audit log may take a moment: here, off the
-	// window's thread, and not at its first Poll.
-	_, _ = a.Poll()
 	if !a.G.Layout.Exists() {
 		files, err := filepath.Glob(filepath.Join(a.G.Layout.UsersDir(), "*.toml"))
 		if err != nil {
@@ -115,7 +151,7 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 		}
 		return Current{}, nil
 	}
-	s, reset, err := a.admin().Read(ctx)
+	s, byHand, err := a.admin().Read(ctx)
 	if err != nil {
 		return Current{}, err
 	}
@@ -123,11 +159,21 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	if err != nil {
 		return Current{}, err
 	}
-	return Current{Configured: true, Settings: s, Reset: reset, People: ps}, nil
+	a.mu.Lock()
+	a.activity.Known = map[string]bool{}
+	for _, p := range ps {
+		a.activity.Known[p.Name] = true
+	}
+	a.mu.Unlock()
+	// The first read of the audit log may take a moment: here, off the
+	// window's thread, and not at its first Poll.
+	_, _ = a.Poll()
+	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: a.Missing(s.Folders), People: ps}, nil
 }
 
 // Form is what the person filled in to share.
 type Form struct {
+	// Folders are those of a first share; later SetFolders changes them.
 	Folders []supervisor.Folder
 	Port    int
 	// OnConflict is what an upload to an existing file does, written by
@@ -136,69 +182,113 @@ type Form struct {
 	Person     NewPerson
 }
 
-// NewPerson is a person to add, who may use every folder of the form:
-// upload to the folders people may upload to, read the read-only ones.
-// Name is empty when nobody is added. A person has either a password or
-// a public key, an authorized_keys line, never a private key.
+// NewPerson is a person to add, who has either a password or a public
+// key, an authorized_keys line, never a private key. It is empty when
+// nobody is added.
 type NewPerson struct {
 	Name     string
 	Password string
 	Key      string
+	// Access is what they may do: folder name to permissions (read,
+	// upload, readwrite, full).
+	Access map[string]string
 }
 
-func (p NewPerson) empty() bool { return p.Name == "" && p.Password == "" && p.Key == "" }
+// Empty reports whether nobody was filled in.
+func (p NewPerson) Empty() bool { return p.Name == "" && p.Password == "" && p.Key == "" }
 
-// Check refuses, before any command runs, a form that cannot be shared.
-// gosftpd checks the rest, such as the person's name, with its own
-// messages.
-func (f Form) Check(cur Current) error {
-	if len(f.Folders) == 0 {
-		return errors.New("choose a folder to share")
+// Field is a field of the form.
+type Field int
+
+// The fields that a FieldError names.
+const (
+	FieldFolders Field = iota
+	FieldPort
+	FieldOnConflict
+	FieldName
+	FieldPassword
+	FieldKey
+)
+
+// FieldError is a form that cannot be used, because of one of its fields.
+type FieldError struct {
+	Field Field
+	Err   error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
+func fieldErrorf(f Field, format string, args ...any) error {
+	return &FieldError{Field: f, Err: fmt.Errorf(format, args...)}
+}
+
+// Check refuses, before any command runs, a person who cannot be added to
+// the configuration cur. It does not look at Access.
+func (p NewPerson) Check(cur Current) error {
+	if err := supervisor.CheckName(p.Name); err != nil {
+		return &FieldError{Field: FieldName, Err: err}
 	}
-	if f.Port < 1 || f.Port > 65535 {
-		return errors.New("the port must be a number from 1 to 65535")
+	if slices.ContainsFunc(cur.People, func(o supervisor.Person) bool { return o.Name == p.Name }) {
+		return fieldErrorf(FieldName, "there is a person named %s already: use the buttons next to their name, or give the new person another name", p.Name)
 	}
-	if f.OnConflict != "" && !slices.Contains(OnConflict, f.OnConflict) {
-		return fmt.Errorf("on_conflict %q: want one of %s", f.OnConflict, strings.Join(OnConflict, ", "))
-	}
-	p := f.Person
 	switch {
-	case p.empty() && len(cur.People) == 0:
-		return errors.New("add a person who may connect: a name, and a password or their public key")
-	case p.empty():
-		return nil
-	case p.Name == "":
-		return errors.New("give the person a name")
 	case p.Password == "" && p.Key == "":
-		return fmt.Errorf("give %s a password or their public key", p.Name)
+		return fieldErrorf(FieldPassword, "give %s a password or their public key", p.Name)
 	case p.Password != "" && p.Key != "":
-		return fmt.Errorf("give %s a password or a public key, not both", p.Name)
+		return fieldErrorf(FieldPassword, "give %s a password or a public key, not both", p.Name)
 	case p.Password != "":
-		return supervisor.CheckPassword(p.Password)
+		if err := supervisor.CheckPassword(p.Password); err != nil {
+			return &FieldError{Field: FieldPassword, Err: err}
+		}
+	default:
+		if err := supervisor.CheckKey(p.Key); err != nil {
+			return &FieldError{Field: FieldKey, Err: err}
+		}
 	}
 	return nil
 }
 
-// Access is what a person added with the form may do: upload to the
-// folders people may upload to, read the read-only ones.
-func (f Form) Access() map[string]string {
-	m := make(map[string]string, len(f.Folders))
-	for _, fo := range f.Folders {
-		if fo.ReadOnly {
-			m[fo.Name] = "read"
+// Check refuses, before any command runs, a form that cannot be shared.
+func (f Form) Check(cur Current) error {
+	if !cur.Configured && len(f.Folders) == 0 {
+		return fieldErrorf(FieldFolders, "choose a folder to share")
+	}
+	if f.Port < 1 || f.Port > 65535 {
+		return fieldErrorf(FieldPort, "the port must be a number from 1 to 65535")
+	}
+	if f.OnConflict != "" && !slices.Contains(OnConflict, f.OnConflict) {
+		return fieldErrorf(FieldOnConflict, "on_conflict %q: want one of %s", f.OnConflict, strings.Join(OnConflict, ", "))
+	}
+	switch {
+	case !f.Person.Empty():
+		return f.Person.Check(cur)
+	case len(cur.People) == 0:
+		return fieldErrorf(FieldName, "add a person who may connect: a name, and a password or their public key")
+	}
+	return nil
+}
+
+// FullAccess is what a person may do who gets all of folders: upload to
+// those people may upload to, read the read-only ones.
+func FullAccess(folders []supervisor.Folder) map[string]string {
+	m := make(map[string]string, len(folders))
+	for _, f := range folders {
+		if f.ReadOnly {
+			m[f.Name] = "read"
 		} else {
-			m[fo.Name] = "upload"
+			m[f.Name] = "upload"
 		}
 	}
 	return m
 }
 
-// Apply writes the form to the configuration through gosftpd commands:
-// the folders and the port, then the person. A first share writes the
-// configuration with init; later only what changed is written, and the
-// people lose the folders that go away. It returns the warnings gosftpd
-// wrote. A failure leaves what was done so far: the folders may be
-// written while the person is not added, and the next Apply adds them.
+// Apply writes the form to the configuration through gosftpd commands. A
+// first share writes the configuration with init; later only the port is
+// written, if it changed, and the rest stays as the file has it. Then it
+// adds the person. It returns the warnings gosftpd wrote. A failure leaves
+// what was done so far: the configuration may be written while the person
+// is not added, and the next Apply adds them.
 func (a *App) Apply(ctx context.Context, cur Current, f Form) (warnings string, err error) {
 	if err := f.Check(cur); err != nil {
 		return "", err
@@ -206,7 +296,8 @@ func (a *App) Apply(ctx context.Context, cur Current, f Form) (warnings string, 
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	var b strings.Builder
-	if !cur.Configured {
+	switch {
+	case !cur.Configured:
 		// Never over a configuration that was not read: init --force
 		// would replace it, and keep the people of its users.d/.
 		if _, err := a.Load(ctx); err != nil {
@@ -225,28 +316,35 @@ func (a *App) Apply(ctx context.Context, cur Current, f Form) (warnings string, 
 		if err != nil {
 			return b.String(), err
 		}
-	} else {
-		old := cur.Port()
-		w, err := a.admin().Change(ctx, func(s *supervisor.Settings) {
-			s.Folders = f.Folders
-			s.Listen = withPort(s.Listen, old, f.Port)
-		})
+	case f.Port != cur.Port():
+		listen := withPort(cur.Settings.Listen, cur.Port(), f.Port)
+		w, err := a.adminOf(cur).Change(ctx, func(s *supervisor.Settings) { s.Listen = listen })
+		b.WriteString(w)
+		if err != nil {
+			return b.String(), err
+		}
+		cur.Settings.Listen, cur.ByHand = listen, nil
+	}
+	if !f.Person.Empty() {
+		admin := a.adminOf(cur)
+		if !cur.Configured {
+			admin.Seen = nil // this Apply wrote the files
+		}
+		w, err := add(ctx, admin, f.Person)
 		b.WriteString(w)
 		if err != nil {
 			return b.String(), err
 		}
 	}
-	p := f.Person
-	var w string
-	switch {
-	case p.empty():
-	case p.Password != "":
-		w, err = a.admin().AddWithPassword(ctx, p.Name, p.Password, f.Access())
-	default:
-		w, err = a.admin().AddWithKey(ctx, p.Name, p.Key, f.Access())
+	return b.String(), nil
+}
+
+// add adds the person with their password or their key.
+func add(ctx context.Context, admin supervisor.Admin, p NewPerson) (warnings string, err error) {
+	if p.Password != "" {
+		return admin.AddWithPassword(ctx, p.Name, p.Password, p.Access)
 	}
-	b.WriteString(w)
-	return b.String(), err
+	return admin.AddWithKey(ctx, p.Name, p.Key, p.Access)
 }
 
 // withPort returns listen with port instead of old in every address that
@@ -271,7 +369,8 @@ var ErrSharing = errors.New("already sharing")
 // Start starts sharing: gosftpd serve, once its version is the GUI's and
 // a server that a GUI before this one started has exited. waiting, if not
 // nil, gets that server's pid before Start waits for it. Done then tells
-// when gosftpd exits.
+// when gosftpd exits. It fails with a *MissingError when a folder is not
+// there.
 func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Details, error) {
 	a.mu.Lock()
 	running := a.srv != nil
@@ -279,10 +378,8 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	if running {
 		return supervisor.Details{}, ErrSharing
 	}
-	if a.Version != "" {
-		if err := a.G.CheckVersion(ctx, a.Version); err != nil {
-			return supervisor.Details{}, err
-		}
+	if err := a.startable(ctx); err != nil {
+		return supervisor.Details{}, err
 	}
 	if err := a.waitPrevious(ctx, waiting); err != nil {
 		return supervisor.Details{}, err
@@ -292,8 +389,9 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	// server.stop, do not count. The new server's server.start and
 	// sessions follow, and may come before Start returns.
 	a.mu.Lock()
-	a.logTail = nil
-	_, _, _ = a.followerLocked().Poll()
+	a.logTail, a.warnings, a.reloaded, a.itself = nil, nil, false, false
+	a.opensLocked()
+	_ = a.pollLocked()
 	a.activity.Exited()
 	a.mu.Unlock()
 	srv, err := a.G.Start(ctx, a.log)
@@ -310,6 +408,25 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	a.srv, a.stopping = srv, false
 	a.mu.Unlock()
 	return srv.Details, nil
+}
+
+// startable refuses a start that cannot succeed: with a gosftpd of another
+// version than the GUI's, or with a folder that is not there (a
+// *MissingError).
+func (a *App) startable(ctx context.Context) error {
+	if a.Version != "" {
+		if err := a.G.CheckVersion(ctx, a.Version); err != nil {
+			return err
+		}
+	}
+	s, _, err := a.admin().Read(ctx)
+	if err != nil {
+		return err
+	}
+	if names := a.Missing(s.Folders); len(names) > 0 {
+		return &MissingError{Names: names}
+	}
+	return nil
 }
 
 // waitPrevious waits until a gosftpd that a GUI before this one started
@@ -337,18 +454,25 @@ func (a *App) waitPrevious(ctx context.Context, waiting func(pid int)) error {
 	}
 }
 
-// log keeps the warnings and errors of gosftpd's operational log.
+// log keeps the last warnings and errors of gosftpd's operational log, and
+// what they say in plain words.
 func (a *App) log(r supervisor.LogRecord) {
-	if r.Text == "" && r.Level != "WARN" && r.Level != "ERROR" {
-		return
-	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if r.Text == "" && r.Level != "WARN" && r.Level != "ERROR" {
+		a.reloadsItselfLocked(r.Msg)
+		return
+	}
 	a.logSeq++
-	a.logTail = append(a.logTail, logEntry{seq: a.logSeq, text: FormatRecord(r), plain: PlainRecord(r)})
+	at := r.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	a.logTail = append(a.logTail, logEntry{seq: a.logSeq, text: FormatRecord(r)})
 	if len(a.logTail) > maxLogTail {
 		a.logTail = a.logTail[len(a.logTail)-maxLogTail:]
 	}
+	a.warnLocked(at, r)
 }
 
 // FormatRecord is a record of the operational log as a line to show:
@@ -471,9 +595,9 @@ func (a *App) Exited() error {
 	return errors.New(msg)
 }
 
-// stoppedBySignal reports whether gosftpd was ended by the second SIGTERM
-// of StopNow, which it leaves to the signal's default action, or by the
-// SIGKILL StopNow falls back on.
+// stoppedBySignal reports whether gosftpd was ended by a signal of
+// StopNow: the SIGKILL it falls back on when gosftpd hangs, or a SIGTERM
+// that found gosftpd not serving yet.
 func stoppedBySignal(err error) bool {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
@@ -489,18 +613,25 @@ func stoppedBySignal(err error) bool {
 func (a *App) Poll() (connected []supervisor.Session, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	err = a.pollLocked()
+	if a.srv == nil {
+		return nil, err
+	}
+	return a.activity.Connected(), err
+}
+
+// pollLocked takes in the events that gosftpd wrote since the last poll.
+func (a *App) pollLocked() error {
 	events, reset, err := a.followerLocked().Poll()
 	if reset {
 		a.activity.Reset()
+		a.skipped = false
 		a.forgetClearedLocked()
 	}
 	for _, e := range events {
 		a.activity.Apply(e)
 	}
-	if a.srv == nil {
-		return nil, err
-	}
-	return a.activity.Connected(), err
+	return err
 }
 
 // Landlock is the sandbox state of the running server, from its

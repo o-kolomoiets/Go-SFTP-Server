@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Records docs/assets/gui-demo.gif: gosftpd-gui shares a folder, a partner
 uploads to it with OpenSSH sftp in a terminal next to it, the uploads show
-in the window's activity, and disabling the partner ends their connection.
+in the window's activity, and disabling the partner, which the window asks
+about first, ends their connection.
 
 Nothing is staged. The window is driven through its accessibility tree
 (AT-SPI), as a screen reader drives it: the folder is chosen in the folder
@@ -206,10 +207,10 @@ def record(out, app_path, gosftpd=None):
             time.sleep(random.uniform(0.06, 0.13))
 
     def scroll_to(fraction):
-        bars = []
+        bars = []  # Qt 6.4 does not say which ones are vertical
 
         def walk(acc):
-            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.VERTICAL):
+            if acc.get_role_name() == "scroll bar" and acc.get_state_set().contains(Atspi.StateType.SHOWING):
                 v = acc.get_value_iface()
                 if v is not None and v.get_maximum_value() > 0:
                     bars.append(v)
@@ -222,9 +223,9 @@ def record(out, app_path, gosftpd=None):
         if bars:
             bar = max(bars, key=lambda v: v.get_maximum_value())  # the window's, not the table's
             start, target = bar.get_current_value(), bar.get_maximum_value() * fraction
-            for i in range(1, 13):
-                bar.set_current_value(start + (target - start) * i / 12)
-                time.sleep(0.04)
+            for i in range(1, 5):  # few steps: each one is a whole window in the GIF
+                bar.set_current_value(start + (target - start) * i / 4)
+                time.sleep(0.1)
 
     for f in (UPLOADED, KNOWN):
         if os.path.exists(f):
@@ -238,7 +239,7 @@ def record(out, app_path, gosftpd=None):
     term = None
     try:
         wait("push button", "Add folder…")
-        place("gosftpd: share a folder", 0, 0, 760, H)
+        place("Share a folder", 0, 0, 760, H)
         term = subprocess.Popen(["xterm", "-geometry", "84x56+768+0", "-fa", "DejaVu Sans Mono", "-fs", "11",
                                  "-bg", "#1e1e2e", "-fg", "#cdd6f4", "-T", "partner",
                                  "-e", sys.executable, os.path.abspath(__file__), "typist"])
@@ -283,10 +284,13 @@ def record(out, app_path, gosftpd=None):
         scroll_to(1.0)
         time.sleep(4.5)
 
-        # Disabling the partner ends their connection.
+        # Disabling the partner ends their connection: the window asks.
         scroll_to(0.0)
         time.sleep(1.5)
         press(wait("push button", "Disable partner"))
+        yes = wait("push button", "Yes")
+        time.sleep(3.0)
+        press(yes)
         time.sleep(4.5)
     finally:
         if rec is not None:

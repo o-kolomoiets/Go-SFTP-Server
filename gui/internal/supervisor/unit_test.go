@@ -104,10 +104,152 @@ func TestPasswords(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	re := regexp.MustCompile(`^[A-Za-z0-9_-]{16}$`)
+	// Five groups of four characters that are not mistaken for others.
+	re := regexp.MustCompile(`^[a-km-np-z2-9]{4}(-[a-km-np-z2-9]{4}){4}$`)
 	a, b := GeneratePassword(), GeneratePassword()
-	if !re.MatchString(a) || a == b {
+	if !re.MatchString(a) || a == b || CheckPassword(a) != nil {
 		t.Errorf("GeneratePassword: %q, %q", a, b)
+	}
+	seen := map[rune]bool{}
+	for range 200 {
+		for _, r := range GeneratePassword() {
+			seen[r] = true
+		}
+	}
+	if len(seen) != len(passwordChars)+1 { // and the hyphen
+		t.Errorf("200 passwords have %d different characters, want %d", len(seen), len(passwordChars)+1)
+	}
+}
+
+func TestCheckName(t *testing.T) {
+	for name, want := range map[string]string{ // "" for a name that is fine
+		"anna": "", "ben.miller": "", "7up": "", "a_b-c": "", strings.Repeat("x", 32): "",
+		"":                      "give the person a name",
+		"Anna":                  "for example anna",
+		"Ben Miller":            "for example ben.miller",
+		" -Zoë K-":              "for example zoe.k",
+		"Jörg Müller":           "for example jorg.muller",
+		"Оля":                   "for example olya",
+		strings.Repeat("x", 33): "for example " + strings.Repeat("x", 32),
+		"_x":                    "for example x",
+	} {
+		if err := CheckName(name); (want == "") != (err == nil) || err != nil && !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("CheckName(%q) = %v, want %q", name, err, want)
+		}
+	}
+	if err := CheckName("小林"); err == nil || strings.Contains(err.Error(), "for example") {
+		t.Errorf("a name with nothing to keep: %v", err)
+	}
+}
+
+func TestLatin(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "Reports 2026/x": "Reports 2026/x",
+		"Übergabe 2026":       "Ubergabe 2026",
+		"U\u0308bergabe 2026": "Ubergabe 2026", // as macOS writes it
+		"Straße, Œuvre, Þór":  "Strasse, Oeuvre, Thor",
+		"İzmir, Łódź, Žižkov": "Izmir, Lodz, Zizkov",
+		"Съёмка Объектов":     "Semka Obektov",
+		"Щёлково, Їжак, Ґанок, Юлія, Чернівці": "Shchelkovo, Izhak, Ganok, Yuliya, Chernivtsi",
+		"小林": "小林",
+	} {
+		if got := Latin(in); got != want {
+			t.Errorf("Latin(%q) = %q, want %q", in, got, want)
+		}
+	}
+	seen := map[rune]string{}
+	for out, letters := range latin {
+		for _, r := range letters {
+			if other, ok := seen[r]; ok {
+				t.Errorf("%c is written as %q and as %q", r, out, other)
+			}
+			seen[r] = out
+		}
+	}
+	for r := 'а'; r <= 'я'; r++ {
+		if _, ok := seen[r]; !ok {
+			t.Errorf("%c is not known", r)
+		}
+	}
+}
+
+func TestFolderDir(t *testing.T) {
+	for path, want := range map[string]string{"/srv/in": "/srv/in", "/srv/homes/{user}": "/srv/homes", "/srv/{user}/in": "/srv/{user}/in"} {
+		if got := (Folder{Path: path}).Dir(); got != want {
+			t.Errorf("Dir of %s = %s, want %s", path, got, want)
+		}
+	}
+}
+
+func TestCheckKey(t *testing.T) {
+	for _, k := range []string{
+		"ssh-ed25519 AAAA",
+		"ssh-ed25519\tAAAA\tbob",
+		"ssh-rsa AAAAB3Nza bob@laptop",
+		"ecdsa-sha2-nistp256 AAAA bob",
+		"sk-ssh-ed25519@openssh.com AAAA",
+		`restrict,from="192.0.2.0/24" ssh-ed25519 AAAA bob`,
+	} {
+		if err := CheckKey(k); err != nil {
+			t.Errorf("CheckKey(%q) = %v", k, err)
+		}
+	}
+	const secret = "c2VjcmV0"
+	for _, tc := range []struct{ key, want string }{
+		{"", "is empty"},
+		{"-----BEGIN OPENSSH PRIVATE KEY-----\n" + secret + "\n-----END OPENSSH PRIVATE KEY-----", "private key"},
+		{"-----BEGIN RSA PRIVATE KEY----- " + secret, "private key"}, // line breaks pasted as spaces
+		{"b3BlbnNzaC1rZXktdjEAAAAA" + secret, "private key"},
+		{"PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\n" + secret, "private key"},
+		{"---- BEGIN SSH2 PUBLIC KEY ----\n" + secret, "another format"},
+		{"ssh-ed25519 AAAA\nssh-ed25519 " + secret, "line break"},
+		{secret, "not a public key"},
+		{"/home/bob/.ssh/" + secret + ".pub", "not a public key"},
+	} {
+		if err := CheckKey(tc.key); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+			t.Errorf("CheckKey(%q) = %v, want %q and nothing of the key", tc.key, err, tc.want)
+		}
+	}
+}
+
+func TestSetByHand(t *testing.T) {
+	l := Layout{Dir: "/state"}
+	gui := func() Shown { // as the GUI writes it
+		var s Shown
+		s.Include = []string{"users.d/*.toml"}
+		s.Server.Listen, s.Server.HostKeys, s.Server.HostKeyAutoGenerate = []string{":2022"}, []string{l.HostKey()}, true
+		s.Auth.Methods = []string{"publickey", "password"}
+		s.Defaults.OnConflict = "reject"
+		s.Mounts = map[string]ShownMount{"In.box": {Path: "/in", OnConflict: "reject"}}
+		s.Audit.Output = l.AuditLog()
+		s.Reload.DisconnectRemovedUsers = true
+		s.SetInFile = []string{
+			"audit.output", "auth.methods", "config_version", "defaults.on_conflict", "include",
+			`mounts."In.box".create`, `mounts."In.box".path`, `mounts."In.box".read_only`,
+			"reload.disconnect_removed_users", "server.host_key_auto_generate", "server.host_keys", "server.listen",
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		edit func(*Shown)
+		want []string
+	}{
+		{func(*Shown) {}, nil},
+		{func(s *Shown) { s.Auth.Methods = []string{"publickey"}; s.Server.Listen = []string{"127.0.0.1:22"} }, nil},
+		{func(s *Shown) { s.Auth.Methods = []string{"password"} }, []string{"auth.methods"}},
+		{func(s *Shown) { s.Include = nil; s.SetInFile = []string{"users"} }, []string{"include", "users"}},
+		{func(s *Shown) { s.Server.HostKeyAutoGenerate = false }, []string{"server.host_key_auto_generate"}},
+		{func(s *Shown) { s.Server.HostKeys = append(s.Server.HostKeys, "/etc/key") }, []string{"server.host_keys"}},
+		{func(s *Shown) { s.Audit.Output = "stdout" }, []string{"audit.output"}},
+		{func(s *Shown) { s.Reload.DisconnectRemovedUsers = false }, []string{"reload.disconnect_removed_users"}},
+		{func(s *Shown) { s.Mounts["In.box"] = ShownMount{Path: "/in", Create: true, OnConflict: "version"} }, []string{`mounts."In.box".create`, `mounts."In.box".on_conflict`}},
+		{func(s *Shown) { s.SetInFile = append(s.SetInFile, `mounts."In.box".temp_visible`, "server.banner") }, []string{`mounts."In.box".temp_visible`, "server.banner"}},
+	} {
+		s := gui()
+		tc.edit(&s)
+		if got := setByHand(s, l); !slices.Equal(got, tc.want) {
+			t.Errorf("setByHand = %q, want %q", got, tc.want)
+		}
 	}
 }
 
@@ -299,8 +441,8 @@ func TestActivity(t *testing.T) {
 	if c := a.Connected(); len(c) != 2 || c[0].User != "alice" || c[1].User != "bob" {
 		t.Errorf("connected: %+v", c)
 	}
-	if len(a.Transfers) != 2 || a.Transfers[0].Name != "fs.download" {
-		t.Errorf("transfers, newest first: %+v", a.Transfers)
+	if len(a.Transfers) != 2 || a.Transfers[1].Name != "fs.download" {
+		t.Errorf("transfers, newest last: %+v", a.Transfers)
 	}
 	a.Apply(Event{Name: "session.end", ConnID: "c1", SessionID: "s1"})
 	a.Apply(Event{Name: "conn.close", ConnID: "c2"})
@@ -321,15 +463,62 @@ func TestActivity(t *testing.T) {
 		t.Errorf("after the exit: %+v", a)
 	}
 
-	for range MaxTransfers + 10 {
-		a.Apply(Event{Name: "fs.upload"})
+	for i := range MaxTransfers - 2 {
+		a.Apply(Event{Name: "fs.upload", Bytes: int64(i)})
 	}
-	if len(a.Transfers) != MaxTransfers {
-		t.Errorf("%d transfers kept", len(a.Transfers))
+	if len(a.Transfers) != MaxTransfers || a.Dropped {
+		t.Errorf("%d transfers kept, some dropped: %v; want all of them", len(a.Transfers), a.Dropped)
 	}
+	a.Apply(Event{Name: "fs.remove"})
+	if n := len(a.Transfers); n != MaxTransfers || !a.Dropped || a.Transfers[n-1].Name != "fs.remove" || a.Transfers[0].Name != "fs.download" {
+		t.Errorf("one too many: %d transfers kept, some dropped: %v, from %s to %s; want the newest", n, a.Dropped, a.Transfers[0].Name, a.Transfers[n-1].Name)
+	}
+	a.Clear()
+	if len(a.Transfers) != 0 || a.Dropped {
+		t.Errorf("Clear kept %d transfers, some dropped: %v", len(a.Transfers), a.Dropped)
+	}
+	// Another log, or a shorter one: those who were connected still are.
+	a.Apply(Event{Name: "server.start", Landlock: "v5"})
+	a.Apply(Event{Name: "session.start", ConnID: "c5", SessionID: "s1", User: "alice"})
+	a.Apply(Event{Name: "server.reload", Result: "ok", RestartRequired: "server.listen"})
+	a.Apply(Event{Name: "fs.upload"})
 	a.Reset()
-	if len(a.Transfers) != 0 {
-		t.Error("Reset kept the transfers")
+	if c := a.Connected(); len(a.Transfers) != 0 || !a.Running || a.Landlock != "v5" || len(c) != 1 || c[0].User != "alice" || !slices.Equal(a.Pending, []string{"server.listen"}) {
+		t.Errorf("after Reset: %+v", a)
+	}
+}
+
+// What waits for a restart is what the last reload that succeeded named,
+// until gosftpd starts again.
+func TestActivityPending(t *testing.T) {
+	reload := func(keys string) Event {
+		return Event{Name: "server.reload", Result: "ok", RestartRequired: keys, Trigger: "disk"}
+	}
+	var a Activity
+	for _, tc := range []struct {
+		what string
+		e    Event
+		want []string
+	}{
+		{"a reload", reload("mounts.a.path,mounts.b.path"), []string{"mounts.a.path", "mounts.b.path"}},
+		{"one that failed", Event{Name: "server.reload", Result: "error", Reason: "config"}, []string{"mounts.a.path", "mounts.b.path"}},
+		{"another", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"one that says nothing waits", reload(""), nil},
+		{"another", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"a start, after one that was killed", Event{Name: "server.start"}, nil},
+		{"a reload", reload("mounts.b.path"), []string{"mounts.b.path"}},
+		{"a stop", Event{Name: "server.stop"}, nil},
+	} {
+		if a.Apply(tc.e); !slices.Equal(a.Pending, tc.want) {
+			t.Errorf("after %s: %q, want %q", tc.what, a.Pending, tc.want)
+		}
+	}
+	a.Apply(reload("mounts.b.path"))
+	if a.Reset(); len(a.Pending) != 1 {
+		t.Errorf("after the log was emptied: %q", a.Pending)
+	}
+	if a.Exited(); a.Pending != nil {
+		t.Errorf("after the exit: %q", a.Pending)
 	}
 }
 

@@ -68,10 +68,11 @@ SFTP protocol, ADR 0003), `github.com/BurntSushi/toml`, `github.com/spf13/cobra`
 
 SIGTERM, SIGINT or, with `--stop-on-stdin-eof`, the end of standard input
 stop it: `/readyz` answers 503, systemd gets `STOPPING=1` and the time the
-stop may take, the listeners close, and the connections get
-`shutdown_timeout` to finish their transfers. The hooks then get what is
-left of it, at least 5 seconds, and `server.stop` is the last event. A
-second signal stops at once.
+stop may take, the listeners close, connections that have not logged in are
+closed, and the others get `shutdown_timeout` to finish their transfers.
+The hooks then get what is left of it, at least 5 seconds, and
+`server.stop` is the last event. A second signal ends both waits at once;
+a third one ends the process.
 
 ## A connection
 

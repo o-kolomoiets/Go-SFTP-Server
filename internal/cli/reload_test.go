@@ -410,3 +410,24 @@ func TestKeepRestartOnly(t *testing.T) {
 		}
 	}
 }
+
+// files writes a tree below base: a name ending in / is a directory, any
+// other a 0600 file with its content. Directories are 0700.
+func files(t *testing.T, base string, tree map[string]string) {
+	t.Helper()
+	for name, data := range tree {
+		path := filepath.Join(base, filepath.FromSlash(name))
+		dir := path
+		if !strings.HasSuffix(name, "/") {
+			dir = filepath.Dir(path)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(name, "/") {
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

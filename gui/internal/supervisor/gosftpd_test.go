@@ -5,6 +5,7 @@
 package supervisor
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -98,13 +99,13 @@ func TestAdmin(t *testing.T) {
 	if fi, err := os.Stat(g.Layout.Dir); err != nil || fi.Mode().Perm() != 0o700 || !g.Layout.Exists() {
 		t.Fatalf("state directory: %v, %v", fi, err)
 	}
-	s, reset, err := a.Read(ctx)
+	s, byHand, err := a.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Settings{Folders: []Folder{{Name: "Inbox", Path: share}, {Name: "Photos", Path: photos, ReadOnly: true}}, Listen: []string{":2022"}, OnConflict: "rename"}
-	if !settingsEqual(s, want) || reset != nil {
-		t.Errorf("Read = %+v (reset %q), want %+v", s, reset, want)
+	if !settingsEqual(s, want) || byHand != nil {
+		t.Errorf("Read = %+v (by hand %q), want %+v", s, byHand, want)
 	}
 
 	// The first person with a password turns password logins on.
@@ -125,12 +126,15 @@ func TestAdmin(t *testing.T) {
 	if _, err := a.Remove(ctx, "keyonly"); err != nil {
 		t.Fatal(err)
 	}
-	// A name gosftpd refuses leaves password logins off.
-	if _, err := a.AddWithPassword(ctx, "Bad Name", "secret", map[string]string{"Inbox": "upload"}); err == nil {
-		t.Error("gosftpd accepted the user name \"Bad Name\"")
-	}
-	if s, _, _ := a.Read(ctx); s.PasswordLogins {
-		t.Error("password logins are on after a refused add")
+	// So does a name that gosftpd refuses, and a folder that is not
+	// shared, which it refuses once they are on.
+	for name, folder := range map[string]string{"Bad Name": "Inbox", "alice": "Nope"} {
+		if _, err := a.AddWithPassword(ctx, name, "secret", map[string]string{folder: "upload"}); err == nil {
+			t.Errorf("gosftpd accepted %q with the folder %s", name, folder)
+		}
+		if s, _, _ := a.Read(ctx); s.PasswordLogins {
+			t.Errorf("password logins are on after %q with the folder %s was refused", name, folder)
+		}
 	}
 	if _, err := a.AddWithPassword(ctx, "alice", "secret one", map[string]string{"Inbox": "upload", "Photos": "read"}); err != nil {
 		t.Fatal(err)
@@ -227,6 +231,299 @@ func TestAdmin(t *testing.T) {
 	}
 }
 
+// seen is what a window shows of a's configuration now, with the settings
+// made by hand that the person agreed to lose.
+func seen(t *testing.T, a Admin, drop ...string) *Seen {
+	t.Helper()
+	s, _, err := a.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := a.People(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Seen{Settings: s, People: ps, Drop: drop}
+}
+
+// refused fails the test unless err is a *ChangedError about what.
+func refused(t *testing.T, change string, err error, what string) {
+	t.Helper()
+	if ce, ok := errors.AsType[*ChangedError](err); !ok || !strings.Contains(ce.What, what) {
+		t.Errorf("%s = %v, want a refusal that names %q", change, err, what)
+	}
+}
+
+// readFile returns the content of the file at path.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// Settings made by hand are named, and only a change whose person agreed
+// to lose them writes the configuration without them.
+func TestSettingsByHand(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	docs := filepath.Join(filepath.Dir(share), "docs")
+	if err := os.Mkdir(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folders := []Folder{{Name: "Inbox", Path: share}, {Name: "My docs", Path: docs}}
+	if _, err := a.Write(ctx, Settings{Folders: folders}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddWithPassword(ctx, "alice", "secret one", map[string]string{"Inbox": "upload", "My docs": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	config := func() string { t.Helper(); return readFile(t, g.Layout.Config()) }
+	// By hand: a limit, a mount's own on_conflict, and another file with
+	// people.
+	edited := strings.Replace(config(), `include = ["users.d/*.toml"]`, `include = ["users.d/*.toml", "more.toml"]`, 1)
+	edited = strings.Replace(edited, "[mounts.\"My docs\"]\n", "[mounts.\"My docs\"]\non_conflict = \"reject\"\n", 1)
+	edited += "\n[limits]\nmax_connections = 5\n"
+	if err := os.WriteFile(filepath.Join(g.Layout.Dir, "more.toml"), []byte("[users.carol]\nauthorized_keys = [\""+testKey(t)+"\"]\naccess = { Inbox = \"read\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.Layout.Config(), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"include", "limits.max_connections", `mounts."My docs".on_conflict`}
+	if _, byHand, err := a.Read(ctx); err != nil || !slices.Equal(byHand, want) {
+		t.Fatalf("Read = %q, %v; want %q", byHand, err, want)
+	}
+
+	// Without agreeing to all of them, nothing is written, and nobody
+	// loses a folder.
+	_, err := a.SetFolders(ctx, folders[:1])
+	refused(t, "SetFolders", err, "include")
+	told := Admin{G: g, Seen: seen(t, a, want[:1]...)}
+	_, err = told.Change(ctx, func(s *Settings) { s.OnConflict = "version" })
+	refused(t, "Change, told of one key", err, "limits.max_connections")
+	if config() != edited || len(peopleByName(t, a)["alice"].Access) != 2 {
+		t.Error("a refused change changed something")
+	}
+	// What does not write config.toml goes on: a person with a key, and a
+	// password while password logins are on, also one that is refused.
+	if _, err := told.SetPassword(ctx, "nobody-such", "secret"); err == nil || config() != edited {
+		t.Errorf("a refused password: %v, or it changed config.toml", err)
+	}
+	if _, err := a.AddWithKey(ctx, "bob", testKey(t), map[string]string{"Inbox": "upload"}); err != nil {
+		t.Error(err)
+	}
+	if _, err := a.SetPassword(ctx, "bob", "secret two"); err != nil {
+		t.Error(err)
+	}
+	// Removing the last people with a password: they go, the settings stay,
+	// and so do password logins, for nobody.
+	if err := os.WriteFile(filepath.Join(g.Layout.Dir, "more.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told.Seen = seen(t, a, want...)
+	if _, err := told.Remove(ctx, "alice"); err != nil {
+		t.Error(err)
+	}
+	if w, err := told.Remove(ctx, "bob"); err != nil || !strings.Contains(w, "Password logins stay on") {
+		t.Errorf("Remove = %q, %v", w, err)
+	}
+	if config() != edited || len(peopleByName(t, a)) != 0 {
+		t.Error("removing people changed config.toml, or left someone")
+	}
+
+	// Agreed to all of them: the file is as the GUI writes it.
+	if _, err := told.SetFolders(ctx, folders); err != nil {
+		t.Fatal(err) // nothing changed: not written
+	}
+	if config() != edited {
+		t.Error("a change that changes nothing wrote the configuration")
+	}
+	if _, err := told.Change(ctx, func(s *Settings) { s.OnConflict = "version" }); err != nil {
+		t.Fatal(err)
+	}
+	if s, byHand, err := a.Read(ctx); err != nil || byHand != nil || s.OnConflict != "version" || strings.Contains(config(), "max_connections = 5") {
+		t.Errorf("after the change: %+v, by hand %q, %v\n%s", s, byHand, err, config())
+	}
+}
+
+// A change never undoes what was changed in the files since the window
+// read them, nor gives someone access on top of it: a folder shared by
+// hand, a person's access, another key. Taking access away always works.
+func TestChangedMeanwhile(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	docs, pics := filepath.Join(filepath.Dir(share), "docs"), filepath.Join(filepath.Dir(share), "pics")
+	for _, d := range []string{docs, pics} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := Folder{Name: "Inbox", Path: share}
+	if _, err := a.Write(ctx, Settings{Folders: []Folder{inbox}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddWithKey(ctx, "bob", testKey(t), map[string]string{"Inbox": "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	window := Admin{G: g, Seen: seen(t, a)}
+
+	// By hand: another folder, which bob may read.
+	edited := readFile(t, g.Layout.Config()) + "\n[mounts.Docs]\npath = \"" + docs + "\"\n"
+	if err := os.WriteFile(g.Layout.Config(), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetAccess(ctx, "bob", map[string]string{"Inbox": "upload", "Docs": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	bobs := filepath.Join(g.Layout.UsersDir(), "bob.toml")
+	bob := readFile(t, bobs)
+
+	read := map[string]string{"Inbox": "read"}
+	giveBob := map[string]func() (string, error){
+		"SetAccess":   func() (string, error) { return window.SetAccess(ctx, "bob", read) },
+		"SetPassword": func() (string, error) { return window.SetPassword(ctx, "bob", "secret one") },
+		"Enable":      func() (string, error) { return window.Enable(ctx, "bob") },
+	}
+	refuse := func(what string, changes map[string]func() (string, error)) {
+		t.Helper()
+		for name, change := range changes {
+			_, err := change()
+			refused(t, name, err, what)
+		}
+	}
+	refuse("The settings", giveBob)
+	refuse("The settings", map[string]func() (string, error){
+		"SetFolders": func() (string, error) {
+			return window.SetFolders(ctx, []Folder{inbox, {Name: "Pics", Path: pics}})
+		},
+		"Change":             func() (string, error) { return window.Change(ctx, func(s *Settings) { s.Listen = []string{":2200"} }) },
+		"the first password": func() (string, error) { return window.AddWithPassword(ctx, "anna", "secret one", read) },
+		"AddWithKey":         func() (string, error) { return window.AddWithKey(ctx, "anna", testKey(t), read) },
+	})
+	// The window saw both folders, but not that bob may use Docs.
+	window.Seen.Settings = seen(t, a).Settings
+	refuse("What bob may do", giveBob)
+	refuse("What bob may do", map[string]func() (string, error){
+		"removing Docs": func() (string, error) { return window.SetFolders(ctx, []Folder{inbox}) },
+	})
+	if readFile(t, g.Layout.Config()) != edited || readFile(t, bobs) != bob {
+		t.Error("a refused change changed something")
+	}
+	// The window saw what bob may do, but not until when.
+	window.Seen = seen(t, a)
+	if err := os.WriteFile(bobs, []byte(bob+"expires = 2099-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuse("How bob signs in", giveBob)
+	if _, err := window.Disable(ctx, "bob"); err != nil || peopleByName(t, a)["bob"].Status != "disabled" {
+		t.Errorf("Disable = %v", err)
+	}
+
+	window.Seen = seen(t, a)
+	if _, err := window.SetFolders(ctx, []Folder{inbox}); err != nil {
+		t.Error(err)
+	}
+	if got := peopleByName(t, a)["bob"].Access; !maps.Equal(got, map[string]string{"Inbox": "upload"}) {
+		t.Errorf("bob may use %v", got)
+	}
+	if _, err := window.Remove(ctx, "bob"); err != nil || len(peopleByName(t, a)) != 0 { // the window shows Docs too
+		t.Errorf("Remove = %v", err)
+	}
+	_, err := window.Enable(ctx, "bob")
+	if err == nil {
+		t.Error("enabled someone who is gone")
+	}
+}
+
+// Everything can be changed while a folder is missing, and gosftpd starts
+// once it is back. A folder of one directory per person is missing when
+// the directory that holds them is.
+func TestChangeMissingFolder(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	docs, homes := filepath.Join(filepath.Dir(share), "docs"), filepath.Join(filepath.Dir(share), "homes")
+	for _, d := range []string{docs, homes} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folders := []Folder{{Name: "Docs", Path: docs}, {Name: "Homes", Path: filepath.Join(homes, UserPlaceholder)}, {Name: "Inbox", Path: share}}
+	if w, err := a.Write(ctx, Settings{Folders: folders}); err != nil || strings.Contains(w, "warning: mount") {
+		t.Fatalf("%q, %v", w, err)
+	}
+	if _, err := a.AddWithKey(ctx, "bob", testKey(t), map[string]string{"Docs": "read", "Inbox": "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Validate(ctx); err != nil {
+		t.Errorf("Validate = %v", err)
+	}
+	if err := os.Rename(share, share+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	changed := g.Layout.Changed()
+	if w, err := a.SetFolders(ctx, folders[1:]); err != nil || !strings.Contains(w, share+" does not exist") {
+		t.Errorf("SetFolders = %q, %v", w, err)
+	}
+	if got := peopleByName(t, a)["bob"].Access; !maps.Equal(got, map[string]string{"Inbox": "upload"}) || !changed() {
+		t.Errorf("bob may use %v, files changed: %v", got, changed())
+	}
+	if _, err := a.AddWithPassword(ctx, "anna", "secret one", map[string]string{"Homes": "full"}); err != nil {
+		t.Error(err)
+	}
+	if err := a.Validate(ctx); err == nil || !strings.Contains(err.Error(), share+" does not exist") {
+		t.Errorf("Validate with a folder missing = %v", err)
+	}
+	if err := os.Rename(share+".gone", share); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Validate(ctx); err != nil {
+		t.Errorf("Validate with the folder back = %v", err)
+	}
+	if s, byHand, err := a.Read(ctx); err != nil || byHand != nil || !slices.Equal(s.Folders, folders[1:]) {
+		t.Errorf("Read = %+v, by hand %q, %v", s, byHand, err)
+	}
+}
+
+// CheckName takes the names gosftpd takes. A person refused leaves the
+// configuration as it was, with what was made by hand.
+func TestNames(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	if _, err := a.Write(ctx, Settings{Folders: []Folder{{Name: "Inbox", Path: share}}}); err != nil {
+		t.Fatal(err)
+	}
+	access := map[string]string{"Inbox": "upload"}
+	for i, name := range []string{
+		"anna", "7up", "a", "a_b-c.d", strings.Repeat("x", 32),
+		"Anna", "ben miller", "zoë", ".x", "_x", "-x", "x@y", "x/y", "x\ny", strings.Repeat("y", 33),
+	} {
+		_, _, err := g.run(ctx, nil, "user", "add", "--key", testKey(t), "--write", "--config", a.config(), "--access", "Inbox=upload", "--", name)
+		if own := CheckName(name); (own == nil) != (err == nil) || (i < 5) != (err == nil) {
+			t.Errorf("%q: CheckName = %v, gosftpd says %v", name, own, err)
+		}
+	}
+	edited := readFile(t, g.Layout.Config()) + "\n[limits]\nmax_connections = 5\n"
+	if err := os.WriteFile(g.Layout.Config(), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Seen = seen(t, a, "limits.max_connections")
+	for _, name := range []string{"Anna", "anna"} { // refused, and there already
+		if _, err := a.AddWithPassword(ctx, name, "secret one", access); err == nil || strings.Contains(err.Error(), "--") {
+			t.Errorf("AddWithPassword(%q) = %v", name, err)
+		}
+	}
+	if readFile(t, g.Layout.Config()) != edited {
+		t.Error("a refused person changed config.toml")
+	}
+}
+
 func peopleByName(t *testing.T, a Admin) map[string]Person {
 	t.Helper()
 	ps, err := a.People(t.Context())
@@ -310,7 +607,7 @@ func TestServe(t *testing.T) {
 		}
 		return len(a.Transfers) == 2
 	})
-	if !a.Running || a.Transfers[0].FinalPath != "/report (1).pdf" || a.Transfers[0].Conflict != "renamed" || a.Transfers[0].User != "partner" {
+	if last := a.Transfers[1]; !a.Running || last.FinalPath != "/report (1).pdf" || last.Conflict != "renamed" || last.User != "partner" || last.Mount != "Inbox" {
 		t.Errorf("activity: %+v", a)
 	}
 	if runtime.GOOS == "linux" && a.Landlock == "" {
@@ -363,6 +660,32 @@ func TestServe(t *testing.T) {
 	}
 	if _, err := s.Reload(ctx, g.Layout.AuditLog()); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("Reload after the exit: %v", err)
+	}
+}
+
+// A reload that gosftpd makes by itself does not answer the GUI's: the
+// configuration may have changed after it was read.
+func TestReloadSkipsItsOwn(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "audit.jsonl")
+	const reloads = `trap 'echo "{\"event\":\"server.reload\",\"result\":\"ok\",\"trigger\":\"disk\"}" >>"$0"
+echo "{\"event\":\"server.reload\",\"result\":\"ok\",\"disconnected\":2}" >>"$0"' HUP
+echo ready
+while :; do sleep 0.01; done`
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", reloads, log)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cmd: cmd, done: make(chan struct{})}
+	if r, err := s.Reload(t.Context(), log); err != nil || !r.OK || r.Disconnected != 2 {
+		t.Errorf("Reload = %+v, %v", r, err)
 	}
 }
 

@@ -443,15 +443,19 @@ func (e problemsError) Error() string {
 
 func (e problemsError) Unwrap() error { return e.err }
 
-// checkConfig validates c (and the filesystem with checkFS) and returns the
-// warnings.
-func checkConfig(c *config.Config, checkFS bool) ([]string, error) {
+// startPatience is how long a start waits for the disks of its mounts. A
+// network disk may have to wake up first.
+const startPatience = 30 * time.Second
+
+// checkConfig validates c, with disks also against the file system, and
+// returns the warnings.
+func checkConfig(c *config.Config, disks *config.Disks) ([]string, error) {
 	warns, err := c.Validate()
 	if err != nil {
 		return warns, configError{problemsError{c.File, err}}
 	}
-	if checkFS {
-		fsWarns, err := c.CheckFS()
+	if disks != nil {
+		fsWarns, err := c.CheckFS(disks)
 		warns = append(warns, fsWarns...)
 		if err != nil {
 			return warns, configError{problemsError{c.File, err}}
@@ -461,6 +465,8 @@ func checkConfig(c *config.Config, checkFS bool) ([]string, error) {
 }
 
 func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv func(string) string, stderr, stdout io.Writer) (err error) {
+	catchSIGPIPE()
+
 	// With --print-details, a start that fails says why on stdout too,
 	// last, with the final error; once serving has started, an error is
 	// no failed start.
@@ -500,9 +506,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		if stdin, err = stopStdin(ctx); err != nil {
 			return err
 		}
-		// The program that holds stdin's other end may hold the readers
-		// of stdout and stderr too: when it exits, they go with it.
-		catchSIGPIPE()
 	}
 	mode, modeWarns, err := selectMode(flags, o, getenv)
 	if err != nil {
@@ -524,9 +527,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 				err = errors.Join(err, rerr)
 			}
 		}()
-		// A write to a stdout or stderr whose reader has gone must not
-		// kill the process before that clean-up.
-		catchSIGPIPE()
 		modeWarns = append(modeWarns, eph.warnings...)
 	case modeAtmoz:
 		if c, atm, err = newAtmoz(flags, o, getenv); err != nil {
@@ -541,7 +541,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	if err := checkDetailsAudit(o, c); err != nil {
 		return err
 	}
-	warns, err := checkConfig(c, true)
+	warns, err := checkConfig(c, &config.Disks{Patience: startPatience})
 	if err != nil {
 		return err
 	}
@@ -631,11 +631,17 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		BansActive: srv.ActiveBans, AuditWriteErrors: al.WriteErrors, AuditFailing: al.Failing,
 		HookQueueLength: dispatcher.QueueLength,
 	})
+	disks, injected := ctx.Value(disksKey{}).(*config.Disks)
+	if !injected {
+		disks = &config.Disks{Patience: diskPatience}
+	}
 	r := &running{
 		flags: flags, opts: o, getenv: getenv, log: log, level: level, out: out, al: al, srv: srv,
 		metrics: metrics, hooks: dispatcher, c: c, mounts: mounts, tables: []*vfs.Table{mounts}, keys: keyFiles,
 		hostKeys: keys, hookSpecs: specsByName(hookSpecs), reloaded: make(chan struct{}, 1),
+		disks: disks, again: make(chan struct{}, 1),
 	}
+	r.setInUse()
 	r.pprof.Store(c.Metrics.Pprof)
 	if c.File != "" {
 		// A reload reads this file again, not the first one found then.
@@ -647,7 +653,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	defer stop()
 	if stdin != nil {
 		// End of file on stdin stops serve as the first SIGTERM does: a
-		// signal after it terminates immediately.
+		// signal after it is the second one.
 		var stopOnEOF context.CancelFunc
 		ctx, stopOnEOF = context.WithCancel(ctx)
 		defer stopOnEOF()
@@ -725,9 +731,17 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var background sync.WaitGroup
-	defer background.Wait() // after cancel
-	background.Go(func() { cleanTemp(serveCtx, r.currentMounts, log) })
+	var background sync.WaitGroup // until the stop has waited for them
+	// A disk that does not answer can hold this one up: the stop goes on
+	// without it.
+	cleaned := make(chan struct{})
+	go func() { defer close(cleaned); cleanTemp(serveCtx, r.currentMounts, log) }()
+	defer func() {
+		select {
+		case <-cleaned:
+		case <-time.After(time.Second):
+		}
+	}()
 	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, time.Minute) })
 	background.Go(func() { r.reloadLoop(serveCtx, hup) })
 	background.Go(func() { recoverAudit(serveCtx, al, auditProbeInterval) })
@@ -766,10 +780,26 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	if err := sdnotify.Stopping(); err != nil {
 		log.DebugContext(ctx, "sd_notify", "err", err)
 	}
+	srv.Drain() // now, though the stop may wait for a reload first
 	cancel()
-	stop()            // a second signal terminates immediately
-	background.Wait() // no reload runs during the shutdown
-	timeout := r.shutdownTimeout()
+	// A second signal ends the stop at once, and still in order: it closes
+	// the connections, whose cut transfers the audit log gets, and ends the
+	// hooks. A third one, should something of that hang, has its default
+	// action, which ends gosftpd as it is.
+	hurry, stopHurry := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
+	defer stopHurry()
+	stop()
+	defer context.AfterFunc(hurry, func() {
+		stopHurry()
+		dispatcher.Interrupt()
+	})()
+	// No reload runs during the shutdown, unless one hangs: with a key file
+	// on a disk that does not answer, for example, it never ends.
+	if !waitAtMost(hurry, &background, r.disks.Patience+time.Second) {
+		r.hung = true
+		log.WarnContext(ctx, "a reload has not ended, as it waits for a disk; stopping all the same")
+	}
+	timeout := r.inUse.Load().shutdownTimeout
 	// A reload can raise shutdown_timeout, while systemd's TimeoutStopSec
 	// is fixed: ask for the time this stop may take, from now, in a
 	// datagram of its own once the final value is known (ADR 0011).
@@ -781,9 +811,16 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		<-served
 	}
 	drain := time.Now()
-	sctx, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	sctx, cancelShutdown := context.WithTimeout(hurry, timeout)
 	defer cancelShutdown()
-	if err := srv.Shutdown(sctx); err != nil {
+	waiting, endWait := context.WithCancel(context.WithoutCancel(ctx))
+	err = srv.Shutdown(sctx, r.giveUp(waiting, sctx))
+	endWait()
+	switch {
+	case err == nil:
+	case hurry.Err() != nil:
+		log.InfoContext(ctx, "second signal: closed the connections that were open")
+	default:
 		log.WarnContext(ctx, "closed connections that did not finish in time")
 	}
 	// Hooks delivered during the drain; they get what is left of the
@@ -797,14 +834,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	al.Event("server.stop")
 	return serveErr
 }
-
-// hookGrace is the least time hooks get after the SFTP drain.
-const hookGrace = 5 * time.Second
-
-// stopSlack is what a stop may take beyond shutdown_timeout: hookGrace,
-// the pipes of a killed hook program, closing the audit log. The packaged
-// unit's TimeoutStopSec is the default shutdown_timeout plus this, or more.
-const stopSlack = 10 * time.Second
 
 // serverConfig returns the reloadable part of the server configuration.
 func serverConfig(c *config.Config, authn *auth.Authenticator, mounts *vfs.Table, keys hostKeys) server.Config {
@@ -1047,7 +1076,7 @@ func cleanTemp(ctx context.Context, current func() *vfs.Table, log *slog.Logger)
 	defer tick.Stop()
 	for {
 		if mounts := current(); mounts != nil {
-			if n := mounts.CleanTemp(); n > 0 {
+			if n := mounts.CleanTemp(ctx); n > 0 {
 				log.InfoContext(ctx, "removed temporary files of interrupted uploads", "count", n, "older_than", vfs.TempMaxAge)
 			}
 			_ = mounts.Close()

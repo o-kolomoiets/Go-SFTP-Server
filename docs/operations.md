@@ -33,7 +33,8 @@ binary: that takes a restart ([Upgrades](#upgrades)).
 Check first: a reload that fails changes nothing, and says so only in the
 places below. `config validate --check-fs` is stricter about mounts than a
 reload: a mount that fails its checks (a missing directory, a disk that is
-not mounted under `require_mountpoint`) is an error there, while a reload
+not mounted under `require_mountpoint`, one [that does not
+answer](#a-disk-that-does-not-answer)) is an error there, while a reload
 serves without that mount until a later reload finds it usable.
 
 `systemctl reload` succeeds even when the reload failed
@@ -122,27 +123,36 @@ On SIGTERM gosftpd:
 1. closes its listeners: new connections are refused, in a restart until
    the new process listens. `/readyz` answers `stopping`;
 2. stops reloading: a SIGHUP from now on does nothing;
-3. lets open connections finish for up to `server.shutdown_timeout` (30 s).
-   They stay open, also idle ones, and may start new transfers. When the
-   time is up it closes the rest, and the journal says "closed connections
-   that did not finish in time";
-4. gives hooks what is left of that time, at least 5 s
+3. closes the connections whose client has not logged in yet: it connects
+   again, to the new process;
+4. lets the others finish for up to `server.shutdown_timeout` (30 s). They
+   stay open, also idle ones, and may start new transfers. When the time is
+   up it closes the rest, and the journal says "closed connections that did
+   not finish in time";
+5. gives hooks what is left of that time, at least 5 s
    ([hooks.md](hooks.md#shutdown)), and writes `server.stop`.
 
-So a stop with clients connected takes the whole `shutdown_timeout`. The
-unit allows 45 s (`TimeoutStopSec=`); gosftpd asks systemd for
-`shutdown_timeout` + 10 s when it stops (`EXTEND_TIMEOUT_USEC`), so a larger
-`shutdown_timeout` needs no change to the unit. `KillMode=mixed` sends
-SIGTERM to gosftpd only; running exec hooks are killed once it has exited.
+So a stop with clients that stay connected takes the whole
+`shutdown_timeout`. The unit allows 45 s (`TimeoutStopSec=`); gosftpd asks
+systemd for `shutdown_timeout` + 10 s when it stops (`EXTEND_TIMEOUT_USEC`),
+so a larger `shutdown_timeout` needs no change to the unit.
+`KillMode=mixed` sends SIGTERM to gosftpd only; running exec hooks are
+killed once it has exited.
 
-A second SIGTERM during the drain ends gosftpd at once, and so does
-systemd's SIGKILL when the stop takes too long. Then there is no
-`server.stop` event, and no `fs.upload` event for the transfers that were
-running.
+A disk that does not answer can add 11 seconds to that, and one that is
+slow to store the uploads that have arrived up to a minute ([A disk that
+does not answer](#a-disk-that-does-not-answer)). gosftpd asks systemd for
+that time too.
+
+A second SIGTERM ends the wait: gosftpd closes the connections at once, as
+at the end of `shutdown_timeout`, ends running hooks and writes
+`server.stop`. A third one, or systemd's SIGKILL when the stop takes too
+long, ends it as it is: then there is no `server.stop` event, and no
+`fs.upload` event for the transfers that were running.
 
 What an interrupted upload leaves:
 
-| Upload | Closed at the end of the drain | Ended by a second SIGTERM or a SIGKILL |
+| Upload | Closed at the end of the drain, or by a second SIGTERM | Ended by a third SIGTERM or a SIGKILL |
 |---|---|---|
 | Written in place (the default) | The data received so far, under the name the upload got; `fs.upload` with `result` `aborted` and `bytes`. | The same data, without an `fs.upload` event. |
 | Through a temporary file (`atomic_uploads`, a conflict under `on_conflict = "version"`) | Nothing: the temporary file is removed, and the name keeps what it had. | A hidden `.gosftpd-*.part` file. gosftpd removes it once it is 24 hours old; it looks at start and every 6 hours. |
@@ -517,6 +527,67 @@ behaves differently; see
   the start ([install.md](install.md#a-data-disk-mounted-later)).
 - On a small disk, mind `min_free_space` (1 GiB by default): with less
   free space, every upload is refused.
+
+## A disk that does not answer
+
+A network disk whose server is gone (NFS with its default `hard` option),
+or a disk that fails, does not give an error: every call that looks at it
+waits, for minutes or for ever, and nothing can end it. gosftpd does not
+let such a disk hold up the rest:
+
+- **Transfers and listings** on it hang until it answers again; other
+  sessions go on. A connection that waits for the disk keeps its place in
+  `max_connections` and `max_connections_per_ip`, also once its client has
+  gone, so a client that tries again and again is refused in the end, for
+  every mount. What a client has asked for is carried out when the disk
+  answers, also if you have disabled the user meanwhile.
+- **A reload** waits 5 seconds for the disks of all mounts together. A
+  mount whose disk is silent then stays as it was, with its new settings,
+  and the log says "mounts.NAME.path: PATH does not answer; the mount stays
+  as it was". One that the reload adds or moves to such a disk is left out
+  ("mount unavailable"; it counts in `gosftpd_mounts_unavailable`).
+  Everything else applies: a user you disable is out, also while the disk
+  hangs. Until the disk answers, the checks that need to look at it (that no
+  key or configuration file lies in the mount) go by its path alone.
+- **When the disk answers**, gosftpd reads its configuration again by
+  itself, as after SIGHUP, and looks at the mount: "a disk that did not
+  answer does now; reading the configuration again". The `server.reload`
+  event of such a reload has `trigger` `disk`. A disk that works but needs
+  longer than 5 seconds gets up to 15 from then on.
+- **A stop** waits `shutdown_timeout` as always, closes the connections, and
+  waits until what they were doing has ended: a slow disk may still be
+  storing an upload that has arrived. It does so for a minute at most, and
+  only while every disk answers, or one that does is storing uploads. The
+  connections that are left then have no `session.end` or `fs.upload` event,
+  and the log says "closed connections wait for a disk that does not answer;
+  stopping without them". The process ends all the same, unless the kernel
+  does not let it: a call in an uninterruptible wait (state `D` in `ps`)
+  keeps it, also after SIGKILL, until the disk answers.
+- **A start** and `config validate --check-fs` wait 30 seconds, then fail
+  with "mounts.NAME.path: PATH does not answer: its disk hangs, or the
+  server that has it is gone" and exit status 2. To start without the
+  disk, take its mount out of the configuration.
+
+This holds for the directories of mounts. gosftpd cannot do without its own
+files: keep the configuration, the host keys, the files with keys, CAs and
+secrets, and the audit log on a local disk. When one of them is on a disk
+that does not answer, a reload waits for it, and so does every later one.
+A stop goes on without that reload after 6 seconds ("a reload has not ended,
+as it waits for a disk; stopping all the same").
+
+Get the disk back, or give it up:
+
+```sh
+sudo umount -f -l PATH
+sudo systemctl reload gosftpd
+```
+
+`-f` ends what waits for the disk, with an error, on NFS, SMB and FUSE; on
+other file systems it goes on waiting until you restart gosftpd. `-l`
+detaches the disk although gosftpd has it open. The path then names the
+directory below the disk. gosftpd serves that one, unless the mount has
+`require_mountpoint = true`; under Landlock it leaves the mount out until a
+restart. When the disk is mounted again, restart gosftpd.
 
 ## Memory and the garbage collector
 

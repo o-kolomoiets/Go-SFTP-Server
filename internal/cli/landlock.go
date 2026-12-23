@@ -82,8 +82,10 @@ type landlockReload struct {
 // keeps the running one; exec hooks are left out. A trusted file that is
 // not covered fails when it is read, as an unreadable file does, and its
 // key is listed; an include or the revocation list fails the reload when
-// it is read, so they are not. r.mu is held.
-func (r *running) checkLandlock(ctx context.Context, c *config.Config) landlockReload {
+// it is read, so they are not. A mount at one of the paths silent, whose
+// disk does not answer, is not checked: it keeps the directory it has open,
+// and gets no more rights than it has, or is left out. r.mu is held.
+func (r *running) checkLandlock(ctx context.Context, c *config.Config, silent []string) landlockReload {
 	var out landlockReload
 	rs := r.ruleset
 	if rs == nil {
@@ -100,9 +102,19 @@ func (r *running) checkLandlock(ctx context.Context, c *config.Config) landlockR
 	mounts := map[string]string{} // by the key of their use
 	for name, m := range c.Mounts {
 		mounts[sandbox.MountUse(name, m).Key] = name
+		// What the rules cover cannot be looked up now: a mount whose disk
+		// does not answer gets no more rights than it has until it does.
+		if old := r.c.Mounts[name]; old != nil && slices.Contains(silent, m.Path) && filepath.Clean(old.Path) == filepath.Clean(m.Path) {
+			m.ReadOnly = m.ReadOnly || old.ReadOnly
+			m.Create = m.Create && old.Create
+		}
 	}
+	uses := slices.DeleteFunc(sandbox.Uses(c), func(u sandbox.Use) bool {
+		name, ok := mounts[u.Key]
+		return ok && slices.Contains(silent, c.Mounts[name].Path)
+	})
 	auditUncovered := false
-	for _, f := range rs.Check(sandbox.Uses(c)) {
+	for _, f := range rs.Check(uses) {
 		if name, ok := mounts[f.Key]; ok {
 			r.checkMount(c, name, f, restart, warn, &out)
 			continue

@@ -71,10 +71,13 @@ func watchStdin(ctx context.Context, stdin io.Reader, log *slog.Logger, stop con
 
 // catchSIGPIPE makes a write to a stdout or stderr whose reader has gone
 // fail with EPIPE: SIGPIPE, which it raises, would otherwise kill the
-// process (Go's default for fd 1 and 2) before the drain, server.stop and
-// any clean-up. Caught, not ignored, which the processes gosftpd starts
-// (the Landlock probe, exec hooks) would inherit; never stopped, as the
-// drain and the clean-up come last.
+// process (Go's default for fd 1 and 2), with everyone's connections and
+// before the drain, server.stop and any clean-up. An audit log on stdout
+// then fails, and the server with it as audit.on_error says; the reader of
+// a program such as gosftpd-gui goes when that program does. Caught, not
+// ignored, which the processes gosftpd starts (the Landlock probe, exec
+// hooks) would inherit; never stopped, as the drain and the clean-up come
+// last.
 func catchSIGPIPE() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 }
