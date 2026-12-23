@@ -109,7 +109,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       # The tag as the version, as GoReleaser takes it
       # (GORELEASER_CURRENT_TAG): the gosftpd in each package is dist's.
       - name: make gui-packages, and the SBOMs
@@ -167,7 +167,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       - name: Xcode 26
         run: .github/scripts/xcode.sh
       # The tag as the version, as for the Linux packages.
@@ -339,7 +339,7 @@ jobs:
           cosign-release: v3.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       # BuildKit pinned by digest: the default builder image is a floating
       # tag, and this container builds and pushes the image that is signed.
       # No QEMU: the Dockerfile has no RUN.

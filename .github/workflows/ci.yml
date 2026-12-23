@@ -328,7 +328,7 @@ jobs:
       # syft writes the SBOMs, as in release.yml.
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.7
@@ -873,7 +873,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       - name: make gui-packages, and the SBOMs
         env:
           COPY: ${{ matrix.copy }}
@@ -955,7 +955,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       - name: Xcode 26
         run: .github/scripts/xcode.sh
       - name: make gui-macos
