@@ -351,7 +351,7 @@ went to another file (a copy, or a temporary file under `version`): the end
 of the new file does not belong to the old one. Nor does a file count that
 is not whole up to its size: a program that writes here and there, such as
 one on sshfs, may have left gaps in it when a write failed or its connection
-broke. gosftpd leaves such a file as it is.
+broke.
 
 Every other file is refused ("only your own unfinished uploads can be
 resumed"). Users are told apart by their names: where one key works under
@@ -380,6 +380,12 @@ this unfinished upload was damaged and is cut off now; resume it again");
 the next one goes on from there. What the file had before that upload is
 never cut. What a crash can leave all the same is in
 [operations.md](operations.md#stop-restart-and-interrupted-uploads).
+
+A program that writes the parts of a file side by side, such as a downloader
+on sshfs, may go on later with the parts that are missing. gosftpd leaves its
+file as it is, but cannot always tell it from an upload in order: when a
+write fails, up to 20 MiB behind the first missing byte may be cut. Let such
+a program start over after a full disk.
 
 `append-only` is for users who add to the end of a file day after day, such
 as a log.

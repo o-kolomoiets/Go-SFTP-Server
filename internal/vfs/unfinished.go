@@ -119,11 +119,8 @@ func (h *WriteHandle) wrote(n int) {
 }
 
 // markRunning marks the file of an upload that is still running; h.marking
-// is held. When much lies above its first gap, or the gap is where it was
-// the last time, no write is about to fill it: the client writes here and
-// there. Nobody may append to what a crash leaves of that, which would also
-// cut it at one of its gaps, nor to a file in which bytes were not replaced
-// as the client asked.
+// is held. When its first gap is where it was the last time, no write is
+// about to fill it: the client writes here and there, see inOrder.
 func (h *WriteHandle) markRunning() {
 	size, whole, _ := h.there.ends()
 	gap := int64(-1)
@@ -132,7 +129,7 @@ func (h *WriteHandle) markRunning() {
 	}
 	stuck := gap >= 0 && gap == h.gapThen
 	h.gapThen = gap
-	if _, reach := h.there.overtook(); stuck || reach > maxSpread || h.lost.Load() < whole {
+	if stuck || !h.inOrder() {
 		h.unmark()
 	} else if fi, err := h.f.Stat(); err == nil {
 		h.mark(mark{user: h.s.user, size: -1, at: fi.ModTime(), from: h.openSize.Load()})
@@ -174,10 +171,24 @@ func (h *WriteHandle) unmark() {
 	}
 }
 
-// unmarkNow takes the mark of an upload that is still running off its file,
-// for the reasons that markRunning has not to set one: gosftpd may be killed
-// before the mark is due again.
-func (h *WriteHandle) unmarkNow() {
+// inOrder reports whether the file is what a client can have left so far
+// that sends it from its beginning to its end: it does not go on far above
+// its first gap, and no bytes are lost in front of that, which the client
+// must have sent again. After a crash nobody may append to any other file:
+// that would cut it at one of its gaps, or leave in it what was not replaced
+// as the client asked.
+func (h *WriteHandle) inOrder() bool {
+	size, whole, _ := h.there.ends()
+	return size-whole <= maxSpread && h.lost.Load() >= whole
+}
+
+// checkOrder takes the mark of an upload that is still running off a file
+// that is not inOrder any more: gosftpd may be killed before a write comes
+// to mark the file again.
+func (h *WriteHandle) checkOrder() {
+	if h.inOrder() {
+		return
+	}
 	h.marking.Lock()
 	defer h.marking.Unlock()
 	if h.markDue.Load() != markNever {
@@ -213,15 +224,11 @@ func (s *Session) passOver(v *view, rel string) {
 	s.uploadedAgain(v, rel, true)
 }
 
-// A client that sends a file from its beginning to its end waits for the
-// answers to some writes at a time, OpenSSH for 64 of up to 255 KiB each,
-// paramiko for 100 of 32 KiB. On a busy machine nearly all of them overtake
-// one now and then, and land above it. More is taken for the work of a client
-// that writes here and there.
-const (
-	maxOvertaking = 128
-	maxSpread     = 16 << 20
-)
+// maxSpread is more than a client that sends a file from its beginning to
+// its end has on the way at a time, and so more than can lie above a write
+// that did not get into the file: OpenSSH sends up to 65 writes of 255 KiB
+// before it waits for an answer, PuTTY hundreds of 4 KiB.
+const maxSpread = 20 << 20
 
 // gapRange is how far back from the end of a file a crash can have left a
 // gap. One further back is part of the file, and so is one that the upload
@@ -239,9 +246,7 @@ func (h *WriteHandle) lose(off int64) {
 		return
 	}
 	storeMin(&h.lost, off)
-	if _, whole, _ := h.there.ends(); off < whole {
-		h.unmarkNow() // they were sent again: the file looks whole and is not
-	}
+	h.checkOrder()
 }
 
 // lostBy returns why bytes are missing in the file.
@@ -260,21 +265,20 @@ func (h *WriteHandle) lostBy() error {
 // missing: writes that ran at the same time as one that did not get into
 // the file may have landed above it. Nothing in front of the gap is cut,
 // and nothing at all unless it is a lost write that left the gap and no more
-// lies above it than may have overtaken that write: a client that writes
-// here and there, such as a program on sshfs, may remember what the server
-// took, and send only what is missing later. Nobody may continue a file that
-// keeps its gap, nor one in which bytes were not replaced as the client
-// asked, or that somebody else changed meanwhile.
+// than maxSpread lies above it: a client that writes here and there, such as
+// a program on sshfs, may remember what the server took, and send only what
+// is missing later. Nobody may continue a file that keeps its gap, nor one
+// in which bytes were not replaced as the client asked, or that somebody
+// else changed meanwhile.
 func (h *WriteHandle) endWhole() {
 	size, whole, last := h.there.ends()
-	writes, reach := h.there.overtook()
 	lost := h.lost.Load()
 	fi, err := h.f.Stat()
 	switch {
 	case err != nil || fi.Size() < size || fi.Size() > max(size, last) || lost < whole:
 	case fi.Size() == whole:
 		return
-	case lost == whole && writes <= maxOvertaking && reach <= maxSpread && h.f.Truncate(whole) == nil:
+	case lost == whole && last-whole <= maxSpread && h.f.Truncate(whole) == nil:
 		return
 	}
 	h.broken.Store(true)

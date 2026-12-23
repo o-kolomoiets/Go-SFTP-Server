@@ -99,15 +99,15 @@ succeeded.
   on a full disk.
 - When such an upload ends, its file is cut where its first gap begins, so
   that a resume goes on there. What lies in front of the gap is never cut.
-- A file keeps its gap, and nobody may continue it, when what lies above may
-  be more than the writes that ran at the same time. That is so when the gap
-  is not where a write was lost: the client writes here and there, such as a
-  program on sshfs, and may fill it later. It is also so when more than 128
-  writes or 16 MiB lie above the gap. A client that sends the file in order
-  waits for the answers to fewer writes at a time (OpenSSH for 64, paramiko
-  for 100), and on a busy machine nearly all of them can overtake one. Nor may
-  anybody continue a file whose size somebody else changed meanwhile, or in
-  which bytes that the client sent again, such as a header, were lost.
+- A file keeps its gap when what lies above may be more than the writes that
+  were on their way at the same time. That is so when the gap is not where a
+  write was lost: the client writes here and there, such as a program on
+  sshfs, and may fill it later. It is also so when the file goes on more than
+  20 MiB above the gap: OpenSSH has up to 65 writes of 255 KiB on the way,
+  PuTTY some 600 of 4 KiB, and on a busy machine nearly all of them can
+  overtake one. Nobody may continue such a file under `own`, nor one whose
+  size somebody else changed meanwhile, or in which bytes that the client sent
+  again, such as a header, were lost.
 - After a crash nobody could cut the file. The first resume looks for a gap
   (`SEEK_HOLE`) in the last 64 MiB, and not below the size that the file had
   when the upload began: gaps there are the file's own, as in a sparse file
@@ -116,12 +116,13 @@ succeeded.
   unfinished upload was damaged and is cut off now; resume it again": the
   client has already asked for the size and would write from there. Users who
   may replace the file get the same when they append to somebody else's piece.
-- An upload loses its mark when more than 16 MiB lie above its first gap, or
-  when the gap is at the same place at two marks in a row: it comes from a
-  client that writes here and there. After a crash nobody cuts such a file or
-  appends to it. It gets a mark again once the gap is filled. An upload also
-  loses its mark when bytes were lost that the client sent again: the file
-  looks whole then, and is not.
+- An upload loses its mark when its file goes on more than 20 MiB above the
+  first gap, or when the gap begins at the same place at two marks in a row:
+  it comes from a client that writes here and there, or that sets the size of
+  a file before it sends it. After a crash nobody cuts such a file or, under
+  `own`, appends to it. It gets a mark again once neither is so. An upload
+  also loses its mark when bytes were lost that the client sent again: the
+  file looks whole then, and is not.
 
 A resumed upload is the user's own again when it is closed, also after an
 hour or a restart: it may then be renamed under the `upload` preset, and
@@ -147,6 +148,13 @@ hooks hear of it (ADR 0010).
 - **Writing down where the gaps are** in the mark, so that a resume cuts a
   file exactly there after a crash. A mark is up to 10 seconds old, and the
   gap is in what was written last.
+- **Leaving the gap in the file and cutting at the resume**, because only then
+  the client shows what it is: it goes on at the end, or it fills the gap. The
+  first resume after every full disk would be refused, and PuTTY and WinSCP
+  resume with plain writes, which gosftpd does not look at when the user may
+  replace files.
+- **Counting the writes above the gap**, to spare programs that write small
+  files here and there. PuTTY has more writes on the way than those.
 - **Cutting a file where the first lost write began**, whatever it was. It
   needs no record of what is there, but one lost header would have emptied a
   file that had arrived whole.
@@ -185,19 +193,21 @@ hooks hear of it (ADR 0010).
   larger") and does not resume. Its mark, which still has a time, tells: send
   the file again, or compare checksums.
 - A gap goes unnoticed when a power cut lost more than 64 MiB of what was
-  written last, when the missing write was smaller than a block of the file
+  written last, when the missing write covered no whole block of the file
   system (usually 4 KiB, on ZFS 128 KiB or more), and on a file system that
   cannot tell where gaps are. Compare checksums after a power cut.
 - Users who may replace files can continue a piece that is not looked at: one
-  that has no mark, because its upload ran for less than 10 seconds, or with a
-  client that opens it without APPEND (`curl -C -`, sshfs). So can everyone
-  under `append-only` with the pieces of others. The gap a crash left there
-  stays, as before.
+  that has no mark, because its upload ran for less than 10 seconds or kept
+  its gap, or with a client that opens it without APPEND (`curl -C -`, PuTTY,
+  sshfs). So can everyone under `append-only` with the pieces of others. The
+  gap there stays, as before.
 - **A client that writes here and there can lose a little of what the server
-  took**, because it cannot be told from one that sends the file in order: up
-  to 128 writes above a gap, when the very write that begins at the gap fails
-  and the upload ends; and after a crash, when the user resumes the file, up
-  to 16 MiB above a gap that was less than 20 seconds old.
+  took**, because it cannot be told from one that sends the file in order:
+  what lies above a gap, up to 20 MiB. That happens when the very write that
+  begins at the gap fails and the upload ends. It also happens after a crash,
+  when the user resumes the file and the client had made the gap, or gone on
+  filling it, in the last 20 seconds in which it wrote. A program that sends
+  the parts of a file side by side to a disk that gets full should start over.
 - An upload that writes over an old file in place and breaks off leaves the
   new bytes in front of the old file's end. A resume appends to that end.
   OpenSSH's `sftp` empties the file first, and `scp` once it has sent

@@ -168,9 +168,8 @@ func (h *WriteHandle) write(p []byte, off int64) (int, error) {
 	h.sizing.RLock()
 	defer h.sizing.RUnlock()
 	n, err := h.f.WriteAt(p, off)
-	if h.there.wrote(off, int64(n)) > maxSpread {
-		h.unmarkNow()
-	}
+	h.there.wrote(off, int64(n))
+	h.checkOrder()
 	if err != nil {
 		h.there.failed(off + int64(len(p)))
 		h.failed.Store(true)
@@ -215,6 +214,7 @@ func (h *WriteHandle) resize(size int64) error {
 		return err
 	}
 	h.truncated(size)
+	h.checkOrder()
 	return nil
 }
 

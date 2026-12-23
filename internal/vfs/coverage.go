@@ -21,10 +21,7 @@ type coverage struct {
 	tried int64  // how far the writes that failed would have come; see failed
 }
 
-type span struct {
-	from, to int64
-	writes   int // how many writes brought it
-}
+type span struct{ from, to int64 }
 
 // maxSpans is more than the writes of a client that sends a file from its
 // beginning to its end can leave above a gap, as only a few run at a time.
@@ -39,21 +36,20 @@ func (c *coverage) opened(size int64) {
 	c.size, c.whole = size, size
 }
 
-// wrote adds the n bytes that a write brought at off. It returns how far
-// above the first gap there are bytes now, see reach.
-func (c *coverage) wrote(off, n int64) (reach int64) {
+// wrote adds n bytes at off.
+func (c *coverage) wrote(off, n int64) {
 	if n <= 0 {
-		return 0
+		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	w := span{off, off + n, 1}
+	w := span{off, off + n}
 	c.size = max(c.size, w.to)
 	// w takes in the spans i to j-1, which it touches.
 	i, _ := slices.BinarySearchFunc(c.above, w.from, func(s span, from int64) int { return cmp.Compare(s.to, from) })
 	j := i
 	for ; j < len(c.above) && c.above[j].from <= w.to; j++ {
-		w = span{min(w.from, c.above[j].from), max(w.to, c.above[j].to), w.writes + c.above[j].writes}
+		w = span{min(w.from, c.above[j].from), max(w.to, c.above[j].to)}
 	}
 	switch {
 	case w.from <= c.whole:
@@ -65,32 +61,6 @@ func (c *coverage) wrote(off, n int64) (reach int64) {
 	default:
 		c.above = slices.Replace(c.above, i, j, w)
 	}
-	return c.reach()
-}
-
-// reach returns how far above the first gap there are bytes that a write
-// brought, 0 when there are none there, or math.MaxInt64 when that is not
-// known; c.mu is held.
-func (c *coverage) reach() int64 {
-	n := len(c.above)
-	switch {
-	case c.many:
-		return math.MaxInt64
-	case n == 0:
-		return 0
-	}
-	return c.above[n-1].to - c.whole
-}
-
-// overtook returns how many writes brought bytes above the first gap, and
-// how far above it they reach.
-func (c *coverage) overtook() (writes int, reach int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range c.above {
-		writes += s.writes
-	}
-	return writes, c.reach()
 }
 
 // failed adds a write up to end that failed. Its first bytes may be there

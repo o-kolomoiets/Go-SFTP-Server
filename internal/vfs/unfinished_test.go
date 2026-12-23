@@ -959,6 +959,8 @@ func TestMarkGoesAtOnce(t *testing.T) {
 			_, err := h.WriteAt([]byte("x"), 4+maxSpread)
 			return err
 		}, false},
+		{"a size set above the last byte", func(h *WriteHandle) error { return h.truncate(4 + maxSpread) }, true},
+		{"a size set far above the last byte", func(h *WriteHandle) error { return h.truncate(4 + maxSpread + 1) }, false},
 		{"a write that failed", func(h *WriteHandle) error {
 			if failWrite(t, h, "5678", 4, 2) == nil {
 				return errors.New("it succeeded")
@@ -970,6 +972,23 @@ func TestMarkGoesAtOnce(t *testing.T) {
 				return errors.New("it succeeded")
 			}
 			return nil
+		}, false},
+		{"bytes sent again that were lost above a gap", func(h *WriteHandle) error {
+			_, err := h.WriteAt([]byte("9abc"), 8)
+			if err == nil && failWrite(t, h, "9ABC", 8, 0) == nil {
+				return errors.New("it succeeded")
+			}
+			return err
+		}, true},
+		{"bytes sent again that were lost above a gap, which is filled then", func(h *WriteHandle) error {
+			_, err := h.WriteAt([]byte("9abc"), 8)
+			if err == nil && failWrite(t, h, "9ABC", 8, 0) == nil {
+				return errors.New("it succeeded")
+			}
+			if err == nil {
+				_, err = h.WriteAt([]byte("5678"), 4)
+			}
+			return err
 		}, false},
 	} {
 		dir := t.TempDir()
@@ -1481,14 +1500,15 @@ func failWrite(t *testing.T, h *WriteHandle, data string, off int64, landed int)
 	return err
 }
 
-// A client that writes here and there, as sshfs does, may have written more
-// above a write that failed than can have overtaken it: its file stays as it
-// is, but nobody may append to one with a gap.
+// What lies above a write that failed is cut off when a client that sends the
+// file in order can have had it on the way. A client that writes here and
+// there, as sshfs does, may have written further up: its file stays as it is,
+// but nobody may append to one with a gap.
 func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
 	t.Parallel()
-	many := func(n int64) (offs []int64) { // side by side, but not in order
+	every := func(n, step int64) (offs []int64) { // n writes from 4 on
 		for i := range n {
-			offs = append(offs, 4+4*(i*2%n+(1-n%2)*(i*2/n)))
+			offs = append(offs, 4+step*i)
 		}
 		return offs
 	}
@@ -1499,8 +1519,9 @@ func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
 	}{
 		{"one write as far above as it may", []int64{maxSpread - 4}, false},
 		{"one write too far above", []int64{4, maxSpread - 3}, true},
-		{"as many writes as may overtake it", many(maxOvertaking), false},
-		{"one write too many", many(maxOvertaking + 1), true},
+		{"as many writes as PuTTY has on the way", every(600, 4), false},
+		{"writes with as many gaps between them as are known", every(maxSpans, 8), false},
+		{"writes with more gaps between them", every(maxSpans+1, 8), true},
 	} {
 		dir := t.TempDir()
 		s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
@@ -1548,18 +1569,16 @@ func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
 }
 
 // A program may remember which parts of a file the server took, and send only
-// the others once there is room again. What the server took is still there.
+// the others once there is room again. What the server took is still there,
+// unless the write that failed is the one into the first gap, and all of it
+// lies less than maxSpread above that.
 func TestUploadInParts(t *testing.T) {
 	t.Parallel()
-	const parts = 2 * maxOvertaking
+	const parts, apart = 24, 1 << 20 // the last one is more than maxSpread above the first
 	part := func(i int) string { return fmt.Sprintf("%04d", i) }
-	var whole strings.Builder
 	var fromSecond []int
-	for i := range parts {
-		whole.WriteString(part(i))
-		if i > 0 {
-			fromSecond = append(fromSecond, i)
-		}
+	for i := 1; i < parts; i++ {
+		fromSecond = append(fromSecond, i)
 	}
 	for _, tt := range []struct {
 		name  string
@@ -1580,12 +1599,12 @@ func TestUploadInParts(t *testing.T) {
 			}
 			took := map[int]bool{}
 			for _, i := range tt.first {
-				if _, err := h.WriteAt([]byte(part(i)), int64(4*i)); err != nil {
+				if _, err := h.WriteAt([]byte(part(i)), int64(apart*i)); err != nil {
 					t.Fatal(err)
 				}
 				took[i] = true
 			}
-			if failWrite(t, h, part(tt.lost), int64(4*tt.lost), 0) == nil {
+			if failWrite(t, h, part(tt.lost), int64(apart*tt.lost), 0) == nil {
 				t.Fatal("the write succeeded")
 			}
 			if err := h.Close(false); err != nil {
@@ -1598,16 +1617,24 @@ func TestUploadInParts(t *testing.T) {
 				if took[i] {
 					continue
 				}
-				if _, err := h.WriteAt([]byte(part(i)), int64(4*i)); err != nil {
+				if _, err := h.WriteAt([]byte(part(i)), int64(apart*i)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := h.Close(false); err != nil {
 				t.Fatal(err)
 			}
-			if got := readFile(t, filepath.Join(dir, "a.bin")); got != whole.String() {
-				t.Errorf("%s, %s: the file is %q", policy, tt.name, got)
+			f, err := os.Open(filepath.Join(dir, "a.bin"))
+			if err != nil {
+				t.Fatal(err)
 			}
+			for i := range parts {
+				got := make([]byte, 4)
+				if _, err := f.ReadAt(got, int64(apart*i)); err != nil || string(got) != part(i) {
+					t.Errorf("%s, %s: part %d is %q, %v", policy, tt.name, i, got, err)
+				}
+			}
+			_ = f.Close()
 		}
 	}
 }
@@ -2024,7 +2051,7 @@ func TestMarkAfterTheEnd(t *testing.T) {
 		t.Errorf("marked as %+v", got)
 	}
 	h.ended(false)
-	h.unmarkNow() // as a write does that finds a gap
+	h.lose(0) // a write that comes late, and finds that the file is not in order
 	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{user: "alice", size: 3}) {
 		t.Errorf("marked as %q once the upload has ended", got)
 	}
