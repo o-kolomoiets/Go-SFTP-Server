@@ -49,6 +49,10 @@ func (a *App) AddPerson(ctx context.Context, p NewPerson, access map[string]stri
 		return Change{}, fmt.Errorf("give %s a password or their public key", p.Name)
 	case p.Password != "" && p.Key != "":
 		return Change{}, fmt.Errorf("give %s a password or a public key, not both", p.Name)
+	case p.Key != "":
+		if err := supervisor.CheckKey(p.Key); err != nil {
+			return Change{}, err
+		}
 	}
 	return a.change(ctx, func(ctx context.Context) (string, error) {
 		if p.Password != "" {
@@ -92,6 +96,12 @@ func (a *App) SetFolders(ctx context.Context, folders []supervisor.Folder) (Chan
 	return a.change(ctx, func(ctx context.Context) (string, error) { return a.admin().SetFolders(ctx, folders) })
 }
 
+// Recheck changes nothing: while sharing, gosftpd reads its configuration
+// again, and with it shares a folder that was missing and is back.
+func (a *App) Recheck(ctx context.Context) (Change, error) {
+	return a.change(ctx, func(context.Context) (string, error) { return "", nil })
+}
+
 // OnConflict values: what an upload to an existing file does.
 var OnConflict = []string{"rename", "reject", "overwrite", "version"}
 
@@ -108,18 +118,23 @@ func (a *App) SetOnConflict(ctx context.Context, v string) (Change, error) {
 
 // change runs one change of the configuration, then, while sharing, the
 // reload that applies it. Changes run one at a time. A change that fails
-// half-way may have written part of itself (Remove removes the person,
-// then fails to turn password logins off): gosftpd reads the file all
-// the same, so that it serves what the file says, and the error is
-// returned with what the reload did.
+// half-way may have written part of itself (SetFolders takes a folder
+// from the people, then init refuses the rest): gosftpd reads the file
+// all the same, so that it serves what the file says, and the error is
+// returned with what the reload did. One that failed before it wrote
+// anything needs no reload.
 func (a *App) change(ctx context.Context, run func(context.Context) (string, error)) (Change, error) {
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	a.mu.Lock()
 	mark := a.logSeq
 	a.mu.Unlock()
+	changed := a.G.Layout.Changed()
 	w, runErr := run(ctx)
 	c := Change{Warnings: w}
+	if runErr != nil && !changed() {
+		return c, runErr
+	}
 	a.mu.Lock()
 	srv, stopping := a.srv, a.stopping
 	a.mu.Unlock()
@@ -136,7 +151,13 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	c.Reloaded = r.OK
 	c.RestartRequired = r.RestartRequired
 	c.Disconnected = r.Disconnected
-	if !r.OK {
+	if r.OK {
+		// What still holds of the configuration's warnings, this reload
+		// logged again.
+		a.mu.Lock()
+		a.logTail = slices.DeleteFunc(a.logTail, func(e logEntry) bool { return e.state && e.seq <= mark })
+		a.mu.Unlock()
+	} else {
 		c.ReloadFailed = r.Reason
 		c.ReloadDetail = a.logSince(ctx, mark)
 	}

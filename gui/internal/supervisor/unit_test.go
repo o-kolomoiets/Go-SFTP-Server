@@ -111,6 +111,77 @@ func TestPasswords(t *testing.T) {
 	}
 }
 
+func TestCheckKey(t *testing.T) {
+	for _, k := range []string{
+		"ssh-ed25519 AAAA",
+		"ssh-rsa AAAAB3Nza bob@laptop",
+		"ecdsa-sha2-nistp256 AAAA bob",
+		"sk-ssh-ed25519@openssh.com AAAA",
+		`restrict,from="192.0.2.0/24" ssh-ed25519 AAAA bob`,
+	} {
+		if err := CheckKey(k); err != nil {
+			t.Errorf("CheckKey(%q) = %v", k, err)
+		}
+	}
+	const secret = "c2VjcmV0"
+	for _, tc := range []struct{ key, want string }{
+		{"", "is empty"},
+		{"-----BEGIN OPENSSH PRIVATE KEY-----\n" + secret + "\n-----END OPENSSH PRIVATE KEY-----", "private key"},
+		{"-----BEGIN RSA PRIVATE KEY----- " + secret, "private key"}, // line breaks pasted as spaces
+		{"b3BlbnNzaC1rZXktdjEAAAAA" + secret, "private key"},
+		{"PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\n" + secret, "private key"},
+		{"---- BEGIN SSH2 PUBLIC KEY ----\n" + secret, "another format"},
+		{"ssh-ed25519 AAAA\nssh-ed25519 " + secret, "line break"},
+		{secret, "not a public key"},
+		{"/home/bob/.ssh/" + secret + ".pub", "not a public key"},
+	} {
+		if err := CheckKey(tc.key); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+			t.Errorf("CheckKey(%q) = %v, want %q and nothing of the key", tc.key, err, tc.want)
+		}
+	}
+}
+
+func TestSetByHand(t *testing.T) {
+	l := Layout{Dir: "/state"}
+	gui := func() Shown { // as the GUI writes it
+		var s Shown
+		s.Include = []string{"users.d/*.toml"}
+		s.Server.Listen, s.Server.HostKeys, s.Server.HostKeyAutoGenerate = []string{":2022"}, []string{l.HostKey()}, true
+		s.Auth.Methods = []string{"publickey", "password"}
+		s.Defaults.OnConflict = "reject"
+		s.Mounts = map[string]ShownMount{"In.box": {Path: "/in", OnConflict: "reject"}}
+		s.Audit.Output = l.AuditLog()
+		s.Reload.DisconnectRemovedUsers = true
+		s.SetInFile = []string{
+			"audit.output", "auth.methods", "config_version", "defaults.on_conflict", "include",
+			`mounts."In.box".create`, `mounts."In.box".path`, `mounts."In.box".read_only`,
+			"reload.disconnect_removed_users", "server.host_key_auto_generate", "server.host_keys", "server.listen",
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		edit func(*Shown)
+		want []string
+	}{
+		{func(*Shown) {}, nil},
+		{func(s *Shown) { s.Auth.Methods = []string{"publickey"}; s.Server.Listen = []string{"127.0.0.1:22"} }, nil},
+		{func(s *Shown) { s.Auth.Methods = []string{"password"} }, []string{"auth.methods"}},
+		{func(s *Shown) { s.Include = nil; s.SetInFile = []string{"users"} }, []string{"include", "users"}},
+		{func(s *Shown) { s.Server.HostKeyAutoGenerate = false }, []string{"server.host_key_auto_generate"}},
+		{func(s *Shown) { s.Server.HostKeys = append(s.Server.HostKeys, "/etc/key") }, []string{"server.host_keys"}},
+		{func(s *Shown) { s.Audit.Output = "stdout" }, []string{"audit.output"}},
+		{func(s *Shown) { s.Reload.DisconnectRemovedUsers = false }, []string{"reload.disconnect_removed_users"}},
+		{func(s *Shown) { s.Mounts["In.box"] = ShownMount{Path: "/in", Create: true, OnConflict: "version"} }, []string{`mounts."In.box".create`, `mounts."In.box".on_conflict`}},
+		{func(s *Shown) { s.SetInFile = append(s.SetInFile, `mounts."In.box".temp_visible`, "server.banner") }, []string{`mounts."In.box".temp_visible`, "server.banner"}},
+	} {
+		s := gui()
+		tc.edit(&s)
+		if got := setByHand(s, l); !slices.Equal(got, tc.want) {
+			t.Errorf("setByHand = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestAccessArgs(t *testing.T) {
 	if got := accessArgs(map[string]string{"photos": "read", "inbox": "upload"}); !slices.Equal(got, []string{"--access", "inbox=upload", "--access", "photos=read"}) {
 		t.Errorf("accessArgs = %q", got)

@@ -12,7 +12,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -52,7 +54,9 @@ type App struct {
 	follower *supervisor.Follower
 	activity supervisor.Activity
 	logTail  []logEntry
-	logSeq   int // the number of the last entry of logTail
+	logSeq   int      // the number of the last entry of logTail
+	cleared  int      // the last entry that Clear activity hid
+	byHand   []string // Current.ByHand, as last read
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -62,21 +66,38 @@ type App struct {
 // so that a reload can tell what it logged.
 type logEntry struct {
 	seq   int
+	at    time.Time
 	text  string // as gosftpd wrote it
 	plain string // in plain words, when it is a known one
+	state bool   // about the configuration: every reload says it again while it holds
 }
 
-func (a *App) admin() supervisor.Admin { return supervisor.Admin{G: a.G} }
+func (a *App) admin() supervisor.Admin {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return supervisor.Admin{G: a.G, ByHand: a.byHand}
+}
 
 // Current is the configuration as the window shows it.
 type Current struct {
 	Configured bool // a folder was shared before: the configuration exists
 	Settings   supervisor.Settings
-	// Reset are the folders a hand edit set apart (on_conflict, create):
-	// the next change of the folders resets them.
-	Reset  []string
-	People []supervisor.Person
+	// ByHand are the names of the settings that were made by hand: a
+	// change that writes config.toml again drops them. Those are the
+	// changes of the folders, the port and on_conflict, and the first
+	// password (PasswordRewrites).
+	ByHand []string
+	// Missing are the names of the folders that are not where they were:
+	// moved, renamed or deleted, or on a disk that is not connected.
+	// gosftpd does not start, and init --force writes nothing, while one
+	// is.
+	Missing []string
+	People  []supervisor.Person
 }
+
+// PasswordRewrites reports whether giving someone a password writes
+// config.toml again: the first password turns password logins on.
+func (c Current) PasswordRewrites() bool { return c.Configured && !c.Settings.PasswordLogins }
 
 // Port is the port the configuration listens on: that of its first
 // address, DefaultPort when it has none.
@@ -115,7 +136,7 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 		}
 		return Current{}, nil
 	}
-	s, reset, err := a.admin().Read(ctx)
+	s, byHand, err := a.admin().Read(ctx)
 	if err != nil {
 		return Current{}, err
 	}
@@ -123,7 +144,46 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	if err != nil {
 		return Current{}, err
 	}
-	return Current{Configured: true, Settings: s, Reset: reset, People: ps}, nil
+	a.mu.Lock()
+	a.byHand = byHand
+	a.mu.Unlock()
+	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: Missing(s.Folders), People: ps}, nil
+}
+
+// statTimeout is how long Missing waits for a folder: one on a network
+// disk that does not answer would otherwise hold the window up.
+const statTimeout = 3 * time.Second
+
+// Missing returns the names of the folders that are not there now, or do
+// not answer. It may take statTimeout: not for the window's thread.
+func Missing(folders []supervisor.Folder) []string {
+	found := make(chan string, len(folders))
+	for _, f := range folders {
+		go func() {
+			fi, err := os.Stat(f.Path)
+			// Another error, such as a missing permission, is for gosftpd
+			// to report.
+			if err == nil && !fi.IsDir() || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				found <- ""
+				return
+			}
+			found <- f.Name
+		}()
+	}
+	names := make([]string, 0, len(folders))
+	for _, f := range folders {
+		names = append(names, f.Name)
+	}
+	timeout := time.After(statTimeout)
+	for range folders {
+		select {
+		case there := <-found:
+			names = slices.DeleteFunc(names, func(n string) bool { return n == there })
+		case <-timeout:
+			return names
+		}
+	}
+	return names
 }
 
 // Form is what the person filled in to share.
@@ -176,7 +236,7 @@ func (f Form) Check(cur Current) error {
 	case p.Password != "":
 		return supervisor.CheckPassword(p.Password)
 	}
-	return nil
+	return supervisor.CheckKey(p.Key)
 }
 
 // Access is what a person added with the form may do: upload to the
@@ -345,7 +405,11 @@ func (a *App) log(r supervisor.LogRecord) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.logSeq++
-	a.logTail = append(a.logTail, logEntry{seq: a.logSeq, text: FormatRecord(r), plain: PlainRecord(r)})
+	at := r.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	a.logTail = append(a.logTail, logEntry{seq: a.logSeq, at: at, text: FormatRecord(r), plain: PlainRecord(r), state: aboutConfiguration(r)})
 	if len(a.logTail) > maxLogTail {
 		a.logTail = a.logTail[len(a.logTail)-maxLogTail:]
 	}

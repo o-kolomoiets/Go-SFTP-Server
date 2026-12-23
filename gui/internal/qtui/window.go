@@ -77,6 +77,7 @@ type Window struct {
 
 	details *qt.QGroupBox
 	fields  map[string]*qt.QLineEdit
+	userBox *qt.QComboBox // the user of the details: who may sign in
 
 	actState     *qt.QLabel
 	actFilter    *qt.QLineEdit
@@ -94,9 +95,14 @@ type Window struct {
 	more      *qt.QPlainTextEdit
 	poll      *qt.QTimer
 
-	cur      app.Current
-	state    state
-	user     string             // the user of the connection details
+	cur   app.Current
+	state state
+	// unsaved are the folders as the list shows them while they differ
+	// from the configuration, which cannot be written while a folder is
+	// not found; nil otherwise.
+	unsaved  []supervisor.Folder
+	user     string             // the user of the connection details, "" for nobody
+	users    []string           // the users they offer (userBox)
 	shown    supervisor.Details // the connection details shown
 	who      []string           // who is connected, as last shown
 	quitDone bool               // quit once gosftpd has exited
@@ -110,6 +116,9 @@ type Window struct {
 	offerRestart bool
 	// confirm asks a yes or no question (askYesNo; tests replace it).
 	confirm func(title, text string) bool
+	// askFolder asks for a folder and returns its path, "" for none
+	// (tests replace it).
+	askFolder func(title string) string
 	// quit ends the program (tests replace it).
 	quit func()
 }
@@ -118,6 +127,8 @@ type Window struct {
 type folderRow struct {
 	folder supervisor.Folder
 	w      *qt.QWidget
+	label  *qt.QLabel
+	find   *qt.QPushButton // Find…, for a folder that is not where it was
 	access *qt.QComboBox
 	remove *qt.QPushButton
 }
@@ -134,6 +145,7 @@ type detail struct{ key, label string }
 
 var detailLines = []detail{
 	{"host", "Host"},
+	{"addresses", "This computer's addresses"},
 	{"port", "Port"},
 	{"user", "User"},
 	{"fingerprint", "Host key fingerprint"},
@@ -141,11 +153,26 @@ var detailLines = []detail{
 	{"command", "Command"},
 }
 
+// newLabel is a label that shows text as it is. Qt takes a text that looks
+// like HTML for markup: names, paths and messages could change how the
+// window looks, or make Qt read a file.
+func newLabel(text string) *qt.QLabel {
+	l := qt.NewQLabel2()
+	l.SetTextFormat(qt.PlainText)
+	l.SetWordWrap(true)
+	l.SetText(text)
+	return l
+}
+
 // New builds the window for a. It reads the configuration once it is
 // shown.
 func New(a *app.App, opts Options) *Window {
 	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}}
 	w.confirm = w.askYesNo
+	w.askFolder = func(title string) string {
+		home, _ := os.UserHomeDir()
+		return qt.QFileDialog_GetExistingDirectory3(w.win.QWidget, title, home)
+	}
 	w.quit = qt.QCoreApplication_Quit
 	w.win = qt.NewQMainWindow2()
 	w.win.SetWindowTitle("gosftpd: share a folder")
@@ -159,10 +186,8 @@ func New(a *app.App, opts Options) *Window {
 	scroll.SetWidget(central)
 	w.win.SetCentralWidget(scroll.QWidget)
 
-	intro := qt.NewQLabel3("Share folders on this computer with people you choose. " +
-		"They connect with an SFTP program, such as FileZilla, WinSCP or sftp, using the details shown once sharing starts.")
-	intro.SetWordWrap(true)
-	page.AddWidget(intro.QWidget)
+	page.AddWidget(newLabel("Share folders on this computer with people you choose. " +
+		"They connect with an SFTP program, such as FileZilla, WinSCP or sftp, using the details shown once sharing starts.").QWidget)
 
 	page.AddWidget(w.buildFolders().QWidget)
 	page.AddWidget(w.buildPeople().QWidget)
@@ -189,8 +214,7 @@ func New(a *app.App, opts Options) *Window {
 	page.AddWidget(w.buildDetails().QWidget)
 	page.AddWidget(w.buildActivity().QWidget)
 
-	w.status = qt.NewQLabel2()
-	w.status.SetWordWrap(true)
+	w.status = newLabel("")
 	w.status.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 	page.AddWidget(w.status.QWidget)
 	w.more = qt.NewQPlainTextEdit2()
@@ -212,14 +236,11 @@ func (w *Window) buildFolders() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Folders")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.noFolder = qt.NewQLabel3("No folder yet: add the folder people may upload to or read from.")
-	w.noFolder.SetWordWrap(true)
+	w.noFolder = newLabel("No folder yet: add the folder people may upload to or read from.")
 	l.AddWidget(w.noFolder.QWidget)
 	w.folderRows = qt.NewQVBoxLayout2()
 	l.AddLayout(w.folderRows.QLayout)
-	hint := qt.NewQLabel3("A person with one folder sees its files at the top. A person with more sees each folder as a directory with the name shown.")
-	hint.SetWordWrap(true)
-	l.AddWidget(hint.QWidget)
+	l.AddWidget(newLabel("A person with one folder sees its files at the top. A person with more sees each folder as a directory with the name shown.").QWidget)
 	w.addFolder = qt.NewQPushButton3("Add folder…")
 	w.addFolder.OnClicked(w.chooseFolder)
 	row := qt.NewQHBoxLayout2()
@@ -233,8 +254,7 @@ func (w *Window) buildPeople() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("People")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.people = qt.NewQLabel2()
-	w.people.SetWordWrap(true)
+	w.people = newLabel("")
 	l.AddWidget(w.people.QWidget)
 	w.peopleBox = qt.NewQVBoxLayout2()
 	l.AddLayout(w.peopleBox.QLayout)
@@ -305,30 +325,50 @@ func (w *Window) buildDetails() *qt.QGroupBox {
 	w.details = qt.NewQGroupBox3("Connection details")
 	l := qt.NewQVBoxLayout2()
 	w.details.SetLayout(l.QLayout)
-	note := qt.NewQLabel3("Send these to the people who connect. The fingerprint lets them check that they reach this computer.")
-	note.SetWordWrap(true)
-	l.AddWidget(note.QWidget)
+	l.AddWidget(newLabel("Send these to the people who connect, to each with their own user. " +
+		"People on this network can use one of the addresses instead of the host. " +
+		"The fingerprint lets them check that they reach this computer.").QWidget)
 	form := qt.NewQFormLayout2()
 	for _, d := range detailLines {
-		field := qt.NewQLineEdit2()
-		field.SetReadOnly(true)
-		field.SetAccessibleName(d.label)
-		copyButton := qt.NewQPushButton3("Copy")
-		copyButton.SetAccessibleName("Copy " + strings.ToLower(d.label[:1]) + d.label[1:])
-		label := d.label
-		copyButton.OnClicked(func() {
-			qt.QGuiApplication_Clipboard().SetText(field.Text())
-			w.setStatus(fmt.Sprintf("Copied the %s. Other programs can read what you copy.", strings.ToLower(label[:1])+label[1:]))
-		})
+		lower := strings.ToLower(d.label[:1]) + d.label[1:]
 		row := qt.NewQHBoxLayout2()
-		row.AddWidget(field.QWidget)
+		var text func() string
+		label := newLabel(d.label + ":")
+		label.SetWordWrap(false)
+		if d.key == "user" {
+			w.userBox = qt.NewQComboBox2()
+			w.userBox.SetAccessibleName(d.label)
+			w.userBox.OnActivated(func(i int) { w.showUser(w.userBox.ItemText(i)) })
+			// A screen reader takes what it is for from its label (addRow).
+			label.SetBuddy(w.userBox.QWidget)
+			row.AddWidget2(w.userBox.QWidget, 1)
+			text = func() string { return w.user }
+		} else {
+			field := qt.NewQLineEdit2()
+			field.SetReadOnly(true)
+			field.SetAccessibleName(d.label)
+			row.AddWidget(field.QWidget)
+			w.fields[d.key] = field
+			text = field.Text
+		}
+		copyButton := qt.NewQPushButton3("Copy")
+		copyButton.SetAccessibleName("Copy " + lower)
+		copyButton.OnClicked(func() {
+			t := text()
+			if t == "" {
+				w.setStatus("There is nothing to copy.")
+				return
+			}
+			qt.QGuiApplication_Clipboard().SetText(t)
+			w.setStatus(fmt.Sprintf("Copied the %s. Other programs can read what you copy.", strings.TrimPrefix(lower, "this ")))
+		})
 		row.AddWidget(copyButton.QWidget)
-		form.AddRow4(d.label+":", row.QLayout)
-		w.fields[d.key] = field
+		form.AddRow2(label.QWidget, row.QLayout)
 	}
+	w.fields["addresses"].SetPlaceholderText("none: this computer is not on a network")
+	w.fields["command"].SetPlaceholderText("nobody can sign in: add or enable a person")
 	l.AddLayout(form.QLayout)
-	w.connected = qt.NewQLabel2()
-	w.connected.SetWordWrap(true)
+	w.connected = newLabel("")
 	l.AddWidget(w.connected.QWidget)
 	w.details.SetVisible(false)
 	return w.details
@@ -354,16 +394,18 @@ func (w *Window) Show() {
 			// The activity, also while not sharing: what the log says.
 			w.pollActivity()
 			w.poll.Start(500)
-			if len(cur.Reset) > 0 {
-				w.showMore(fmt.Sprintf("The configuration gives %s settings of their own (on_conflict or create), set by hand. "+
-					"Changing the folders or the port here writes the configuration again with the settings of the other folders.",
-					strings.Join(cur.Reset, ", ")))
+			if len(cur.ByHand) > 0 {
+				w.showMore(fmt.Sprintf("config.toml has settings made by hand: %s. gosftpd uses them. "+
+					"A change of the folders, of the port or of what happens with existing files writes the file again without them, "+
+					"and so does the first password: the window asks first.", strings.Join(cur.ByHand, ", ")))
 			}
 			switch {
 			case !cur.Configured:
 				w.setStatus("Add a folder and a person, then press Start sharing.")
 			case w.opts.StartSharing:
 				w.startSharing()
+			case len(cur.Missing) > 0:
+				w.setStatus(notFound(cur.Settings.Folders, cur.Missing))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -392,15 +434,19 @@ func (w *Window) loaded(cur app.Current) {
 	w.showPeople()
 }
 
-// showFolders lists the folders of the configuration, and shows its
-// on_conflict.
+// showFolders lists the folders of the configuration, or as they were
+// changed since (unsaved), and shows its on_conflict.
 func (w *Window) showFolders() {
 	for _, r := range w.folders {
 		r.w.Hide()
 		r.w.DeleteLater()
 	}
 	w.folders = nil
-	for _, f := range w.cur.Settings.Folders {
+	folders := w.cur.Settings.Folders
+	if w.unsaved != nil {
+		folders = w.unsaved
+	}
+	for _, f := range folders {
 		w.addRow(f)
 	}
 	i := slices.IndexFunc(onConflictChoices, func(c permChoice) bool { return c.value == w.cur.Settings.OnConflict })
@@ -409,18 +455,15 @@ func (w *Window) showFolders() {
 
 // chooseFolder asks for a folder to share.
 func (w *Window) chooseFolder() {
-	home, _ := os.UserHomeDir()
-	path := qt.QFileDialog_GetExistingDirectory3(w.win.QWidget, "Choose a folder to share", home)
-	if path == "" {
-		return
+	if path := w.askFolder("Choose a folder to share"); path != "" {
+		w.AddFolder(path)
 	}
-	w.AddFolder(path)
 }
 
 // AddFolder adds the folder at path to the list, which people may upload
-// to. Its name is none of the configuration's: a folder removed from the
-// list keeps its name until sharing starts again, and the people who had
-// it must not get the new folder in its place.
+// to. Its name is none of the configuration's: a folder removed from a
+// list that is not saved yet still has its people there, who must not get
+// the new folder in its place.
 func (w *Window) AddFolder(path string) {
 	path = filepath.Clean(path)
 	names := make([]string, 0, len(w.folders)+len(w.cur.Settings.Folders))
@@ -432,24 +475,23 @@ func (w *Window) AddFolder(path string) {
 		names = append(names, r.folder.Name)
 	}
 	for _, f := range w.cur.Settings.Folders {
-		if f.Path == path { // removed from the list, and added again
-			w.addRow(f)
-			w.setStatus(fmt.Sprintf("Added %s as %s again.", path, f.Name))
-			return
-		}
 		names = append(names, f.Name)
 	}
 	f := supervisor.Folder{Name: app.FolderName(path, names), Path: path}
-	if w.cur.Configured {
-		done := fmt.Sprintf("Shared %s as %s.", path, f.Name)
-		if len(w.cur.People) > 0 {
-			done += " Give people access to it with Access…."
-		}
-		w.setFolders(append(w.listedFolders(), f), done, nil)
+	added := fmt.Sprintf("Added %s as %s.", path, f.Name)
+	if !w.cur.Configured {
+		w.addRow(f)
+		w.setStatus(added)
 		return
 	}
-	w.addRow(f)
-	w.setStatus(fmt.Sprintf("Added %s as %s.", path, f.Name))
+	folders := append(w.listedFolders(), f)
+	if len(w.unfound(folders)) == 0 {
+		added = fmt.Sprintf("Shared %s as %s.", path, f.Name)
+		if len(w.cur.People) > 0 {
+			added += " Give people access to it with Access…."
+		}
+	}
+	w.setFolders(folders, added)
 }
 
 func (w *Window) addRow(f supervisor.Folder) {
@@ -457,9 +499,14 @@ func (w *Window) addRow(f supervisor.Folder) {
 	l := qt.NewQHBoxLayout2()
 	l.SetContentsMargins(0, 0, 0, 0)
 	r.w.SetLayout(l.QLayout)
-	label := qt.NewQLabel3(fmt.Sprintf("%s: %s", f.Name, f.Path))
-	label.SetWordWrap(true)
-	l.AddWidget2(label.QWidget, 1)
+	r.label = newLabel("")
+	l.AddWidget2(r.label.QWidget, 1)
+	r.find = qt.NewQPushButton3("Find…")
+	r.find.SetAccessibleName("Find " + f.Name)
+	r.find.SetAccessibleDescription("Asks where the folder is now. The people who may use it keep their access")
+	r.find.OnClicked(func() { w.findFolder(r) })
+	l.AddWidget(r.find.QWidget)
+	w.markFound(r)
 	r.access = qt.NewQComboBox2()
 	r.access.AddItem("People may upload")
 	r.access.AddItem("Read only")
@@ -469,7 +516,7 @@ func (w *Window) addRow(f supervisor.Folder) {
 	// On Linux Qt names a combo box by its current text: a screen reader
 	// takes what it is for from its buddy label. The name serves macOS.
 	r.access.SetAccessibleName("Access to " + f.Name)
-	label.SetBuddy(r.access.QWidget)
+	r.label.SetBuddy(r.access.QWidget)
 	r.access.OnActivated(func(int) { w.folderAccessChanged(r) })
 	l.AddWidget(r.access.QWidget)
 	r.remove = qt.NewQPushButton3("Remove")
@@ -485,6 +532,67 @@ func (w *Window) addRow(f supervisor.Folder) {
 	w.folderRows.AddWidget(r.w)
 	w.folders = append(w.folders, r)
 	w.updateEnabled()
+}
+
+// markFound shows whether the folder of r is where it should be, with
+// Find… when it is not.
+func (w *Window) markFound(r *folderRow) {
+	text := fmt.Sprintf("%s: %s", r.folder.Name, r.folder.Path)
+	there := len(w.unfound([]supervisor.Folder{r.folder})) == 0
+	if !there {
+		text += " (not found)"
+	}
+	r.label.SetText(text)
+	r.find.SetVisible(!there)
+}
+
+// unfound returns the names of those of folders that are not where the
+// configuration has them.
+func (w *Window) unfound(folders []supervisor.Folder) []string {
+	var names []string
+	for _, f := range folders {
+		if slices.Contains(w.cur.Missing, f.Name) && slices.ContainsFunc(w.cur.Settings.Folders, func(o supervisor.Folder) bool {
+			return o.Name == f.Name && o.Path == f.Path
+		}) {
+			names = append(names, f.Name)
+		}
+	}
+	return names
+}
+
+// notFound says that the folders of names are missing, and what to do.
+func notFound(folders []supervisor.Folder, names []string) string {
+	if len(names) != 1 {
+		return fmt.Sprintf("The folders %s were not found. If you moved or renamed them, press Find… next to each; "+
+			"if they are on a disk that is not connected, connect it.", listed(names))
+	}
+	path := ""
+	for _, f := range folders {
+		if f.Name == names[0] {
+			path = " at " + f.Path
+		}
+	}
+	return fmt.Sprintf("The folder %s was not found%s. If you moved or renamed it, press Find… next to it; "+
+		"if it is on a disk that is not connected, connect it.", names[0], path)
+}
+
+// notFoundIn is notFound when err is about a missing folder, which gosftpd
+// names by its path; "" otherwise.
+func notFoundIn(cur app.Current, err error) string {
+	for _, f := range cur.Settings.Folders {
+		if slices.Contains(cur.Missing, f.Name) && strings.Contains(err.Error(), f.Path) {
+			return notFound(cur.Settings.Folders, cur.Missing)
+		}
+	}
+	return ""
+}
+
+// listed is names as a sentence has them: "a", "a and b", "a, b and c".
+func listed(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func (w *Window) removeRow(r *folderRow) {
@@ -542,6 +650,15 @@ func (w *Window) startSharing() {
 		w.focusFor(f)
 		return
 	}
+	port, saved := f.Port == w.cur.Port(), w.unsaved == nil
+	password := f.Person.Password != "" && w.cur.PasswordRewrites()
+	if w.cur.Configured && (!port || !saved || password) && !w.mayRewrite() {
+		if !port {
+			w.port.SetValue(w.cur.Port())
+			w.setStatus(fmt.Sprintf("Nothing was changed: the settings made by hand stay, and the port is %d again.", w.cur.Port()))
+		}
+		return
+	}
 	w.setState(working)
 	w.setStatus("Writing the configuration…")
 	cur := w.cur
@@ -553,16 +670,25 @@ func (w *Window) startSharing() {
 				if loadErr == nil {
 					w.cur = after
 					w.showPeople()
+					for _, r := range w.folders {
+						w.markFound(r)
+					}
 				}
 				w.setState(idle)
-				w.fail(firstError(applyErr, loadErr).Error(), warnings)
+				err := firstError(applyErr, loadErr)
+				if s := notFoundIn(w.cur, err); s != "" {
+					w.fail(s, joinNonEmpty(err.Error(), warnings))
+					return
+				}
+				w.fail(err.Error(), warnings)
 			}
 		}
 		if w.closing.Load() {
 			return func() { w.setState(idle) } // quits
 		}
 		mainthread.Start(func() {
-			w.cur = after
+			w.cur, w.unsaved = after, nil
+			w.showFolders()
 			w.showPeople()
 			if f.Person.Name != "" {
 				w.name.SetText("")
@@ -582,26 +708,9 @@ func (w *Window) startSharing() {
 				w.startFailed(err, warnings)
 				return
 			}
-			w.started(details, userFor(f, after))
+			w.started(details, f.Person.Name)
 		}
 	})
-}
-
-// userFor is the user of the connection details: the person just added,
-// else the first who may log in.
-func userFor(f app.Form, cur app.Current) string {
-	if f.Person.Name != "" {
-		return f.Person.Name
-	}
-	for _, p := range cur.People {
-		if p.Status != "disabled" {
-			return p.Name
-		}
-	}
-	if len(cur.People) > 0 {
-		return cur.People[0].Name
-	}
-	return ""
 }
 
 func firstError(errs ...error) error {
@@ -632,8 +741,14 @@ func (w *Window) startFailed(err error, warnings string) {
 	var ve *supervisor.VersionError
 	switch {
 	case errors.As(err, &se) && se.Kind == "listen":
-		w.fail(fmt.Sprintf("Could not listen on %s: %s. Another program may use port %d: choose another port.", se.Address, se.Message, w.port.Value()), joinNonEmpty(warnings, se.Stderr))
+		why := fmt.Sprintf("Another program may use port %d: choose another port.", w.port.Value())
+		if strings.Contains(se.Message, "permission denied") {
+			why = "This system keeps ports below 1024 for itself: choose a higher one, such as 2022."
+		}
+		w.fail(fmt.Sprintf("Could not listen on %s: %s. %s", se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
 		w.port.SetFocus()
+	case errors.As(err, &se) && notFoundIn(w.cur, se) != "":
+		w.fail(notFoundIn(w.cur, se), joinNonEmpty(warnings, se.Stderr))
 	case errors.As(err, &se):
 		w.fail(se.Error(), joinNonEmpty(warnings, se.Stderr))
 	case errors.As(err, &ve):
@@ -653,18 +768,19 @@ func joinNonEmpty(parts ...string) string {
 	return strings.Join(out, "\n\n")
 }
 
-// started shows the connection details of the running server, and the
-// warnings it logged about its configuration. The commands' own warnings
-// are shown only when one fails: those of an init that wrote a
-// configuration without the person added next would mislead.
+// started shows the connection details of the running server, for user or,
+// when that is "" or nobody who may sign in, for the first who may. It
+// shows the warnings the server logged about its configuration. The
+// commands' own warnings are shown only when one fails: those of an init
+// that wrote a configuration without the person added next would mislead.
 func (w *Window) started(d supervisor.Details, user string) {
-	w.user, w.shown = user, d
+	w.shown = d
 	w.fields["host"].SetText(d.Host)
+	w.fields["addresses"].SetText(strings.Join(d.Addresses, ", "))
 	w.fields["port"].SetText(strconv.Itoa(d.Port))
-	w.fields["user"].SetText(user)
 	w.fields["fingerprint"].SetText(d.HostKeyFingerprint)
 	w.fields["known_hosts"].SetText(d.KnownHosts)
-	w.fields["command"].SetText(d.SFTPCommand(user))
+	w.showUser(user)
 	for _, f := range w.fields {
 		f.SetCursorPosition(0)
 	}
@@ -672,11 +788,7 @@ func (w *Window) started(d supervisor.Details, user string) {
 	w.offerRestart = false
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
-	msg := fmt.Sprintf("Sharing on port %d.", d.Port)
-	if len(d.Addresses) > 0 {
-		msg += " This computer's addresses: " + strings.Join(d.Addresses, ", ") + "."
-	}
-	w.setStatus(msg)
+	w.setStatus(fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port))
 	w.showMore(strings.Join(w.app.LogTail(), "\n"))
 	w.poll.Start(500)
 	done := w.app.Done()
@@ -799,6 +911,7 @@ func (w *Window) updateEnabled() {
 	editable := !w.busy && (w.state == idle || configured && w.state == sharing)
 	for _, r := range w.folders {
 		r.access.SetEnabled(editable)
+		r.find.SetEnabled(editable)
 		// A configuration needs a folder: the last one cannot go.
 		r.remove.SetEnabled(editable && (!configured || len(w.folders) > 1))
 	}

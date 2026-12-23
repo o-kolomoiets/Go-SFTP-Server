@@ -99,6 +99,7 @@ func TestFormCheck(t *testing.T) {
 		{"line break", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "a\nb"}}, nobody, "line break"},
 		{"password", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Password: "pw"}}, nobody, ""},
 		{"key", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, ""},
+		{"private key", Form{Folders: folders, Port: 2022, Person: NewPerson{Name: "bob", Key: "-----BEGIN OPENSSH PRIVATE KEY----- b3Bl"}}, nobody, "private key"},
 		{"on_conflict", Form{Folders: folders, Port: 2022, OnConflict: "keep", Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, "on_conflict"},
 		{"version", Form{Folders: folders, Port: 2022, OnConflict: "version", Person: NewPerson{Name: "bob", Key: "ssh-ed25519 AAAA"}}, nobody, ""},
 	} {

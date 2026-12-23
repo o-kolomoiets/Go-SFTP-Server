@@ -8,8 +8,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -33,10 +37,12 @@ type Settings struct {
 // Shown is config show --json: the part of the configuration the GUI
 // reads.
 type Shown struct {
-	File   string `json:"file"`
-	Server struct {
-		Listen   []string `json:"listen"`
-		HostKeys []string `json:"host_keys"`
+	File    string   `json:"file"`
+	Include []string `json:"include"`
+	Server  struct {
+		Listen              []string `json:"listen"`
+		HostKeys            []string `json:"host_keys"`
+		HostKeyAutoGenerate bool     `json:"host_key_auto_generate"`
 	} `json:"server"`
 	Auth struct {
 		Methods []string `json:"methods"`
@@ -51,6 +57,8 @@ type Shown struct {
 	Reload struct {
 		DisconnectRemovedUsers bool `json:"disconnect_removed_users"`
 	} `json:"reload"`
+	// SetInFile are the names of the keys config.toml itself sets.
+	SetInFile []string `json:"set_in_file"`
 }
 
 // ShownMount is a mount of config show --json.
@@ -81,6 +89,20 @@ type Person struct {
 // for the GUI to show.
 type Admin struct {
 	G Gosftpd
+	// ByHand are the settings made by hand (Read) that the person was
+	// told of. A change that would write the configuration again without
+	// others fails with a *ByHandError, before it changes anything.
+	ByHand []string
+}
+
+// ByHandError is a change that was not made: it writes config.toml again,
+// and would have dropped settings which were made by hand after the GUI
+// read the file.
+type ByHandError struct{ Keys []string }
+
+func (e *ByHandError) Error() string {
+	return "config.toml was changed by hand meanwhile (" + strings.Join(e.Keys, ", ") +
+		"), and this change writes the file again without that. Nothing was changed: try again to go on"
 }
 
 func (a Admin) config() string { return a.G.Layout.Config() }
@@ -137,9 +159,9 @@ func (a Admin) Show(ctx context.Context) (Shown, error) {
 }
 
 // Read returns the settings of the configuration, and the names of the
-// folders whose on_conflict or create a hand edit set apart from the
-// rest: the next Write resets them, which the GUI says first.
-func (a Admin) Read(ctx context.Context) (s Settings, reset []string, err error) {
+// keys that were set by hand: the next Write drops or resets them, which
+// the GUI asks about first.
+func (a Admin) Read(ctx context.Context) (s Settings, byHand []string, err error) {
 	shown, err := a.Show(ctx)
 	if err != nil {
 		return Settings{}, nil, err
@@ -150,11 +172,71 @@ func (a Admin) Read(ctx context.Context) (s Settings, reset []string, err error)
 	for _, name := range slices.Sorted(maps.Keys(shown.Mounts)) {
 		m := shown.Mounts[name]
 		s.Folders = append(s.Folders, Folder{Name: name, Path: m.Path, ReadOnly: m.ReadOnly})
-		if m.OnConflict != shown.Defaults.OnConflict || m.Create {
-			reset = append(reset, name)
+	}
+	return s, setByHand(shown, a.G.Layout), nil
+}
+
+// setByHand returns the keys of the configuration that Write would drop or
+// give another value: what a hand edit set. Write keeps the value of
+// server.listen, defaults.on_conflict, and the path and read_only of a
+// mount, which are the Settings.
+func setByHand(s Shown, l Layout) []string {
+	fixed := map[string]bool{ // whether the key has the value Write gives it
+		"include":                         slices.Equal(s.Include, []string{"users.d/*.toml"}),
+		"server.host_keys":                slices.Equal(s.Server.HostKeys, []string{l.HostKey()}),
+		"server.host_key_auto_generate":   s.Server.HostKeyAutoGenerate,
+		"auth.methods":                    slices.Equal(s.Auth.Methods, []string{"publickey"}) || slices.Equal(s.Auth.Methods, []string{"publickey", "password"}),
+		"audit.output":                    s.Audit.Output == l.AuditLog(),
+		"reload.disconnect_removed_users": s.Reload.DisconnectRemovedUsers,
+	}
+	var keys []string
+	for k, same := range fixed {
+		if !same {
+			keys = append(keys, k)
 		}
 	}
-	return s, reset, nil
+	kept := []string{"config_version", "server.listen", "defaults.on_conflict"}
+	for _, k := range s.SetInFile {
+		if _, ok := fixed[k]; ok || slices.Contains(kept, k) {
+			continue
+		}
+		// The last part of a mount's key is never quoted.
+		if strings.HasPrefix(k, "mounts.") && slices.Contains([]string{"path", "read_only", "create", "on_conflict"}, k[strings.LastIndexByte(k, '.')+1:]) {
+			continue // create and on_conflict: below, by their values
+		}
+		keys = append(keys, k)
+	}
+	for name, m := range s.Mounts {
+		if m.OnConflict != s.Defaults.OnConflict {
+			keys = append(keys, mountKey(name, "on_conflict"))
+		}
+		if m.Create {
+			keys = append(keys, mountKey(name, "create"))
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// bareKey matches a name that TOML takes as a key without quotes.
+var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// mountKey is the name of a mount's key.
+func mountKey(mount, key string) string {
+	if !bareKey.MatchString(mount) {
+		mount = strconv.Quote(mount)
+	}
+	return "mounts." + mount + "." + key
+}
+
+// mayDrop refuses to drop settings made by hand that the person was not
+// told of.
+func (a Admin) mayDrop(byHand []string) error {
+	untold := slices.DeleteFunc(slices.Clone(byHand), func(k string) bool { return slices.Contains(a.ByHand, k) })
+	if len(untold) > 0 {
+		return &ByHandError{Keys: untold}
+	}
+	return nil
 }
 
 // People is user list --json.
@@ -179,6 +261,34 @@ func CheckPassword(p string) error {
 	}
 	if strings.ContainsFunc(p, unicode.IsControl) {
 		return errors.New("the password holds a line break or another control character")
+	}
+	return nil
+}
+
+// keyTypes begin the types of OpenSSH public keys.
+var keyTypes = []string{"ssh-", "ecdsa-", "sk-"}
+
+// CheckKey refuses what cannot be an authorized_keys line before gosftpd
+// gets it as an argument, which every user of this computer can read: a
+// private key above all.
+func CheckKey(key string) error {
+	switch {
+	case key == "":
+		return errors.New("the public key is empty")
+	case strings.Contains(key, "PRIVATE KEY") || strings.Contains(key, "PuTTY-User-Key-File") ||
+		strings.Contains(key, "b3BlbnNzaC1rZXktdj"): // "openssh-key-v" in base64
+		return errors.New("that is a private key, which nobody but its owner may have: ask for the public one, " +
+			"the line of the file whose name ends in .pub")
+	case strings.Contains(key, "BEGIN SSH2 PUBLIC KEY"):
+		return errors.New("that is a public key in another format: ask for the one-line form, " +
+			"which PuTTYgen shows as the key for pasting into OpenSSH, or ssh-keygen -i -f FILE prints")
+	case strings.ContainsFunc(key, unicode.IsControl):
+		return errors.New("the public key holds a line break: paste one key, which is one line")
+	}
+	if !slices.ContainsFunc(strings.Fields(key), func(f string) bool {
+		return slices.ContainsFunc(keyTypes, func(t string) bool { return strings.HasPrefix(f, t) })
+	}) {
+		return errors.New("that is not a public key: paste the whole line, which begins with its type, such as ssh-ed25519")
 	}
 	return nil
 }
@@ -208,17 +318,22 @@ func accessArgs(access map[string]string) []string {
 }
 
 // passwordLogins turns password logins on or off in the configuration,
-// keeping the rest of its settings, if they are not so already.
-func (a Admin) passwordLogins(ctx context.Context, on bool) (warnings string, err error) {
-	s, _, err := a.Read(ctx)
+// keeping the rest of its settings, if they are not so already: turned
+// tells.
+func (a Admin) passwordLogins(ctx context.Context, on bool) (turned bool, warnings string, err error) {
+	s, byHand, err := a.Read(ctx)
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
 	if s.PasswordLogins == on {
-		return "", nil
+		return false, "", nil
+	}
+	if err := a.mayDrop(byHand); err != nil {
+		return false, "", err
 	}
 	s.PasswordLogins = on
-	return a.Write(ctx, s)
+	warnings, err = a.Write(ctx, s)
+	return err == nil, warnings, err
 }
 
 // anyPassword reports whether a person has a password, enabled or not:
@@ -238,36 +353,30 @@ func (a Admin) AddWithPassword(ctx context.Context, name, password string, acces
 	if len(access) == 0 {
 		return "", errNoAccess
 	}
-	w1, err := a.passwordLogins(ctx, true)
+	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
 		return w1, err
 	}
 	args := append([]string{"user", "add", name, "--password-stdin", "--write", "--config", a.config()}, accessArgs(access)...)
 	_, w2, err := a.G.run(ctx, strings.NewReader(password+"\n"), args...)
-	if err != nil {
+	if err != nil && turned {
 		// Password logins only while someone has a password: not after
 		// an add that gosftpd refused.
-		_, _ = a.syncPasswordLogins(ctx)
+		_, _, _ = a.passwordLogins(ctx, false)
 	}
 	return w1 + w2, err
 }
 
-// syncPasswordLogins turns password logins on exactly while someone has a
-// password.
-func (a Admin) syncPasswordLogins(ctx context.Context) (warnings string, err error) {
-	ps, err := a.People(ctx)
-	if err != nil {
-		return "", err
-	}
-	return a.passwordLogins(ctx, anyPassword(ps))
-}
-
 // AddWithKey adds a person who logs in with key, an authorized_keys line.
 func (a Admin) AddWithKey(ctx context.Context, name, key string, access map[string]string) (warnings string, err error) {
+	key = strings.TrimSpace(key)
+	if err := CheckKey(key); err != nil {
+		return "", err
+	}
 	if len(access) == 0 {
 		return "", errNoAccess
 	}
-	args := append([]string{"user", "add", name, "--key", strings.TrimSpace(key), "--write", "--config", a.config()}, accessArgs(access)...)
+	args := append([]string{"user", "add", name, "--key", key, "--write", "--config", a.config()}, accessArgs(access)...)
 	_, warnings, err = a.G.run(ctx, nil, args...)
 	return warnings, err
 }
@@ -287,15 +396,15 @@ func (a Admin) SetPassword(ctx context.Context, name, password string) (warnings
 	if err := CheckPassword(password); err != nil {
 		return "", err
 	}
-	w1, err := a.passwordLogins(ctx, true)
+	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
 		return w1, err
 	}
 	_, w2, err := a.G.run(ctx, strings.NewReader(password+"\n"), "user", "set", name, "--password-stdin", "--config", a.config())
-	if err != nil {
+	if err != nil && turned {
 		// Password logins only while someone has a password: not after
 		// a change that gosftpd refused.
-		_, _ = a.syncPasswordLogins(ctx)
+		_, _, _ = a.passwordLogins(ctx, false)
 	}
 	return w1 + w2, err
 }
@@ -314,14 +423,27 @@ func (a Admin) Enable(ctx context.Context, name string) (string, error) {
 }
 
 // Remove removes the person, and turns password logins off when nobody
-// with a password is left.
+// with a password is left. They stay on, for nobody, with a warning, when
+// that fails, or would drop settings made by hand.
 func (a Admin) Remove(ctx context.Context, name string) (warnings string, err error) {
 	_, w1, err := a.G.run(ctx, nil, "user", "remove", name, "--config", a.config())
 	if err != nil {
 		return w1, err
 	}
-	w2, err := a.syncPasswordLogins(ctx)
-	return w1 + w2, err
+	a.ByHand = nil // removing someone does not ask about them
+	w2 := ""
+	ps, err := a.People(ctx)
+	if err == nil && !anyPassword(ps) {
+		_, w2, err = a.passwordLogins(ctx, false)
+	}
+	if err != nil {
+		why := err.Error()
+		if _, ok := errors.AsType[*ByHandError](err); ok {
+			why = "turning them off would drop settings made by hand in config.toml"
+		}
+		w2 += "Password logins stay on, though nobody has a password now: " + why + "\n"
+	}
+	return w1 + w2, nil
 }
 
 // SetFolders replaces the shared folders, keeping the other settings, as
@@ -336,7 +458,7 @@ func (a Admin) SetFolders(ctx context.Context, folders []Folder) (warnings strin
 // invalid. It refuses to remove the last folder: a configuration needs
 // one.
 func (a Admin) Change(ctx context.Context, edit func(*Settings)) (warnings string, err error) {
-	s, _, err := a.Read(ctx)
+	s, byHand, err := a.Read(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -350,9 +472,16 @@ func (a Admin) Change(ctx context.Context, edit func(*Settings)) (warnings strin
 	if settingsEqual(old, s) {
 		return "", nil
 	}
+	if err := a.mayDrop(byHand); err != nil {
+		return "", err
+	}
 	keep := map[string]bool{}
 	for _, f := range s.Folders {
 		keep[f.Name] = true
+		// Write would refuse it too, once people lost their folders.
+		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("the folder %s does not exist: %s", f.Name, f.Path)
+		}
 	}
 	ps, err := a.People(ctx)
 	if err != nil {

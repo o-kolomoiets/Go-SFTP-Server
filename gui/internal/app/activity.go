@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,7 +142,14 @@ type Snapshot struct {
 	Landlock  string               // v2 to v5, off, unavailable; "" before server.start
 	Connected []supervisor.Session // the oldest first; none when not sharing
 	Entries   []Entry              // the newest first
-	Warnings  []string             // the newest last, in plain words
+	Warnings  []Warning            // the newest last
+}
+
+// Warning is a warning or error of gosftpd, in plain words.
+type Warning struct {
+	Time  time.Time // of the last one
+	Text  string
+	Times int // how often it came
 }
 
 // Activity polls the audit log and returns what the activity view
@@ -157,20 +166,34 @@ func (a *App) Activity() (Snapshot, error) {
 		s.Entries = append(s.Entries, Describe(e))
 	}
 	for _, e := range a.logTail {
-		s.Warnings = append(s.Warnings, e.plain)
+		if e.seq > a.cleared {
+			s.Warnings = addWarning(s.Warnings, e)
+		}
 	}
 	return s, err
+}
+
+// addWarning adds e at the end of ws. A text that is there already moves
+// to the end: each is shown once, at its last time.
+func addWarning(ws []Warning, e logEntry) []Warning {
+	w := Warning{Time: e.at, Text: e.plain, Times: 1}
+	if i := slices.IndexFunc(ws, func(o Warning) bool { return o.Text == w.Text }); i >= 0 {
+		w.Times += ws[i].Times
+		ws = slices.Delete(ws, i, i+1)
+	}
+	return append(ws, w)
 }
 
 // ClearActivity hides the entries shown so far, here and in later runs
 // of the GUI: the place in the audit log is kept in the preferences. The
 // audit log itself is never changed: it is the record of who uploaded
-// what (D20).
+// what (D20). The warnings shown so far go too.
 func (a *App) ClearActivity() error {
 	a.mu.Lock()
 	f := a.followerLocked()
 	pos := f.Position()
 	a.activity.Transfers = nil
+	a.cleared = a.logSeq
 	a.mu.Unlock()
 	if a.PrefsPath == "" {
 		return nil
@@ -270,7 +293,6 @@ func (a *App) resumable(path string) bool {
 // log in plain words, by the start of their message. Others are shown as
 // gosftpd wrote them (ADR 0013, "Activity").
 var plainWarnings = []struct{ prefix, text string }{
-	{"mount unavailable", "A shared folder cannot be opened: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
 	{"refusing connection: audit log unavailable", "Connections are refused: the activity log cannot be written. Is the disk full?"},
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
@@ -284,9 +306,43 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"panic while serving connection", "A connection failed because of an error in gosftpd. Please report it."},
 }
 
+// aboutConfiguration reports whether r is about the configuration as it is
+// now, not about something that happened: a reload that succeeds logs such
+// a warning again while it holds.
+func aboutConfiguration(r supervisor.LogRecord) bool {
+	return r.Msg == "configuration" || r.Msg == "landlock" || slices.ContainsFunc([]string{
+		"mount unavailable", "this setting changes only at restart", "host keys cannot be used", "cannot reopen the audit log",
+	}, func(prefix string) bool { return strings.HasPrefix(r.Msg, prefix) })
+}
+
+// plainDetails say warnings about the configuration in plain words: those
+// that the window's own changes, or a folder that went away, lead to. re
+// matches the record's detail, or its err.
+var plainDetails = []struct {
+	re   *regexp.Regexp
+	text string // $1 is the person or the folder
+}{
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
+	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
+	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* outside the Landlock ruleset\b`), "The folder $1 is shared only once sharing starts again."},
+}
+
 // PlainRecord is a record of the operational log in plain words when it
 // is a known one, else as FormatRecord shows it.
 func PlainRecord(r supervisor.LogRecord) string {
+	detail, _ := r.Attrs["detail"].(string)
+	if r.Msg == "mount unavailable" {
+		detail, _ = r.Attrs["err"].(string)
+	}
+	if detail != "" {
+		for _, d := range plainDetails {
+			if m := d.re.FindStringSubmatchIndex(detail); m != nil {
+				return string(d.re.ExpandString(nil, d.text, detail, m))
+			}
+		}
+	}
 	for _, w := range plainWarnings {
 		if strings.HasPrefix(r.Msg, w.prefix) {
 			if src, ok := r.Attrs["source"]; ok && w.prefix == "banning source after repeated login failures" {

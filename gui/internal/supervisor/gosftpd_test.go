@@ -98,13 +98,13 @@ func TestAdmin(t *testing.T) {
 	if fi, err := os.Stat(g.Layout.Dir); err != nil || fi.Mode().Perm() != 0o700 || !g.Layout.Exists() {
 		t.Fatalf("state directory: %v, %v", fi, err)
 	}
-	s, reset, err := a.Read(ctx)
+	s, byHand, err := a.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Settings{Folders: []Folder{{Name: "Inbox", Path: share}, {Name: "Photos", Path: photos, ReadOnly: true}}, Listen: []string{":2022"}, OnConflict: "rename"}
-	if !settingsEqual(s, want) || reset != nil {
-		t.Errorf("Read = %+v (reset %q), want %+v", s, reset, want)
+	if !settingsEqual(s, want) || byHand != nil {
+		t.Errorf("Read = %+v (by hand %q), want %+v", s, byHand, want)
 	}
 
 	// The first person with a password turns password logins on.
@@ -224,6 +224,135 @@ func TestAdmin(t *testing.T) {
 	}
 	if _, err := a.Change(ctx, func(s *Settings) { s.Folders = nil }); err == nil {
 		t.Error("Change removed the last folder")
+	}
+}
+
+// Settings made by hand are named, and only a change that was told of them
+// writes the configuration without them.
+func TestSettingsByHand(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	docs := filepath.Join(filepath.Dir(share), "docs")
+	if err := os.Mkdir(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folders := []Folder{{Name: "Inbox", Path: share}, {Name: "My docs", Path: docs}}
+	if _, err := a.Write(ctx, Settings{Folders: folders}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddWithPassword(ctx, "alice", "secret one", map[string]string{"Inbox": "upload", "My docs": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	config := func() string {
+		t.Helper()
+		data, err := os.ReadFile(g.Layout.Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	written := config()
+	// By hand: a limit, a mount's own on_conflict, and another file with
+	// people.
+	edited := strings.Replace(written, `include = ["users.d/*.toml"]`, `include = ["users.d/*.toml", "more.toml"]`, 1)
+	edited = strings.Replace(edited, "[mounts.\"My docs\"]\n", "[mounts.\"My docs\"]\non_conflict = \"reject\"\n", 1)
+	edited += "\n[limits]\nmax_connections = 5\n"
+	if err := os.WriteFile(filepath.Join(g.Layout.Dir, "more.toml"), []byte("[users.carol]\nauthorized_keys = [\""+testKey(t)+"\"]\naccess = { Inbox = \"read\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.Layout.Config(), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"include", "limits.max_connections", `mounts."My docs".on_conflict`}
+	if _, byHand, err := a.Read(ctx); err != nil || !slices.Equal(byHand, want) {
+		t.Fatalf("Read = %q, %v; want %q", byHand, err, want)
+	}
+
+	// Without being told, nothing is written, and nobody loses a folder.
+	var refused *ByHandError
+	if _, err := a.SetFolders(ctx, folders[:1]); !errors.As(err, &refused) || !slices.Equal(refused.Keys, want) {
+		t.Errorf("SetFolders = %v", err)
+	}
+	told := Admin{G: g, ByHand: want[:1]}
+	if _, err := told.Change(ctx, func(s *Settings) { s.OnConflict = "version" }); !errors.As(err, &refused) || !slices.Equal(refused.Keys, want[1:]) {
+		t.Errorf("Change, told of one key = %v", err)
+	}
+	if config() != edited || len(peopleByName(t, a)["alice"].Access) != 2 {
+		t.Error("a refused change changed something")
+	}
+	// What does not write config.toml goes on: a person with a key, and a
+	// password while password logins are on, also one that is refused.
+	if _, err := told.SetPassword(ctx, "nobody-such", "secret"); err == nil || config() != edited {
+		t.Errorf("a refused password: %v, or it changed config.toml", err)
+	}
+	if _, err := a.AddWithKey(ctx, "bob", testKey(t), map[string]string{"Inbox": "upload"}); err != nil {
+		t.Error(err)
+	}
+	if _, err := a.SetPassword(ctx, "bob", "secret two"); err != nil {
+		t.Error(err)
+	}
+	// Removing the last people with a password: they go, the settings stay,
+	// and so do password logins, for nobody.
+	if err := os.WriteFile(filepath.Join(g.Layout.Dir, "more.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told.ByHand = want
+	if _, err := told.Remove(ctx, "alice"); err != nil {
+		t.Error(err)
+	}
+	if w, err := told.Remove(ctx, "bob"); err != nil || !strings.Contains(w, "Password logins stay on") {
+		t.Errorf("Remove = %q, %v", w, err)
+	}
+	if config() != edited || len(peopleByName(t, a)) != 0 {
+		t.Error("removing people changed config.toml, or left someone")
+	}
+
+	// Told of all of them: the file is as the GUI writes it.
+	if _, err := told.SetFolders(ctx, folders); err != nil {
+		t.Fatal(err) // nothing changed: not written
+	}
+	if config() != edited {
+		t.Error("a change that changes nothing wrote the configuration")
+	}
+	if _, err := told.Change(ctx, func(s *Settings) { s.OnConflict = "version" }); err != nil {
+		t.Fatal(err)
+	}
+	if s, byHand, err := a.Read(ctx); err != nil || byHand != nil || s.OnConflict != "version" || strings.Contains(config(), "max_connections = 5") {
+		t.Errorf("after the change: %+v, by hand %q, %v\n%s", s, byHand, err, config())
+	}
+}
+
+// A change with a folder missing is refused before anyone loses another.
+func TestChangeMissingFolder(t *testing.T) {
+	g, share := newGosftpd(t)
+	a := Admin{G: g}
+	ctx := t.Context()
+	docs := filepath.Join(filepath.Dir(share), "docs")
+	if err := os.Mkdir(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Write(ctx, Settings{Folders: []Folder{{Name: "Docs", Path: docs}, {Name: "Inbox", Path: share}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddWithKey(ctx, "bob", testKey(t), map[string]string{"Docs": "read", "Inbox": "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(share); err != nil {
+		t.Fatal(err)
+	}
+	changed := g.Layout.Changed()
+	if _, err := a.SetFolders(ctx, []Folder{{Name: "Inbox", Path: share}}); err == nil || !strings.Contains(err.Error(), "the folder Inbox does not exist: "+share) {
+		t.Errorf("SetFolders = %v", err)
+	}
+	if changed() || len(peopleByName(t, a)["bob"].Access) != 2 {
+		t.Error("the refused change changed something")
+	}
+	if _, err := a.SetAccess(ctx, "bob", map[string]string{"Docs": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	if !changed() {
+		t.Error("Changed does not see a change of a person's file")
 	}
 }
 

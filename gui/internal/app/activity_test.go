@@ -57,11 +57,22 @@ func TestFilter(t *testing.T) {
 }
 
 func TestPlainRecord(t *testing.T) {
-	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": "x"}}); !strings.HasPrefix(got, "A shared folder cannot be opened") {
+	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": `mount "Docs" is unavailable: open /srv/docs: no such file or directory`}}); !strings.HasPrefix(got, "The folder Docs cannot be opened: ") {
 		t.Errorf("mount unavailable: %q", got)
 	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "banning source after repeated login failures", Attrs: map[string]any{"source": "192.0.2.7"}}); !strings.HasSuffix(got, "repeated failed logins: 192.0.2.7.") {
 		t.Errorf("ban: %q", got)
+	}
+	for _, tc := range []struct{ detail, want string }{
+		{"users.bob.access (/st/users.d/bob.toml): no mounts: the user can log in but sees nothing", "bob may use no folder"},
+		{"users: no users configured: nobody can log in", "Nobody can sign in"},
+		{`mounts."B c".path: /srv/b c does not exist (set create = true to create it); the mount is unavailable until this is fixed`, `The folder "B c" was not found`},
+		{"mounts.Docs.path: /srv/docs: outside the Landlock ruleset applied at start; restart gosftpd; the mount is unavailable until then", "The folder Docs is shared only once sharing starts again"},
+		{"mounts.Docs.path: is world-writable", "WARN configuration detail=mounts.Docs.path: is world-writable"},
+	} {
+		if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "configuration", Attrs: map[string]any{"detail": tc.detail}}); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.detail, got, tc.want)
+		}
 	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "ERROR", Msg: "landlock: failed"}); !strings.Contains(got, "did not start") {
 		t.Errorf("landlock failed: %q", got)

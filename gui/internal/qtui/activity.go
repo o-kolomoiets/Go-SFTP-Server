@@ -6,6 +6,7 @@ package qtui
 
 import (
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 	"time"
@@ -26,8 +27,7 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	box := qt.NewQGroupBox3("Activity")
 	l := qt.NewQVBoxLayout2()
 	box.SetLayout(l.QLayout)
-	w.actState = qt.NewQLabel2()
-	w.actState.SetWordWrap(true)
+	w.actState = newLabel("")
 	l.AddWidget(w.actState.QWidget)
 
 	row := qt.NewQHBoxLayout2()
@@ -54,11 +54,10 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
-	w.actEmpty = qt.NewQLabel3("Nothing yet: uploads, downloads and changes appear here once they finish.")
-	w.actEmpty.SetWordWrap(true)
+	w.actEmpty = newLabel("Nothing yet: uploads, downloads and changes appear here once they finish.")
 	l.AddWidget(w.actEmpty.QWidget)
 
-	warnLabel := qt.NewQLabel3("Warnings:")
+	warnLabel := newLabel("Warnings:")
 	l.AddWidget(warnLabel.QWidget)
 	w.actWarnings = qt.NewQPlainTextEdit2()
 	w.actWarnings.SetReadOnly(true)
@@ -121,7 +120,7 @@ func (w *Window) showActivity(force bool) {
 			cells := []string{when(e.Time, now), e.User, e.What, size(e.Bytes, e.What), e.File}
 			for j, c := range cells {
 				item := qt.NewQTableWidgetItem2(c)
-				item.SetToolTip(c)
+				item.SetToolTip(plainToolTip(c))
 				w.actTable.SetItem(i, j, item)
 			}
 		}
@@ -138,7 +137,11 @@ func (w *Window) showActivity(force bool) {
 	if len(warnings) > 10 {
 		warnings = warnings[len(warnings)-10:]
 	}
-	text := strings.Join(warnings, "\n")
+	lines := make([]string, 0, len(warnings))
+	for _, warning := range warnings {
+		lines = append(lines, warningText(warning, time.Now()))
+	}
+	text := strings.Join(lines, "\n")
 	if text != w.actWarnings.ToPlainText() {
 		w.actWarnings.SetPlainText(text)
 		if text != "" {
@@ -147,6 +150,27 @@ func (w *Window) showActivity(force bool) {
 	}
 	w.actWarnings.SetVisible(text != "")
 	w.actWarnLabel.SetVisible(text != "")
+}
+
+// plainToolTip is a tooltip that shows text as it is. Qt takes a tooltip
+// that looks like HTML for markup, and people who connect choose the names
+// of the files: <img src="…"> in one would have Qt read a file of this
+// computer.
+func plainToolTip(text string) string {
+	if text == "" {
+		return ""
+	}
+	return "<p style='white-space:pre-wrap'>" + html.EscapeString(text) + "</p>"
+}
+
+// warningText is a warning as the list shows it: when it came last, and
+// how often.
+func warningText(warning app.Warning, now time.Time) string {
+	text := when(warning.Time, now) + "  " + warning.Text
+	if warning.Times > 1 {
+		text += fmt.Sprintf(" (%d times)", warning.Times)
+	}
+	return text
 }
 
 // clearActivity hides what is listed: Clear activity.

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,8 +63,44 @@ func TestRunFlags(t *testing.T) {
 		t.Errorf("an argument: %d %q", code, errOut.String())
 	}
 	errOut.Reset()
-	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 {
-		t.Errorf("an unknown flag: %d %q", code, errOut.String())
+	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "no-such-flag") || out.Len() != 0 {
+		t.Errorf("an unknown flag: %d %q %q", code, out.String(), errOut.String())
+	}
+	errOut.Reset()
+	if code := run([]string{"--help"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "-start-sharing") || errOut.Len() != 0 {
+		t.Errorf("--help: %d %q %q", code, out.String(), errOut.String())
+	}
+}
+
+// Without a desktop the program says so, where Qt would abort it.
+func TestNoDisplay(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS has no such variables")
+	}
+	rt := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	for _, v := range []string{"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"} {
+		t.Setenv(v, "")
+	}
+	if hasDisplay() {
+		t.Error("a display without any")
+	}
+	if os.Geteuid() != 0 { // refused before
+		var out, errOut bytes.Buffer
+		if code := run(nil, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "no desktop") {
+			t.Errorf("without a desktop: %d %q", code, errOut.String())
+		}
+	}
+	if err := os.WriteFile(filepath.Join(rt, "wayland-0"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !hasDisplay() {
+		t.Error("Wayland's default socket is not found")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("DISPLAY", ":0")
+	if !hasDisplay() {
+		t.Error("DISPLAY is not looked at")
 	}
 }
 

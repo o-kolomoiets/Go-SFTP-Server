@@ -97,6 +97,8 @@ func TestAccessibleNames(t *testing.T) {
 		for k, f := range w.fields {
 			controls[k] = f.QWidget
 		}
+		controls["user"] = w.userBox.QWidget
+		controls["find"] = w.folders[0].find.QWidget
 		for what, c := range controls {
 			if c.AccessibleName() == "" {
 				t.Errorf("%s has no accessible name", what)
@@ -138,12 +140,15 @@ func TestShareAndStop(t *testing.T) {
 		if len(w.folders) != 1 {
 			t.Errorf("%d folders listed, want 1", len(w.folders))
 		}
-		for _, k := range []string{"host", "port", "user", "fingerprint", "known_hosts", "command"} {
+		for _, k := range []string{"host", "port", "fingerprint", "known_hosts", "command"} {
 			if w.fields[k].Text() == "" {
 				t.Errorf("connection detail %s is empty", k)
 			}
 		}
-		if got := w.fields["user"].Text(); got != "partner" {
+		if got, want := w.fields["addresses"].Text(), strings.Join(w.shown.Addresses, ", "); got != want {
+			t.Errorf("addresses = %q, want %q", got, want)
+		}
+		if got := w.userBox.CurrentText(); got != "partner" {
 			t.Errorf("user = %q", got)
 		}
 		if !strings.HasPrefix(w.fields["fingerprint"].Text(), "SHA256:") || !strings.Contains(w.fields["command"].Text(), "partner@") {
@@ -202,8 +207,8 @@ func TestStartSharingAtLaunch(t *testing.T) {
 		if len(again.folders) != 1 || again.folders[0].access.CurrentIndex() != accessRead || again.port.Value() != port {
 			t.Errorf("the second window shows %d folders, port %d", len(again.folders), again.port.Value())
 		}
-		if again.fields["user"].Text() != "partner" {
-			t.Errorf("user = %q", again.fields["user"].Text())
+		if again.userBox.CurrentText() != "partner" {
+			t.Errorf("user = %q", again.userBox.CurrentText())
 		}
 	})
 	mainthread.Wait(func() { again.stopSharing(true) })
@@ -234,7 +239,7 @@ func TestStartSharingAtLaunch(t *testing.T) {
 		if got := folderNames(again); got != "Inbox 2" || again.folders[0].remove.IsEnabled() {
 			t.Errorf("folders after removing Inbox: %q, Remove enabled %v", got, again.folders[0].remove.IsEnabled())
 		}
-		if again.fields["user"].Text() != "partner" || len(again.peopleRows) != 1 || len(again.cur.People[0].Access) != 0 {
+		if again.userBox.CurrentText() != "partner" || len(again.peopleRows) != 1 || len(again.cur.People[0].Access) != 0 {
 			t.Errorf("partner kept a removed folder: %+v", again.cur.People)
 		}
 	})

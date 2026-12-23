@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -117,9 +118,7 @@ func (w *Window) addPersonRow(p supervisor.Person) {
 	l := qt.NewQHBoxLayout2()
 	l.SetContentsMargins(0, 0, 0, 0)
 	r.w.SetLayout(l.QLayout)
-	label := qt.NewQLabel3(personText(p))
-	label.SetWordWrap(true)
-	l.AddWidget2(label.QWidget, 1)
+	l.AddWidget2(newLabel(personText(p)).QWidget, 1)
 	r.access = qt.NewQPushButton3("Access…")
 	r.access.SetAccessibleName("Access of " + p.Name)
 	r.access.OnClicked(func() { w.editAccess(r.p) })
@@ -166,8 +165,11 @@ func personText(p supervisor.Person) string {
 		access = strings.Join(parts, ", ")
 	}
 	s := fmt.Sprintf("%s (%s). %s", p.Name, strings.Join(how, " or "), access)
-	if p.Status == "disabled" {
+	switch p.Status {
+	case "disabled":
 		s += ". Disabled"
+	case "expired": // set by hand
+		s += ". Expired: they may no longer log in"
 	}
 	return s
 }
@@ -178,9 +180,11 @@ func (w *Window) editAccess(p supervisor.Person) {
 	dlg.SetWindowTitle("Access of " + p.Name)
 	l := qt.NewQVBoxLayout2()
 	dlg.SetLayout(l.QLayout)
-	intro := qt.NewQLabel3(fmt.Sprintf("What %s may do in each folder:", p.Name))
-	intro.SetWordWrap(true)
-	l.AddWidget(intro.QWidget)
+	intro := fmt.Sprintf("What %s may do in each folder:", p.Name)
+	if slices.ContainsFunc(w.cur.Settings.Folders, func(f supervisor.Folder) bool { return f.ReadOnly }) {
+		intro = fmt.Sprintf("What %s may do in each folder. In a read-only folder nobody changes anything, whatever you choose:", p.Name)
+	}
+	l.AddWidget(newLabel(intro).QWidget)
 	form := qt.NewQFormLayout2()
 	combos := map[string]*qt.QComboBox{}
 	values := map[string][]string{}
@@ -199,8 +203,15 @@ func (w *Window) editAccess(p supervisor.Person) {
 			i = len(vals) - 1
 		}
 		c.SetCurrentIndex(i)
-		c.SetAccessibleName(f.Name)
-		form.AddRow3(f.Name+":", c.QWidget)
+		name := f.Name
+		if f.ReadOnly {
+			name += " (read only)"
+		}
+		c.SetAccessibleName(name)
+		label := newLabel(name + ":")
+		label.SetWordWrap(false)
+		label.SetBuddy(c.QWidget)
+		form.AddRow(label.QWidget, c.QWidget)
 		combos[f.Name], values[f.Name] = c, vals
 	}
 	l.AddLayout(form.QLayout)
@@ -244,9 +255,7 @@ func (w *Window) newPassword(p supervisor.Person) {
 	dlg.SetWindowTitle("New password for " + p.Name)
 	l := qt.NewQVBoxLayout2()
 	dlg.SetLayout(l.QLayout)
-	note := qt.NewQLabel3(fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name))
-	note.SetWordWrap(true)
-	l.AddWidget(note.QWidget)
+	l.AddWidget(newLabel(fmt.Sprintf("The new password for %s. A public key they have keeps working.", p.Name)).QWidget)
 	row := qt.NewQHBoxLayout2()
 	field := qt.NewQLineEdit2()
 	field.SetEchoMode(qt.QLineEdit__Password)
@@ -278,6 +287,9 @@ func (w *Window) newPassword(p supervisor.Person) {
 func (w *Window) applyPassword(p supervisor.Person, pw string) {
 	if err := supervisor.CheckPassword(pw); err != nil {
 		w.fail(err.Error(), "")
+		return
+	}
+	if w.cur.PasswordRewrites() && !w.mayRewrite() {
 		return
 	}
 	w.change(p.Name+" has a new password.", nil, func(ctx context.Context) (app.Change, error) {
@@ -317,6 +329,9 @@ func (w *Window) addPerson() {
 		w.name.SetFocus()
 		return
 	}
+	if p.Password != "" && w.cur.PasswordRewrites() && !w.mayRewrite() {
+		return
+	}
 	access := f.Access()
 	w.changeThen(fmt.Sprintf("Added %s.", p.Name), nil, func(ctx context.Context) (app.Change, error) {
 		return w.app.AddPerson(ctx, p, access)
@@ -327,12 +342,111 @@ func (w *Window) addPerson() {
 	})
 }
 
-// setFolders writes the folders at once; narrowed are the people the
-// change takes something from.
-func (w *Window) setFolders(folders []supervisor.Folder, done string, narrowed []string) {
-	w.change(done, narrowed, func(ctx context.Context) (app.Change, error) {
+// setFolders writes the folders at once. While one of them is not found
+// the list alone keeps them (unsaved): gosftpd writes no configuration
+// with a missing folder.
+func (w *Window) setFolders(folders []supervisor.Folder, done string) {
+	if names := w.unfound(folders); len(names) > 0 {
+		w.unsaved = folders
+		w.showFolders()
+		w.setStatus(fmt.Sprintf("%s This is not saved yet. %s", done, notFound(folders, names)))
+		return
+	}
+	if !w.mayRewrite() {
+		w.showFolders()
+		return
+	}
+	w.changeThen(done, losers(w.cur.People, w.cur.Settings.Folders, folders), func(ctx context.Context) (app.Change, error) {
 		return w.app.SetFolders(ctx, folders)
+	}, func() { w.unsaved = nil })
+}
+
+// mayRewrite asks before a change that writes config.toml again, when
+// that would drop settings made by hand.
+func (w *Window) mayRewrite() bool {
+	if len(w.cur.ByHand) == 0 {
+		return true
+	}
+	if w.confirm("Drop the settings made by hand?", fmt.Sprintf("%s has settings made by hand: %s. "+
+		"This change writes the file again without them. To keep them, press No and make the change in the file.",
+		w.app.G.Layout.Config(), strings.Join(w.cur.ByHand, ", "))) {
+		return true
+	}
+	w.setStatus("Nothing was changed: the settings made by hand stay.")
+	return false
+}
+
+// losers returns the people who lose something when the folders go from
+// before to after: a folder, or the uploads to one.
+func losers(people []supervisor.Person, before, after []supervisor.Folder) []string {
+	var names []string
+	for _, p := range people {
+		if slices.ContainsFunc(before, func(b supervisor.Folder) bool {
+			perm := p.Access[b.Name]
+			i := slices.IndexFunc(after, func(a supervisor.Folder) bool { return a.Name == b.Name })
+			return perm != "" && (i < 0 || perm != "read" && after[i].ReadOnly && !b.ReadOnly)
+		}) {
+			names = append(names, p.Name)
+		}
+	}
+	return names
+}
+
+// findFolder asks where a folder is now that was not found, unless it is
+// back.
+func (w *Window) findFolder(r *folderRow) {
+	w.busy = true
+	w.updateEnabled()
+	w.run(func(context.Context) func() {
+		back := len(app.Missing([]supervisor.Folder{r.folder})) == 0
+		return func() {
+			w.busy = false
+			w.updateEnabled()
+			switch {
+			case w.quitDone: // the window was closed meanwhile
+				w.afterChange()
+			case back:
+				w.folderIsBack(r.folder.Name)
+			default:
+				if path := w.askFolder("Where is the folder " + r.folder.Name + " now?"); path != "" {
+					w.moveFolder(r.folder.Name, path)
+				}
+			}
+		}
 	})
+}
+
+// folderIsBack shares the folder of name again, which was not found
+// before.
+func (w *Window) folderIsBack(name string) {
+	done := fmt.Sprintf("The folder %s is there again.", name)
+	if w.unsaved == nil {
+		w.change(done, nil, w.app.Recheck)
+		return
+	}
+	w.cur.Missing = slices.DeleteFunc(slices.Clone(w.cur.Missing), func(n string) bool { return n == name })
+	w.setFolders(w.listedFolders(), done)
+}
+
+// moveFolder shares the folder at path under name, whose folder was not
+// found: the people who may use it keep their access.
+func (w *Window) moveFolder(name, path string) {
+	path = filepath.Clean(path)
+	folders := w.listedFolders()
+	i := slices.IndexFunc(folders, func(f supervisor.Folder) bool { return f.Name == name })
+	if i < 0 {
+		return
+	}
+	if folders[i].Path == path {
+		w.folderIsBack(name)
+		return
+	}
+	if j := slices.IndexFunc(folders, func(f supervisor.Folder) bool { return f.Path == path }); j >= 0 {
+		w.fail(fmt.Sprintf("%s is shared already, as %s. Choose the folder %s, or remove it.", path, folders[j].Name, name), "")
+		return
+	}
+	folders[i].Path = path
+	w.setFolders(folders, fmt.Sprintf("Found %s at %s. The people who may use it keep their access.", name, path))
 }
 
 // listedFolders are the folders as the rows show them.
@@ -351,20 +465,20 @@ func (w *Window) folderAccessChanged(r *folderRow) {
 	if !w.cur.Configured {
 		return
 	}
-	readOnly := r.access.CurrentIndex() == accessRead
-	var narrowed []string
-	if readOnly {
+	done := fmt.Sprintf("People may upload to %s, as what each may do allows.", r.folder.Name)
+	if r.access.CurrentIndex() == accessRead {
+		done = r.folder.Name + " is read-only."
+		var only []string // who can do nothing with it any more
 		for _, p := range w.cur.People {
-			if perm := p.Access[r.folder.Name]; perm != "" && perm != "read" {
-				narrowed = append(narrowed, p.Name)
+			if p.Access[r.folder.Name] == "upload" {
+				only = append(only, p.Name)
 			}
 		}
+		if len(only) > 0 {
+			done += fmt.Sprintf(" %s may only upload to it, and now can neither upload nor download: to let them download, press Access… next to the name and choose Read.", listed(only))
+		}
 	}
-	done := r.folder.Name + " is read-only."
-	if !readOnly {
-		done = fmt.Sprintf("People may upload to %s, as what each may do allows.", r.folder.Name)
-	}
-	w.setFolders(w.listedFolders(), done, narrowed)
+	w.setFolders(w.listedFolders(), done)
 }
 
 // removeSharedFolder stops sharing a folder of the configuration, after
@@ -386,13 +500,8 @@ func (w *Window) removeSharedFolder(r *folderRow) {
 			strings.Join(who, ", "), map[bool]string{true: "s"}[len(who) == 1], r.folder.Name)}, moves...), " ")) {
 		return
 	}
-	var folders []supervisor.Folder
-	for _, f := range w.listedFolders() {
-		if f.Path != r.folder.Path {
-			folders = append(folders, f)
-		}
-	}
-	w.setFolders(folders, fmt.Sprintf("Stopped sharing %s.", r.folder.Name), who)
+	folders := slices.DeleteFunc(w.listedFolders(), func(f supervisor.Folder) bool { return f.Name == r.folder.Name })
+	w.setFolders(folders, fmt.Sprintf("Stopped sharing %s.", r.folder.Name))
 }
 
 // setOnConflict writes what an upload to an existing file does.
@@ -402,6 +511,10 @@ func (w *Window) setOnConflict(i int) {
 	}
 	v := onConflictChoices[i].value
 	if v == w.cur.Settings.OnConflict {
+		return
+	}
+	if !w.mayRewrite() {
+		w.showFolders() // and the choice as it was
 		return
 	}
 	w.change("Uploads to an existing file: "+strings.ToLower(onConflictChoices[i].label[:1])+onConflictChoices[i].label[1:]+".", nil,
@@ -427,14 +540,16 @@ func (w *Window) changeThen(done string, narrowed []string, job func(context.Con
 		cur, loadErr := w.app.Load(ctx)
 		return func() {
 			w.busy = false
+			if err == nil && then != nil {
+				then()
+			}
 			if loadErr == nil {
 				w.cur = cur
 				w.showFolders()
 				w.showPeople()
-				w.refreshUser()
-			}
-			if err == nil && then != nil {
-				then()
+				if w.state == sharing {
+					w.showUser(w.user)
+				}
 			}
 			w.changed(done, narrowed, c, firstError(err, loadErr), wasSharing)
 			w.afterChange()
@@ -473,14 +588,17 @@ func (w *Window) changed(done string, narrowed []string, c app.Change, err error
 		return
 	}
 	if err != nil {
-		summary := err.Error()
+		summary, more := err.Error(), ""
+		if s := notFoundIn(w.cur, err); s != "" {
+			summary, more = "This cannot be saved now. "+s, err.Error()
+		}
 		switch {
 		case c.Reloaded:
 			summary += " gosftpd read what was saved before the error, and uses it already."
 		case c.ReloadFailed != "":
 			summary += fmt.Sprintf(" gosftpd also refused to read the configuration (%s) and keeps sharing as before.", c.ReloadFailed)
 		}
-		w.fail(summary, joinNonEmpty(c.Warnings, c.ReloadDetail))
+		w.fail(summary, joinNonEmpty(more, c.Warnings, c.ReloadDetail))
 		return
 	}
 	w.showMore(c.Warnings)
@@ -524,18 +642,32 @@ func (w *Window) changed(done string, narrowed []string, c app.Change, err error
 	w.updateEnabled()
 }
 
-// refreshUser shows the connection details for another person when the
-// one shown was removed or disabled.
-func (w *Window) refreshUser() {
-	if w.state != sharing || w.user == "" {
-		return
+// showUser shows the connection details for user: the first person who may
+// log in when user may not, and nobody when none may.
+func (w *Window) showUser(user string) {
+	var names []string
+	for _, p := range w.cur.People {
+		if p.Status == "active" {
+			names = append(names, p.Name)
+		}
 	}
-	if slices.ContainsFunc(w.cur.People, func(p supervisor.Person) bool { return p.Name == w.user && p.Status != "disabled" }) {
-		return
+	if !slices.Contains(names, user) {
+		user = strings.Join(names[:min(1, len(names))], "")
 	}
-	w.user = userFor(app.Form{}, w.cur)
-	w.fields["user"].SetText(w.user)
-	w.fields["command"].SetText(w.shown.SFTPCommand(w.user))
+	if !slices.Equal(names, w.users) {
+		w.users = names
+		w.userBox.Clear()
+		w.userBox.AddItems(names)
+		w.userBox.SetEnabled(len(names) > 0)
+	}
+	w.userBox.SetCurrentIndex(slices.Index(names, user))
+	command := ""
+	if user != "" {
+		command = w.shown.SFTPCommand(user)
+	}
+	w.user = user
+	w.fields["command"].SetText(command)
+	w.fields["command"].SetCursorPosition(0)
 }
 
 // restart stops gosftpd and starts it again (Restart now). ask is true
@@ -575,16 +707,31 @@ func (w *Window) restart(ask bool) {
 	})
 }
 
+// newBox is a message box that shows text as it is, as newLabel does.
+func newBox(icon qt.QMessageBox__Icon, title, text string, buttons qt.QMessageBox__StandardButton, parent *qt.QWidget) *qt.QMessageBox {
+	box := qt.NewQMessageBox6(icon, title, "", buttons, parent)
+	box.SetTextFormat(qt.PlainText)
+	box.SetText(text)
+	return box
+}
+
+// ShowError shows an error in a box of its own, before there is a window.
+func ShowError(text string) {
+	newBox(qt.QMessageBox__Critical, "gosftpd", text, qt.QMessageBox__Ok, nil).Exec()
+}
+
 // askYesNo asks a yes or no question: Window.confirm, which tests
 // replace.
 func (w *Window) askYesNo(title, text string) bool {
-	return qt.QMessageBox_Question2(w.win.QWidget, title, text, qt.QMessageBox__Yes, qt.QMessageBox__No) == int(qt.QMessageBox__Yes)
+	box := newBox(qt.QMessageBox__Question, title, text, qt.QMessageBox__Yes|qt.QMessageBox__No, w.win.QWidget)
+	defer box.DeleteLater()
+	return box.Exec() == int(qt.QMessageBox__Yes)
 }
 
 // showGenerated shows a generated password once, to copy. The dialog,
 // and so the password in plain text, goes when it closes.
 func (w *Window) showGenerated(who, p string) {
-	box := qt.NewQMessageBox6(qt.QMessageBox__Information, "Generated password",
+	box := newBox(qt.QMessageBox__Information, "Generated password",
 		fmt.Sprintf("The password for %s is:\n\n%s\n\nSend it to them in a safe way. It is shown only now: gosftpd keeps only a hash of it.", who, p),
 		qt.QMessageBox__Close, w.win.QWidget)
 	box.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)

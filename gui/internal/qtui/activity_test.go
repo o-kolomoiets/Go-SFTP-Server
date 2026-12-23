@@ -36,6 +36,21 @@ func TestStateText(t *testing.T) {
 	}
 }
 
+func TestWarningText(t *testing.T) {
+	now := time.Date(2026, 11, 19, 18, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		w    app.Warning
+		want string
+	}{
+		{app.Warning{Time: now.Add(-time.Hour), Text: "One.", Times: 1}, "17:00:00  One."},
+		{app.Warning{Time: now.Add(-48 * time.Hour), Text: "Two.", Times: 3}, "17 Nov 18:00  Two. (3 times)"},
+	} {
+		if got := warningText(tc.w, now); got != tc.want {
+			t.Errorf("warningText = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestSizeAndWhen(t *testing.T) {
 	for _, tc := range []struct {
 		n    int64
