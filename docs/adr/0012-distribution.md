@@ -217,8 +217,8 @@ dockers_v2:
     platforms: [linux/amd64, linux/arm64]
     sbom: false                 # the SBOM attestation comes from the pinned scanner (Signatures, SBOM and provenance)
     flags:
-      # docker/buildkit-syft-scanner 1.12.0, what stable-1 named on 2026-10-24
-      - "{{ if not .IsSnapshot }}--attest=type=sbom,generator=docker.io/docker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9{{ end }}"
+      # docker/buildkit-syft-scanner 1.13.0, what stable-1 named on 2026-12-23
+      - "{{ if not .IsSnapshot }}--attest=type=sbom,generator=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430{{ end }}"
     labels:
       org.opencontainers.image.source: https://github.com/o-kolomoiets/Go-SFTP-Server
       org.opencontainers.image.revision: "{{ .FullCommit }}"
@@ -378,8 +378,8 @@ release:
   arguments).
 - **The image's SBOM** is an SPDX attestation per platform in the pushed
   index, written by BuildKit's syft scanner pinned by tag and digest,
-  `docker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b55…` (it bundles syft
-  v1.51.0). GoReleaser's default `sbom: true` passes `--attest=type=sbom`
+  `docker/buildkit-syft-scanner:1.13.0@sha256:a1903793…` (it bundles syft
+  v1.57.2). GoReleaser's default `sbom: true` passes `--attest=type=sbom`
   without a generator, and BuildKit v0.33.1 then runs its default,
   `docker/buildkit-syft-scanner:stable-1`, a floating tag, inside the
   release build. The scanner mounts the image read-only and BuildKit keeps
