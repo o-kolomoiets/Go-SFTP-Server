@@ -6,6 +6,8 @@
 #   container keeps the host key;
 # - a reload: the configuration replaced with sed -i (a new inode) in the
 #   mounted directory and docker kill -s HUP; a removed user is refused;
+# - the docker-user block: a partner added with the image's user add, who
+#   can upload and not download;
 # - the hint: started with -v ./gosftpd:/etc/gosftpd:ro while ./gosftpd
 #   does not exist, the container exits 2 with the hint, whose commands are
 #   followed (the key placeholder replaced before the chown and chmod) to
@@ -159,8 +161,11 @@ sftp_as() {
 		"$user@127.0.0.1"
 }
 
+# not COMMAND...: COMMAND fails.
+not() { ! "$@" 2>/dev/null; }
+
 # refused USER PORT KNOWN_HOSTS: USER cannot log in.
-refused() { ! sftp_as "$1" "$2" "$3" ls 2>/dev/null; }
+refused() { not sftp_as "$1" "$2" "$3" ls; }
 
 # logs CONTAINER: the container's standard output and error.
 logs() { docker logs "$1" 2>&1; }
@@ -315,6 +320,19 @@ done
 check "the log says \"configuration reloaded\"" test "$(count 'configuration reloaded' "$(logs gosftpd)")" -gt "$reloads"
 check "alice, removed, is refused" refused alice 2022 "$WORK/known_hosts"
 check "bob, added, logs in" sftp_as bob 2022 "$WORK/known_hosts" ls
+
+phase "the docker-user block"
+ssh-keygen -q -t ed25519 -N '' -C partner@laptop -f "$WORK/partner"
+cp "$WORK/partner.pub" partner.pub
+"$ROOT/test/docs/run-block.sh" docker-user | tee "$WORK/docker-user.out"
+check "the block ends with \"configuration reloaded\"" \
+	grep -q 'configuration reloaded' <(tail -n 1 "$WORK/docker-user.out")
+equal "gosftpd/config.toml" "$(owner_mode gosftpd/config.toml)" "0:65532 640"
+KEY="$WORK/partner" check "partner, added, uploads" \
+	sftp_as partner 2022 "$WORK/known_hosts" "put $WORK/upload.bin partner.bin"
+KEY="$WORK/partner" check "partner cannot download" \
+	not sftp_as partner 2022 "$WORK/known_hosts" "get partner.bin $WORK/partner.bin"
+check "bob, still there, logs in" sftp_as bob 2022 "$WORK/known_hosts" ls
 # The container keeps running: the compose block follows the Quickstart.
 
 phase "the hint for a missing host directory, followed"

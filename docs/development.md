@@ -112,13 +112,17 @@ failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 The Go tests in `test/docs` check parts of the documentation against the
 code:
 
+- the first steps of the README and of [quickstart.md](quickstart.md),
+  followed like a new user: the pages' own commands, in their order, in an
+  empty home directory with an SSH key (`TestFirstSteps`; it needs
+  OpenSSH's `sftp`, and is skipped as root and on Windows);
 - every link between the pages, and the heading it names;
 - that every page and picture has a row in
   [docs-checklist.md](docs-checklist.md);
 - the command blocks of [install.md](install.md) that the image and package
   tests and the release workflows run (`test/docs/run-block.sh`), that the
-  copies of its Quickstart are the same, that the examples name one version,
-  and that the Compose examples are valid;
+  copies of its Docker commands are the same, that the examples name one
+  version, and that the Compose examples are valid;
 - [compatibility.md](compatibility.md), and the tests that
   [security/self-assessment.md](security/self-assessment.md) names;
 - the package table of [architecture.md](architecture.md) (names and

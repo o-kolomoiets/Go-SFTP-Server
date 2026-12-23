@@ -27,7 +27,7 @@ earlier. gosftpd reopens the audit log first, then reads and checks the
 same configuration file again, and switches only if it is valid. New logins
 get the new configuration; open connections keep the one they logged in
 under. What a reload changes, and what it does not, is in
-[configuration.md](configuration.md#reload). A reload never runs a new
+[configuration.md](configuration.md#what-a-reload-does). A reload never runs a new
 binary: that takes a restart ([Upgrades](#upgrades)).
 
 Check first: a reload that fails changes nothing, and says so only in the

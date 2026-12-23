@@ -254,7 +254,7 @@ A reload checks what the new configuration uses against the rules applied
 at start; it does not compute them again, since a directory may have
 become shared or dedicated since. What the rules do not cover needs a
 restart, and `server.reload` names its key in `restart_required`
-([configuration.md](configuration.md#reload)):
+([configuration.md](configuration.md#what-a-reload-does)):
 
 - a new or moved mount outside the rules is unavailable, and so is a mount
   directory recreated, or with a file system mounted on it, since the start

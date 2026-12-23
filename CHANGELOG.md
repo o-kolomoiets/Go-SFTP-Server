@@ -502,7 +502,7 @@ refused (see Changed).
   left out until the next reload. A remounted mount directory is opened
   anew for new logins, with `mount reopened` in the log (under Landlock:
   after a restart, see Changed). See
-  [docs/configuration.md](docs/configuration.md#reload)
+  [docs/configuration.md](docs/configuration.md#what-a-reload-does)
   and [ADR 0005](docs/adr/0005-reload.md).
 - Audit event `server.reload`; `conn.close` result `revoked`.
 - `sd_notify`: `READY=1`, `RELOADING=1` with `MONOTONIC_USEC`, `STOPPING=1`

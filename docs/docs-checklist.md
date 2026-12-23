@@ -15,7 +15,7 @@ can also be started by hand at any time: work through this page.
 
 ## When a full update is due
 
-Last full update: `a82a1b3`, 2026-11-07, for v0.5.0.
+Last full update: `7121d1f`, 2026-12-23, for v0.6.0.
 
 One of these since that commit is enough:
 
@@ -38,7 +38,7 @@ full update that is already open as a pull request: finish that one.
 To see what changed since the last one:
 
 ```sh
-BASE=a82a1b3   # the commit above
+BASE=7121d1f   # the commit above
 git fetch origin main
 git log --first-parent --oneline "$BASE..origin/main"
 git diff "$BASE" origin/main -- CHANGELOG.md
@@ -105,8 +105,10 @@ own, with a script that makes it again, and a row here.
 
 ### 4. Every page
 
-Read each page from top to bottom, run its commands, and compare it with
-its source:
+Read each page from top to bottom, run its commands with the release's
+binary as an ordinary user, and compare it with its source. Where the page
+is right and the program is not, the program is fixed, in a pull request
+of its own, before the stable version.
 
 | Page | Compare with |
 |---|---|
@@ -146,12 +148,14 @@ someone copies them long after.
 
 ### 5. Check it
 
-- `go test ./test/docs/ ./test/release/` passes. It compares part of the
-  pages with the code; the rest is what this checklist is for.
+- `go test ./test/docs/ ./test/release/` passes, as a user other than root.
+  It compares part of the pages with the code and follows the first steps of
+  the README and the quickstart; the rest is what this checklist is for.
 - Someone who did not write the text (another person, or an agent given
-  only the pages) follows the quickstart, and the page of each big new
-  feature, on a clean system. Whatever they had to guess is a mistake on
-  the page.
+  only the pages, not the repository) follows the quickstart, and the page
+  of each big new feature, on a clean system, as the person who shares and
+  as the one who connects. Whatever they had to guess is a mistake on the
+  page.
 - The README is read once more on GitHub, in the light and the dark theme
   and on a phone: the pictures load, the tables fit.
 
@@ -159,5 +163,5 @@ someone copies them long after.
 
 Set the commit, the date and the version under
 [When a full update is due](#when-a-full-update-is-due), here and in its
-`BASE=`, to the last commit of `main` that the update covers. Add a line to the log in
-`TASKS.md`, and write down there what was left out and why.
+`BASE=`, to the last commit of `main` that the update covers. Add a line to
+the log in `TASKS.md`, and write down there what was left out and why.

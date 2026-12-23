@@ -408,6 +408,28 @@ the host keys and the data stay where they are.
   `gosftpd user add` would run the old version. Remove it:
   `sudo rm /usr/local/bin/gosftpd`.
 
+### Take the Quickstart's key, users and files along
+
+The packages and the archive install bring a configuration of their own,
+`/etc/gosftpd/config.toml`: one mount, `inbox`, in `/srv/sftp/inbox`, no
+users yet, and a new host key, which clients that know the
+[Quickstart](quickstart.md#several-users-with-a-configuration-file)'s would
+report as a changed host. To go on where you left off, stop the Quickstart's
+server and, after the install, from the directory that holds `share`:
+
+```sh
+sudo systemctl stop gosftpd
+# The host key, from the path that gosftpd serve printed:
+sudo install -d -o gosftpd -g gosftpd -m 0700 /var/lib/gosftpd
+sudo install -o gosftpd -g gosftpd -m 0600 ~/.config/gosftpd/ssh_host_ed25519_key* /var/lib/gosftpd/
+# The files:
+sudo install -d -o gosftpd -g gosftpd -m 0750 /srv/sftp/inbox
+sudo cp -R share/. /srv/sftp/inbox/ && sudo chown -R gosftpd:gosftpd /srv/sftp/inbox
+# Every user again, now for the mount inbox:
+sudo gosftpd user add partner --key partner.pub --access inbox=upload --write --config /etc/gosftpd/config.toml
+sudo systemctl start gosftpd
+```
+
 ## systemd before 253
 
 `Type=notify-reload` came with systemd 253 and EL9's 252-21. Older systemd
@@ -619,21 +641,33 @@ Two variants:
 
 [Compose](#compose) takes over from either.
 
-To change the configuration, edit `gosftpd/config.toml`, check it as the
-server will read it, and reload:
+To add a user, let the image print the lines for the configuration. Then
+check the file as the server will read it, and reload. `partner.pub` is the
+public key your partner sent you:
 
+<!-- ci:docker-user -->
 ```sh
+docker run --rm "ghcr.io/o-kolomoiets/gosftpd:v$V" user add partner --key "$(cat partner.pub)" --access data=upload |
+  sudo tee -a gosftpd/config.toml
 docker exec gosftpd gosftpd config validate --check-fs
 docker kill -s HUP gosftpd
-docker logs --tail 5 gosftpd 2>&1 | grep 'configuration reload'
+sleep 1; docker logs --tail 5 gosftpd 2>&1 | grep 'configuration reload'
 ```
+<!-- /ci -->
 
 The log says `configuration reloaded`, or `configuration reload failed;
-the running configuration stays` with the reason. A reload never
-changes the image. To upgrade, read the [CHANGELOG](../CHANGELOG.md), then
-replace the container with one of the new version and the same volumes:
-`docker stop gosftpd && docker rm gosftpd`, and the `docker run` above with
-the new tag. For tests, `serve --ephemeral` also runs in the container
+the running configuration stays` with the reason. For any other change, edit
+`gosftpd/config.toml` (with `sudo`, unless it is yours as in the second
+variant) and run the last three commands. A reload never changes the image.
+
+If `sftp` warns that the host identification has changed, another server had
+port 2022 before, such as a gosftpd without Docker, with its own host key.
+`ssh-keygen -R '[localhost]:2022'` makes `sftp` forget it.
+
+To upgrade, read the [CHANGELOG](../CHANGELOG.md), then replace the container
+with one of the new version and the same volumes: `docker stop gosftpd &&
+docker rm gosftpd`, and the `docker run` above with the new tag. For tests,
+`serve --ephemeral` also runs in the container
 ([configuration.md](configuration.md#in-a-container)).
 
 ### Compose
@@ -695,16 +729,40 @@ EOF
 The release workflow signs `checksums.txt`, which lists every archive,
 package and SBOM (from v0.6.0 also the macOS app and Qt's source),
 `digests.txt`, which names the image's digest, and the image with cosign,
-keyless, and attests their build provenance. These
-commands check a release before you install it: the signature of
-`checksums.txt`, the archive against it, the archive's provenance, the
-signature of `digests.txt`, and the image by the digest it names. They
-need cosign v3.0 or later (v2.6 only with `--new-bundle-format`; older
-releases find no signature) and gh 2.68.0 or later, the first whose
-`attestation verify` has `--source-ref`. gh must be logged in (`gh auth
-login`, or a token in `GH_TOKEN`): `gh release download` and the
-attestations API need a token, of any account. The release workflow runs the
-same commands before a release is published, and the **Verify release**
+keyless, and attests their build provenance. Check a release before you
+install it. You need [cosign](https://github.com/sigstore/cosign/releases)
+v3.0 or later (v2.6 only with `--new-bundle-format`; older releases find no
+signature).
+
+### The archives with cosign alone
+
+To install an archive or a package you need only the signature of
+`checksums.txt`, and neither gh nor a GitHub account. In an empty directory:
+
+<!-- ci:verify-archive -->
+```sh
+V=0.5.0
+URL="https://github.com/o-kolomoiets/Go-SFTP-Server/releases/download/v$V"
+curl -fsSL --remote-name-all "$URL/gosftpd_${V}_linux_amd64.tar.gz" "$URL/checksums.txt" "$URL/checksums.txt.sigstore.json"
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/o-kolomoiets/Go-SFTP-Server/.github/workflows/release.yml@refs/tags/v$V" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+```
+<!-- /ci -->
+
+`Verified OK` says that this project's release workflow, running for that
+version's tag, made `checksums.txt`; the archive's `OK` that it is the file
+listed there. For another file, change its name in the `curl` line.
+
+### Everything the release signs
+
+These commands also check the archive's provenance, the signature of
+`digests.txt`, and the image by the digest it names. They need gh 2.68.0 or
+later, the first whose `attestation verify` has `--source-ref`, and gh must
+be logged in (`gh auth login`, or a token in `GH_TOKEN`): `gh release
+download` and the attestations API need a token, of any account. The release
+workflow runs them before a release is published, and the **Verify release**
 workflow again once it is.
 
 Set `V` to the version to check. For v0.5.0, leave out

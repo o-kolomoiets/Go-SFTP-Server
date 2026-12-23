@@ -4,6 +4,7 @@ package docs
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,9 +26,11 @@ var (
 
 // anchors returns the anchors that GitHub gives the headings of a page: in
 // lower case, without punctuation, with a hyphen for each space, and with
-// -1, -2 and so on after the first heading of the same name.
-func anchors(page string) map[string]bool {
-	out, seen := map[string]bool{}, map[string]int{}
+// -1, -2 and so on after the first heading of the same name. The value is
+// the number of headings that give the anchor: a link to one that two share
+// reaches the first, whichever it means.
+func anchors(page string) map[string]int {
+	out := map[string]int{}
 	for _, m := range heading.FindAllStringSubmatch(codeBlock.ReplaceAllString(page, ""), -1) {
 		text := mdLink.ReplaceAllString(m[1], "$1")
 		slug := strings.Map(func(r rune) rune {
@@ -39,12 +42,10 @@ func anchors(page string) map[string]bool {
 			}
 			return -1
 		}, strings.TrimSpace(text))
-		if n := seen[slug]; n > 0 {
-			out[slug+"-"+strconv.Itoa(n)] = true
-		} else {
-			out[slug] = true
+		if n := out[slug]; n > 0 {
+			out[slug+"-"+strconv.Itoa(n)] = 1
 		}
-		seen[slug]++
+		out[slug]++
 	}
 	return out
 }
@@ -52,13 +53,9 @@ func anchors(page string) map[string]bool {
 func TestAnchors(t *testing.T) {
 	t.Parallel()
 	got := anchors("# A `serve` flag: --dir\n```sh\n# not a heading\n```\n## [0.5.0] - 2026-11-03\n## See [x](y.md), too\n## See x, too\n")
-	for _, want := range []string{"a-serve-flag---dir", "050---2026-11-03", "see-x-too", "see-x-too-1"} {
-		if !got[want] {
-			t.Errorf("no anchor %q in %v", want, got)
-		}
-	}
-	if len(got) != 4 {
-		t.Errorf("got %d anchors: %v", len(got), got)
+	want := map[string]int{"a-serve-flag---dir": 1, "050---2026-11-03": 1, "see-x-too": 2, "see-x-too-1": 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("anchors = %v, want %v", got, want)
 	}
 }
 
@@ -96,7 +93,7 @@ func markdownPages(t *testing.T) map[string]string {
 // checked: the documentation checklist has them read by a person.
 func TestDocLinks(t *testing.T) {
 	t.Parallel()
-	known := map[string]map[string]bool{}
+	known := map[string]map[string]int{}
 	checked := 0
 	for page, b := range markdownPages(t) {
 		text := codeSpan.ReplaceAllString(codeBlock.ReplaceAllString(b, ""), "")
@@ -125,8 +122,11 @@ func TestDocLinks(t *testing.T) {
 				}
 				known[target] = anchors(string(b))
 			}
-			if !known[target][fragment] {
+			switch n := known[target][fragment]; {
+			case n == 0:
 				t.Errorf("%s links to %s, but that page has no such heading", page, link)
+			case n > 1:
+				t.Errorf("%s links to %s, but %d headings of that page share the anchor: rename one", page, link, n)
 			}
 		}
 	}

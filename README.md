@@ -28,20 +28,30 @@
 
 ## Try it in one minute
 
+With Go and an SSH key (`ssh-keygen -t ed25519` makes one), as yourself, not
+root:
+
 ```sh
 go install github.com/o-kolomoiets/go-sftp-server/cmd/gosftpd@latest   # v0.5.0, needs Go 1.26.9+
-mkdir -p inbox && gosftpd serve --dir ./inbox                          # as yourself, not root
-sftp -P 2022 "$USER@localhost"                                         # in a second terminal
+export PATH="$PATH:$(go env GOPATH)/bin"                               # where go install puts it
+mkdir -p inbox
+gosftpd serve --dir ./inbox --authorized-keys ~/.ssh/id_ed25519.pub
 ```
 
-No config file: every key in your `~/.ssh/authorized_keys` gets full access
-to `./inbox`, under any user name, on port 2022 of every interface (add
-`--listen 127.0.0.1:2022` to keep it on this machine). On first start
-gosftpd creates an ed25519 host key and prints its fingerprint and a
-`known_hosts` line, so you can check what your client is told. No Go
-toolchain? Take a [release archive](#install): one binary of 10 to 12 MB for
-Linux, macOS or FreeBSD. There are deb, rpm and Arch packages and a Docker
-image too.
+In a second terminal, upload any file from the directory you are in:
+
+```console
+$ sftp -P 2022 "$USER@localhost"
+sftp> put report.pdf
+```
+
+No config file: your key gets full access to `./inbox`, under any user name,
+on port 2022 of every interface (add `--listen 127.0.0.1:2022` to keep it on
+this machine). On first start gosftpd creates an ed25519 host key and prints
+its fingerprint, which `sftp` shows too when it first connects: if the two
+match, you have reached your own server. No Go toolchain? Take a
+[release archive](#install): one binary of 10 to 12 MB for Linux, macOS or
+FreeBSD. There are deb, rpm and Arch packages and a Docker image too.
 
 No terminal at all? The
 [desktop app](#from-your-desktop-without-a-terminal), `gosftpd-gui`, shares
@@ -80,8 +90,9 @@ For anything narrower, such as a partner who may only upload, write a
 <details>
 <summary>What the server prints, and what to do if it stops right away</summary>
 
-The real output of the first start of the v0.5.0 release binary, with the
-command from the GIF, on a host named `vm`:
+The recording's command, `gosftpd serve --dir ./inbox --audit-output
+audit.jsonl`, printed this at its first start, with the v0.5.0 release binary
+on a host named `vm`:
 
 ```text
 time=2026-11-03T01:49:28.839Z level=WARN msg=landlock detail="--authorized-keys: Landlock covers only the file authorized_keys in /home/alex/.ssh, which is a .ssh directory; replaced by rename, it cannot be read until a restart"
@@ -99,7 +110,9 @@ connect: sftp -P 2022 <user>@vm
 
 Compare the fingerprint with the one `sftp` shows on first connect. The
 banner and other messages go to stderr; the audit log goes to
-`audit.jsonl` here, and to stdout without `--audit-output`.
+`audit.jsonl` here. Without `--audit-output`, as in the command at the top
+of this page, it goes to stdout: its JSON lines then appear in the same
+terminal.
 
 The first three lines come from [Landlock](docs/security.md#landlock): on
 Linux, once started, gosftpd can open only its folders, its configuration,
@@ -109,17 +122,23 @@ single files: if an editor or logrotate replaces one of them by rename,
 gosftpd can't read or write it until a restart. A service keeps these files
 in directories of their own, as the [install guide](docs/install.md) does.
 
-If you have no `~/.ssh/authorized_keys`, gosftpd says so and exits:
+If it does not start, or does not let you in:
 
-```text
-Error: no --authorized-keys given and /home/alex/.ssh/authorized_keys does not exist; add your public key there or pass --authorized-keys FILE
-```
-
-`cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
-fixes that (create a key with `ssh-keygen -t ed25519` first if you have
-none). Like sshd, gosftpd refuses an `authorized_keys` that group or others
-can write. `go install` puts the binary in `$(go env GOPATH)/bin`, which
-must be in your `PATH`.
+- `gosftpd: command not found`: the `export` line holds for one terminal
+  only. Put it in your shell's startup file, such as `~/.profile`.
+- `--authorized-keys: stat /home/alex/.ssh/id_ed25519.pub: no such file or
+  directory`: you have no key of that name. Make one with `ssh-keygen -t
+  ed25519`, or name the one you have, such as `~/.ssh/id_rsa.pub`.
+- `no --authorized-keys given and /home/alex/.ssh/authorized_keys does not
+  exist`: without the flag, as in the recording, gosftpd lets in the keys of
+  that file.
+- `writable by group or others`: like sshd, gosftpd refuses such a keys
+  file. The message names the `chmod` that fixes it.
+- `listen tcp :2022: bind: address already in use`: another program has the
+  port, perhaps a gosftpd you started before. Stop it, or add
+  `--listen :2222` and connect with `sftp -P 2222`.
+- `Permission denied (publickey)` from `sftp`: it did not offer the key you
+  gave gosftpd. Name the private key: `sftp -i ~/.ssh/my_key -P 2022 ...`.
 
 </details>
 
@@ -155,12 +174,12 @@ What it is for:
   read, delete or overwrite anything, and `allow_from` and `expires` tie
   them to a network and an end date. If someone sends `payroll-october.xlsx`
   twice, the second one lands as `payroll-october (1).xlsx`.
-- **Devices and scripts that push files.** Give each one a folder of its own
-  with a `{user}` home. Password login (argon2id) is there, off by default,
-  for senders that can't use keys. With `atomic_uploads = true` a file takes
-  its name only when the client closes it; until then it is a hidden
-  `.gosftpd-*.part` file in the same folder, so have the watching job skip
-  dot-files.
+- **Devices and scripts that push files.** Give each one a folder of its own:
+  `{user}` in a folder's path stands for the login name. Password login
+  (argon2id) is there, off by default, for senders that can't use keys. With
+  `atomic_uploads = true` a file takes its name only when the client closes it;
+  until then it is a hidden `.gosftpd-*.part` file in the same folder, so have
+  the watching job skip dot-files.
 - **Backup targets.** Use `on_conflict = "version"`: rclone and friends keep
   their file names, and the old content moves to a hidden `.versions/`
   folder that clients can read but not change. With the default `rename`,
@@ -183,16 +202,16 @@ A drop-box takes files from clients you don't control. Everything in gosftpd
 starts from what such a client must **not** be able to do. All of this is in
 the v0.5.0 release, except where it says v0.6.0. A client can't:
 
-- **Leave the folder.** Each mount is opened as a Go
-  [`os.Root`](https://pkg.go.dev/os#Root). `..` stops at the folder's `/`,
-  absolute paths start there, and symlinks that lead outside are refused.
-  Clients can't create symlinks or hard links, FIFOs and devices are hidden,
-  no host path appears in any reply, and listings show the user's own name
-  as owner instead of your uids.
-- **Overwrite what is already there.** A second `report.pdf` arrives as
-  `report (1).pdf` (and `a.tar.gz` as `a (1).tar.gz`). For a minute
-  afterwards, a stat of the name the client asked for answers for its copy,
-  so paramiko `put(confirm=True)` and rclone's size checks still pass. Per
+- **Leave the folder.** Each folder you share, a *mount* in gosftpd's words, is
+  opened as a Go [`os.Root`](https://pkg.go.dev/os#Root). `..` stops at its
+  `/`, absolute paths start there, and symlinks that lead outside are refused.
+  Clients can't create symlinks or hard links, FIFOs and devices are hidden, no
+  host path appears in any reply, and listings show the user's own name as
+  owner instead of your uids.
+- **Overwrite what is already there.** A second `report.pdf` arrives as `report
+  (1).pdf` (and `a.tar.gz` as `a (1).tar.gz`). Clients that check the size of
+  what they just uploaded, as paramiko and rclone do, are content: for a
+  minute, a stat of the name they asked for describes their own copy. Per
   folder you can choose `reject`, `overwrite` (needs that permission) or
   `version`, which moves the old file into a hidden `.versions` folder that
   clients can read but not change. Each new version of a file removes that
@@ -264,8 +283,10 @@ connections, not their rate: rate-limit new connections in your firewall.
 
 ## A partner inbox in nine lines
 
-Save this as `gosftpd.toml` in the directory you start gosftpd from;
-`gosftpd serve` finds it on its own.
+Save this as `gosftpd.toml` in the directory you start gosftpd from, with
+the public key your partner sent you in the place of the example's (to try
+it alone, take your own from `~/.ssh/id_ed25519.pub`). `gosftpd serve` finds
+the file on its own.
 
 ```toml
 config_version = 1
@@ -279,7 +300,12 @@ authorized_keys = ["ssh-ed25519 AAAA... partner@laptop"]
 access = { inbox = "upload" }      # list and upload; no reading, deleting or overwriting
 ```
 
+`[mounts.inbox]` is a folder you share, named `inbox`; `access` says what a
+user may do in it. Create the folder, and a place for the host key, then
+check the file and start:
+
 ```console
+$ sudo install -d -o "$USER" -m 0750 /srv/sftp/inbox /var/lib/gosftpd
 $ chmod 600 gosftpd.toml     # gosftpd refuses a config that group or others can write
 $ gosftpd config validate --check-fs
 warning: landlock: configuration: Landlock covers only the file gosftpd.toml in /home/alex, which is the home directory of the user running gosftpd; replaced by rename, it cannot be read until a restart
@@ -287,18 +313,19 @@ warning: landlock: configuration: Landlock covers only the file gosftpd.toml in 
 $ gosftpd serve
 ```
 
-Run it as a dedicated user that owns `/srv/sftp/inbox` and `/var/lib/gosftpd`
-(or add `create = true` to the mount to have the folder created). If you
-already have a host key, drop `host_key_auto_generate` and it's eight lines.
-
 The warning comes from [Landlock](docs/security.md#which-files-are-covered):
 if an editor saves `gosftpd.toml` by rename, the next reload fails and the
-running configuration stays until a restart. In a directory of its own,
-such as `/etc/gosftpd/config.toml` (which gosftpd also finds on its own),
-the file is covered with its directory, and the warning goes away.
+running configuration stays until a restart. In a directory of its own the
+file is covered with its directory, and the warning goes away.
 
-Your partner sees one folder as `/`. Their client says both uploads went to
-`/report.pdf`, yet nothing was replaced, and reading and deleting are refused:
+This runs gosftpd as you, for as long as the terminal is open. To keep it
+running, install a [package](docs/install.md#packages): it brings a systemd
+service with a user of its own and reads `/etc/gosftpd/config.toml`. If you
+already have a host key, drop `host_key_auto_generate` and it's eight lines.
+
+Your partner connects with `sftp -P 2022 partner@HOST` and sees the folder as
+`/`. Their client says both uploads went to `/report.pdf`, yet nothing was
+replaced, and reading and deleting are refused:
 
 ```console
 sftp> put report.pdf
@@ -382,6 +409,11 @@ authorized_keys_file = "/etc/gosftpd/keys/scanner.pub"
 access = { inbox = "upload" }
 ```
 
+Create `/srv/sftp/inbox` and `/srv/sftp/docs` as above and put `scanner.pub`
+in its place first; the folder of each user gosftpd creates itself. A user
+with one folder, like `scanner`, sees it as `/`. `partner` has two and sees
+them by name, so an upload is `put report.pdf inbox/`.
+
 You collect the files on the server, in `/srv/sftp/inbox/partner/` and
 `/srv/sftp/inbox/scanner/`. `gosftpd config example --full` prints every key
 with its default, and `gosftpd user add` prints a ready `[users.NAME]` block
@@ -397,10 +429,10 @@ for a new partner.
 - **add people**, each with a password (your own or a generated one) or a
   public key, and say what they may do in each folder: read, upload, read
   and write, or everything;
-- **start sharing** and copy the connection details to send them: the host,
-  the port, their user name, the host key's fingerprint and a ready `sftp`
-  command. FileZilla, WinSCP, Cyberduck and other SFTP programs take the
-  same details;
+- **start sharing** and copy the connection details to send them: the host, the
+  port, their user name, the host key's fingerprint and a ready `sftp` command.
+  Programs with a window, such as FileZilla, WinSCP and Cyberduck, ask for the
+  same details ([not tested yet](#client-compatibility));
 - **see what happens:** who is connected, and who uploaded, downloaded or
   changed which file, and when;
 - **stop someone:** disabling a person ends their connections at once, and
@@ -435,7 +467,13 @@ $ gosftpd serve --ephemeral 2>/dev/null
 {"host":"127.0.0.1","port":36263,"user":"test","password":"EAh487iQutEowqzWmD-ZjZkRkiOxVZak","private_key_path":"/tmp/gosftpd-ephemeral-2835406294/id_ed25519","dir":"/tmp/gosftpd-ephemeral-2835406294/data","host_key_fingerprint":"SHA256:8W+26l1vzDBw0c1DKhR3BvQQ7et8InSwZ1bgA6YHdkw","known_hosts":"[127.0.0.1]:36263 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH6zl3vuLof0qG0YAR0MmWAVtjFKFnLkUgSwdjI/TiOz","pid":2745,"version":"v0.5.0"}
 ```
 
-It runs until you stop it with Ctrl-C or `kill` (the line names its
+The test connects with what the line says, here:
+
+```sh
+sftp -i /tmp/gosftpd-ephemeral-2835406294/id_ed25519 -P 36263 test@127.0.0.1
+```
+
+The server runs until you stop it with Ctrl-C or `kill` (the line names its
 `pid`), then deletes the key and the data. Its log and audit log go to
 stderr, dropped here. A GitHub Actions job that uses it is in the
 [configuration reference](docs/configuration.md#in-github-actions).
@@ -593,8 +631,11 @@ docker run -d --name gosftpd --stop-timeout 40 -p 2022:2022 \
   "ghcr.io/o-kolomoiets/gosftpd:v$V"
 ```
 
-Then `sftp -P 2022 alice@localhost`. Compose, named volumes and reloads
-are in [docs/install.md](docs/install.md#docker). Coming from atmoz/sftp?
+Then `sftp -P 2022 alice@localhost`. If it warns that the host
+identification has changed, another gosftpd had this port before:
+`ssh-keygen -R '[localhost]:2022'` forgets its key. Adding users, Compose,
+named volumes and reloads are in
+[docs/install.md](docs/install.md#docker). Coming from atmoz/sftp?
 The image runs its user specs, on port 2022 instead of 22, as in `docker
 run -p 22:2022 -d ghcr.io/o-kolomoiets/gosftpd:v0.5.0 foo:pass:::upload`;
 the [migration guide](docs/migrate-from-atmoz.md) says what differs.

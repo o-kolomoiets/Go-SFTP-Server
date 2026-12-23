@@ -536,7 +536,7 @@ See [audit-log.md](audit-log.md) for the format.
 ## `[reload]`
 
 `kill -HUP` (or `systemctl reload gosftpd`) applies the configuration again
-without a restart; see [Reload](#reload).
+without a restart; see [What a reload does](#what-a-reload-does).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -560,7 +560,7 @@ or removed (ADR 0010). Each `[[hooks]]` table is one hook with exactly one
 of `exec` and `webhook`. Hooks run asynchronously: an SFTP request never
 waits for one. [hooks.md](hooks.md) explains the events, the payload, the
 signature and safe scripts. Hooks are reloadable; a reload reaches open
-connections too (see [Reload](#reload)).
+connections too (see [What a reload does](#what-a-reload-does)).
 
 ```toml
 [[hooks]]
@@ -905,7 +905,7 @@ until a restart). `gosftpd config validate --check-fs` prints the same
 warnings before the first start; run it as the user that runs gosftpd.
 
 Under Landlock a restart is needed for (the reload names each in
-`restart_required`, see [Reload](#reload)):
+`restart_required`, see [What a reload does](#what-a-reload-does)):
 
 - a new mount, a mount moved outside the rules, and a mount directory that
   was recreated or had a disk mounted on it since the start; the mount is
@@ -926,7 +926,7 @@ Under Landlock a restart is needed for (the reload names each in
 `server.landlock = "off"` turns Landlock off, also for these cases; it takes
 effect at the next restart.
 
-## Reload
+## What a reload does
 
 On SIGHUP gosftpd first reopens the audit log file (for logrotate), then
 reads the same configuration file as at start again, with the same
