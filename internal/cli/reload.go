@@ -49,10 +49,13 @@ type running struct {
 	// (ADR 0012).
 	noReload string
 	// disks tells a reload which disks not to look at; again gets a value
-	// when one of them answers whose mount the last reload had to leave
-	// out.
+	// when one of them answers.
 	disks *config.Disks
 	again chan struct{}
+	// inUse is what a stop needs of the configuration, without mu: a
+	// reload that hangs holds that. The stop sets hung then.
+	inUse atomic.Pointer[inUse]
+	hung  bool
 
 	mu     sync.Mutex // serializes reloads; guards the fields below
 	c      *config.Config
@@ -67,6 +70,12 @@ type running struct {
 	hookSpecs map[string]hooks.Spec
 	reloaded  chan struct{}
 	stopAwait context.CancelFunc // ends what the last awaitDisks waits for
+}
+
+// inUse is what a stop needs to know of the configuration in use.
+type inUse struct {
+	shutdownTimeout time.Duration
+	tables          []*vfs.Table // every table that connections may still use
 }
 
 // Reasons a reload fails, for the server.reload event.
@@ -87,20 +96,29 @@ type (
 // answer. It may be what takes access away from somebody.
 const diskPatience = 5 * time.Second
 
+// triggerDisk is the trigger of a reload that gosftpd makes by itself, for
+// the server.reload event: a disk that did not answer the last time does.
+const triggerDisk = "disk"
+
 // reloadLoop reloads on every value from hup, and on one from r.again,
 // until ctx is done. A signal that arrives during a reload triggers one
 // more (hup has a buffer of one). With noReload it only logs the signal.
 func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 	for {
+		trigger := ""
 		select {
 		case <-ctx.Done():
 			return
 		case <-hup:
 		case <-r.again:
+			trigger = triggerDisk
 		}
 		if r.noReload != "" {
 			r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
 			continue
+		}
+		if trigger == triggerDisk {
+			r.log.InfoContext(ctx, "a disk that did not answer does now; reading the configuration again")
 		}
 		// The timestamp is taken after the signal, as systemd requires.
 		if err := sdnotify.Reloading(); err != nil {
@@ -108,7 +126,7 @@ func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 		}
 		// systemctl reload cannot fail under Type=notify-reload: the
 		// result is in the status line of systemctl status (ADR 0011).
-		ok, restart := r.reload(ctx)
+		ok, restart := r.reload(ctx, trigger)
 		if err := sdnotify.Reloaded(ok, restart); err != nil {
 			r.log.DebugContext(ctx, "sd_notify", "err", err)
 		}
@@ -117,8 +135,9 @@ func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 
 // reload reopens the audit log, then applies the configuration file again.
 // Any error keeps the running configuration. It reports success, and the
-// settings that changed but need a restart (restart_required).
-func (r *running) reload(ctx context.Context) (ok bool, restartRequired []string) {
+// settings that changed but need a restart (restart_required). trigger is ""
+// for SIGHUP.
+func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartRequired []string) {
 	start := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -153,6 +172,9 @@ func (r *running) reload(ctx context.Context) (ok bool, restartRequired []string
 			attrs = append(attrs, slog.Int("disconnected", disconnected))
 		}
 		attrs = append(attrs, trustedProxiesAttr(r.c)...)
+	}
+	if trigger != "" {
+		attrs = append(attrs, slog.String("trigger", trigger))
 	}
 	r.al.Event("server.reload", append(attrs, slog.Int64("duration_ms", time.Since(start).Milliseconds()))...)
 	r.metrics.Reloaded(err == nil, time.Now())
@@ -286,6 +308,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	hostKeys.logChanges(ctx, r.log, r.hostKeys)
 	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs = c, mounts, keys, hostKeys, specsByName(hookSpecs)
 	r.tables = append(r.tables, mounts)
+	r.setInUse()
 	select {
 	case r.reloaded <- struct{}{}:
 	default:
@@ -293,32 +316,33 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	return restart, disconnected, "", nil
 }
 
-// awaitDisks has the mounts that a reload left out, because their disk did
-// not answer, looked at again once it does; those of the reload before no
-// longer count.
+// awaitDisks reloads once more when a disk that did not answer does: the
+// reload could not look at its mount, which stays as it was or is left out.
+// What the reload before waited for no longer counts.
 func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs.MountSpec, silent []string) {
 	if r.stopAwait != nil {
 		r.stopAwait()
 	}
 	ctx, r.stopAwait = context.WithCancel(ctx)
 	for _, s := range specs {
-		switch {
-		case !slices.Contains(silent, s.Path):
-		case mounts.Mount(s.Name) != nil:
-			r.log.WarnContext(ctx, "configuration", "detail", toml.Key{"mounts", s.Name, "path"}.String()+": "+s.Path+" does not answer; the mount stays as it was")
-		default:
-			go func() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-r.disks.Answer(s.Path):
-				}
-				select {
-				case r.again <- struct{}{}:
-				default: // a reload is due anyway
-				}
-			}()
+		if !slices.Contains(silent, s.Path) {
+			continue
 		}
+		if mounts.Mount(s.Name) != nil {
+			r.log.WarnContext(ctx, "configuration", "detail", toml.Key{"mounts", s.Name, "path"}.String()+": "+s.Path+" does not answer; the mount stays as it was")
+		}
+		answer := r.disks.Answer(s.Path)
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-answer:
+			}
+			select {
+			case r.again <- struct{}{}:
+			default: // a reload is due anyway
+			}
+		}()
 	}
 }
 
@@ -383,16 +407,17 @@ func (r *running) currentMounts() *vfs.Table {
 	return r.mounts
 }
 
-// shutdownTimeout returns the current shutdown_timeout.
-func (r *running) shutdownTimeout() time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return time.Duration(r.c.Server.ShutdownTimeout)
+// setInUse notes what a stop needs of the configuration in use. r.mu is held.
+func (r *running) setInUse() {
+	r.inUse.Store(&inUse{time.Duration(r.c.Server.ShutdownTimeout), slices.Clone(r.tables)})
 }
 
 // release closes the reference to the current mount table; reloads after
-// it do nothing.
+// it do nothing. One that hangs keeps it until gosftpd exits.
 func (r *running) release() {
+	if r.hung {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.mounts != nil {

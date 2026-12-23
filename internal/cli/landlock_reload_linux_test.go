@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,8 +167,9 @@ create = ` + map[bool]string{true: "true", false: "false"}[s.homesCreate] + `
 }
 
 // TestLandlockReloadSilentDisk: a mount whose disk does not answer is not
-// looked at for the ruleset either: it stays as it was. A new one is left
-// out, and named in restart_required only once its disk answers.
+// looked at for the ruleset either: it stays as it was, with the rights that
+// it had. A new one is left out. What of them needs a restart,
+// restart_required names once their disk answers.
 func TestLandlockReloadSilentDisk(t *testing.T) {
 	t.Parallel()
 	if serveChild(t) {
@@ -182,8 +184,23 @@ func TestLandlockReloadSilentDisk(t *testing.T) {
 		cfg := minimalConfig(base, alice, "[mounts.nas]\npath = \""+nas+"\"\n"+mounts)
 		writeFile(t, path, strings.Replace(cfg, `inbox = "full"`, `inbox = "full", nas = "full"`+access, 1))
 	}
-	write("", "")
+	write("", "read_only = true\n")
 	sb := startSandboxed(t, sandboxOpts{args: []string{"--config", path}})
+	// nas keeps what it was opened with: its files, to be read only.
+	checkNas := func() {
+		t.Helper()
+		c := sftpClient(t, sb.addr, "alice", alice)
+		defer c.Close()
+		if got := getFile(t, c, "/nas/f"); got != "nas" {
+			t.Errorf("read %q", got)
+		}
+		if err := putFile(c, "/nas/new", "x"); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("an upload to a mount that was read-only at the start: %v", err)
+		}
+		if n := len(events(t, sb.audit(), "fs.denied")); n == 0 {
+			t.Error("the upload was not refused as one to a read-only mount")
+		}
+	}
 
 	sb.allowed(t, "hang nas")
 	sb.allowed(t, "hang new")
@@ -201,18 +218,28 @@ func TestLandlockReloadSilentDisk(t *testing.T) {
 	if want := "mounts.nas.path: " + nas + " does not answer; the mount stays as it was"; !strings.Contains(sb.logs(), want) {
 		t.Errorf("no %q in\n%s", want, sb.logs())
 	}
-	c := sftpClient(t, sb.addr, "alice", alice)
-	if got := getFile(t, c, "/nas/f"); got != "nas" {
-		t.Errorf("read %q", got)
-	}
-	c.Close()
+	checkNas()
 
 	sb.allowed(t, "answer new")
 	waitUntil(t, "the new mount is looked at", func() bool { return len(events(t, sb.audit(), "server.reload")) == 2 })
-	if ev := events(t, sb.audit(), "server.reload")[1]; ev["result"] != "ok" || ev["restart_required"] != "mounts.new.path" {
+	if ev := events(t, sb.audit(), "server.reload")[1]; ev["result"] != "ok" || ev["restart_required"] != "mounts.new.path" || ev["trigger"] != "disk" {
 		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
 	}
+	checkNas()
+
+	// The same disk is there again.
+	if err := os.Remove(nas); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(nas+".gone", nas); err != nil {
+		t.Fatal(err)
+	}
 	sb.allowed(t, "answer nas")
+	waitUntil(t, "nas is looked at", func() bool { return len(events(t, sb.audit(), "server.reload")) == 3 })
+	if ev := events(t, sb.audit(), "server.reload")[2]; ev["result"] != "ok" || ev["restart_required"] != "mounts.nas.read_only,mounts.new.path" {
+		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
+	}
+	checkNas()
 	if code := sb.stop(t); code != exitOK {
 		t.Errorf("exit %d", code)
 	}

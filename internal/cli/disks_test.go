@@ -183,6 +183,67 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 	}
 }
 
+// A mount that stayed as it was while its disk did not answer is looked at
+// once it does: gosftpd reads its configuration again by itself, and says so.
+func TestServeReloadKeptMount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot rename a directory that is open")
+	}
+	isolate(t)
+	dir := t.TempDir()
+	files(t, dir, map[string]string{"nas/f": "before", "again/f": "after"})
+	alice := newSigner(t)
+	path := filepath.Join(dir, "gosftpd.toml")
+	writeFile(t, path, `config_version = 1
+[server]
+listen = ["127.0.0.1:0"]
+host_keys = ["state/host_key"]
+host_key_auto_generate = true
+[mounts.nas]
+path = "`+filepath.Join(dir, "nas")+`"
+[users.alice]
+authorized_keys = ["`+authorizedKey(alice)+`"]
+access = { nas = "full" }
+`)
+	disks := newHungDisks()
+	ts := startRunWith(t, disks.in, "serve", "--allow-root", "--config", path)
+	reads := func(want string) {
+		t.Helper()
+		c := mustLogin(t, ts.addr, "alice", ssh.PublicKeys(alice))
+		defer c.Close()
+		if got := getFile(t, c, "/f"); got != want {
+			t.Errorf("read %q, want %q", got, want)
+		}
+	}
+	disks.hang("nas")
+	if err := os.Rename(filepath.Join(dir, "nas"), filepath.Join(dir, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "again"), filepath.Join(dir, "nas")); err != nil {
+		t.Fatal(err)
+	}
+	if ev := ts.reload(t, ts.stdout.String); ev["result"] != "ok" || ev["trigger"] != nil {
+		t.Errorf("server.reload = %v", ev)
+	}
+	reads("before")
+	const again = "a disk that did not answer does now; reading the configuration again"
+	if strings.Contains(ts.stderr.String(), again) {
+		t.Errorf("%q in the log before the disk answers", again)
+	}
+	disks.answer("nas")
+	waitUntil(t, "a reload", func() bool { return len(events(t, ts.stdout.String(), "server.reload")) > 1 })
+	if ev := events(t, ts.stdout.String(), "server.reload")[1]; ev["result"] != "ok" || ev["trigger"] != "disk" {
+		t.Errorf("server.reload = %v", ev)
+	}
+	if !strings.Contains(ts.stderr.String(), again) {
+		t.Errorf("no %q in the log:\n%s", again, ts.stderr.String())
+	}
+	reads("after")
+	if code := ts.stop(t); code != exitOK {
+		t.Errorf("exit %d", code)
+	}
+}
+
 // init takes a --dir directory whose disk does not answer for a missing one.
 func TestInitSilentDisk(t *testing.T) {
 	dir, _ := initSetup(t)

@@ -84,7 +84,7 @@ type landlockReload struct {
 // key is listed; an include or the revocation list fails the reload when
 // it is read, so they are not. A mount at one of the paths silent, whose
 // disk does not answer, is not checked: it keeps the directory it has open,
-// or is left out. r.mu is held.
+// and gets no more rights than it has, or is left out. r.mu is held.
 func (r *running) checkLandlock(ctx context.Context, c *config.Config, silent []string) landlockReload {
 	var out landlockReload
 	rs := r.ruleset
@@ -102,6 +102,12 @@ func (r *running) checkLandlock(ctx context.Context, c *config.Config, silent []
 	mounts := map[string]string{} // by the key of their use
 	for name, m := range c.Mounts {
 		mounts[sandbox.MountUse(name, m).Key] = name
+		// What the rules cover cannot be looked up now: a mount whose disk
+		// does not answer gets no more rights than it has until it does.
+		if old := r.c.Mounts[name]; old != nil && slices.Contains(silent, m.Path) && filepath.Clean(old.Path) == filepath.Clean(m.Path) {
+			m.ReadOnly = m.ReadOnly || old.ReadOnly
+			m.Create = m.Create && old.Create
+		}
 	}
 	uses := slices.DeleteFunc(sandbox.Uses(c), func(u sandbox.Use) bool {
 		name, ok := mounts[u.Key]

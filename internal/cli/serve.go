@@ -641,6 +641,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		hostKeys: keys, hookSpecs: specsByName(hookSpecs), reloaded: make(chan struct{}, 1),
 		disks: disks, again: make(chan struct{}, 1),
 	}
+	r.setInUse()
 	r.pprof.Store(c.Metrics.Pprof)
 	if c.File != "" {
 		// A reload reads this file again, not the first one found then.
@@ -730,8 +731,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var background sync.WaitGroup
-	defer background.Wait() // after cancel
+	var background sync.WaitGroup // until the stop has waited for them
 	// A disk that does not answer can hold this one up: the stop goes on
 	// without it.
 	cleaned := make(chan struct{})
@@ -780,6 +780,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	if err := sdnotify.Stopping(); err != nil {
 		log.DebugContext(ctx, "sd_notify", "err", err)
 	}
+	srv.Drain() // now, though the stop may wait for a reload first
 	cancel()
 	// A second signal ends the stop at once, and still in order: it closes
 	// the connections, whose cut transfers the audit log gets, and ends the
@@ -792,8 +793,13 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		stopHurry()
 		dispatcher.Interrupt()
 	})()
-	background.Wait() // no reload runs during the shutdown
-	timeout := r.shutdownTimeout()
+	// No reload runs during the shutdown, unless one hangs: with a key file
+	// on a disk that does not answer, for example, it never ends.
+	if !waitAtMost(hurry, &background, r.disks.Patience+time.Second) {
+		r.hung = true
+		log.WarnContext(ctx, "a reload has not ended, as it waits for a disk; stopping all the same")
+	}
+	timeout := r.inUse.Load().shutdownTimeout
 	// A reload can raise shutdown_timeout, while systemd's TimeoutStopSec
 	// is fixed: ask for the time this stop may take, from now, in a
 	// datagram of its own once the final value is known (ADR 0011).
@@ -807,12 +813,15 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	drain := time.Now()
 	sctx, cancelShutdown := context.WithTimeout(hurry, timeout)
 	defer cancelShutdown()
-	if err := srv.Shutdown(sctx); err != nil {
-		if hurry.Err() != nil {
-			log.InfoContext(ctx, "second signal: closed the connections that were open")
-		} else {
-			log.WarnContext(ctx, "closed connections that did not finish in time")
-		}
+	waiting, endWait := context.WithCancel(context.WithoutCancel(ctx))
+	err = srv.Shutdown(sctx, r.giveUp(waiting, sctx))
+	endWait()
+	switch {
+	case err == nil:
+	case hurry.Err() != nil:
+		log.InfoContext(ctx, "second signal: closed the connections that were open")
+	default:
+		log.WarnContext(ctx, "closed connections that did not finish in time")
 	}
 	// Hooks delivered during the drain; they get what is left of the
 	// timeout, at least 5 s (ADR 0010).
@@ -825,16 +834,6 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	al.Event("server.stop")
 	return serveErr
 }
-
-// hookGrace is the least time hooks get after the SFTP drain.
-const hookGrace = 5 * time.Second
-
-// stopSlack is what a stop may take beyond shutdown_timeout: hookGrace,
-// the pipes of a killed hook program, a disk that does not answer (2 s for
-// the connections it holds up, 1 s for cleanTemp), closing the audit log.
-// The packaged unit's TimeoutStopSec is the default shutdown_timeout plus
-// this, or more.
-const stopSlack = 10 * time.Second
 
 // serverConfig returns the reloadable part of the server configuration.
 func serverConfig(c *config.Config, authn *auth.Authenticator, mounts *vfs.Table, keys hostKeys) server.Config {

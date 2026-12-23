@@ -28,7 +28,7 @@ func (e *env) drain(t *testing.T) <-chan error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- e.srv.Shutdown(ctx) }()
+	go func() { done <- e.srv.Shutdown(ctx, nil) }()
 	return done
 }
 
@@ -184,8 +184,8 @@ func TestLoginAfterShutdownBegan(t *testing.T) {
 	}
 }
 
-// A connection held up by a disk that does not answer, which nothing can
-// end, delays a stop only a little.
+// A connection that a disk holds up is waited for, as the disk may only be
+// slow, until the stop gives it up.
 func TestShutdownHeldUp(t *testing.T) {
 	t.Parallel()
 
@@ -195,12 +195,54 @@ func TestShutdownHeldUp(t *testing.T) {
 	defer e.srv.wg.Done()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
+	giveUp := make(chan struct{})
 	stopped := make(chan error, 1)
-	go func() { stopped <- e.srv.Shutdown(ctx) }()
+	go func() { stopped <- e.srv.Shutdown(ctx, giveUp) }()
+	select {
+	case err := <-stopped:
+		t.Fatalf("Shutdown() = %v while a disk still works", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(giveUp)
 	if err := within(t, stopped, "Shutdown"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Shutdown() = %v", err)
 	}
 	if want := "closed connections wait for a disk that does not answer; stopping without them"; !strings.Contains(log.String(), want) {
 		t.Errorf("no %q in the log:\n%s", want, log.String())
 	}
+}
+
+// Drain already refuses who has not signed in: a stop may have something else
+// to wait for before Shutdown.
+func TestDrain(t *testing.T) {
+	t.Parallel()
+
+	e := start(t, vfs.ConflictRename, false)
+	alice, err := e.dial(t, e.userKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alice.Close()
+	in, err := sftp.NewClient(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(t.Context(), "tcp", e.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	slow, signedIn := e.signIn(conn)
+	<-slow.signing
+	e.srv.Drain()
+	close(slow.release)
+	if err := within(t, signedIn, "the end of the client that was signing in"); err == nil {
+		t.Error("the client that was signing in was let in")
+	}
+	if c, err := e.dial(t, e.userKey); err == nil {
+		c.Close()
+		t.Error("a new client was let in")
+	}
+	writeRemote(t, in, "after.txt", "still here")
 }

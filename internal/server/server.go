@@ -125,7 +125,7 @@ type Server struct {
 	wg       sync.WaitGroup
 	mu       sync.Mutex
 	conns    map[net.Conn]bool      // the open ones, and whether their client has signed in
-	draining bool                   // Shutdown has begun: nobody signs in any more
+	draining bool                   // a stop has begun (Drain): nobody signs in any more
 	live     map[*liveConn]struct{} // logged-in connections
 
 	now func() time.Time // the clock for host certificates
@@ -448,25 +448,28 @@ func (s *Server) admitClient(conn net.Conn, adm *admission) string {
 	return adm.addSource(auth.SourceKey(ip))
 }
 
-// stuckTimeout is how long Shutdown waits for connections to end that it
-// has closed. Only a disk that does not answer takes them longer.
-const stuckTimeout = 2 * time.Second
-
-// Shutdown waits for the connections whose client has signed in to finish;
-// when ctx expires it closes the remaining ones and returns ctx.Err(),
-// without those that a disk that does not answer holds up. Those still
-// signing in it closes at once, and refuses who signs in all the same:
-// whatever they began now would be cut at the end of ctx. Call it after
-// Serve has returned.
-func (s *Server) Shutdown(ctx context.Context) error {
+// Drain begins a stop. Connections whose client has not signed in are closed
+// at once, and who signs in all the same is refused: whatever they began now
+// would be cut at the end of the stop. Shutdown begins with it.
+func (s *Server) Drain() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.draining = true
 	for c, signedIn := range s.conns {
 		if !signedIn {
 			_ = c.Close()
 		}
 	}
-	s.mu.Unlock()
+}
+
+// Shutdown waits for the connections whose client has signed in to finish.
+// When ctx expires it closes the remaining ones, waits until what they were
+// doing has ended, and returns ctx.Err(): a slow disk may still store an
+// upload that has arrived. A disk that does not answer holds them up for
+// ever: once giveUp is closed, Shutdown returns without them. Call it after
+// Serve has returned.
+func (s *Server) Shutdown(ctx context.Context, giveUp <-chan struct{}) error {
+	s.Drain()
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
@@ -481,7 +484,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(stuckTimeout):
+	case <-giveUp:
 		s.mu.Lock()
 		s.log.WarnContext(ctx, "closed connections wait for a disk that does not answer; stopping without them", "count", len(s.conns))
 		s.mu.Unlock()

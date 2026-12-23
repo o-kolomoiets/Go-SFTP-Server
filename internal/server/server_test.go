@@ -169,7 +169,7 @@ func startWith(t *testing.T, o startOpts) *env {
 		}
 		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer scancel()
-		if err := srv.Shutdown(sctx); err != nil {
+		if err := srv.Shutdown(sctx, nil); err != nil {
 			t.Errorf("Shutdown() = %v", err)
 		}
 		mounts.Close()
@@ -672,7 +672,7 @@ func TestUsersAndPermissions(t *testing.T) {
 		<-served
 		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer scancel()
-		if err := srv.Shutdown(sctx); err != nil {
+		if err := srv.Shutdown(sctx, nil); err != nil {
 			t.Errorf("Shutdown() = %v", err)
 		}
 	})

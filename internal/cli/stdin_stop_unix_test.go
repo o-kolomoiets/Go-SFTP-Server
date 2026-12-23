@@ -52,6 +52,7 @@ type supervised struct {
 	logs    *lockedBuffer
 	details serveDetails
 	exited  chan struct{} // closed once cmd.Wait returned
+	logged  chan struct{} // closed once stderr was read to its end
 }
 
 // supervise starts the child of test, which serves the configuration file
@@ -67,7 +68,7 @@ func supervise(t *testing.T, test, path string) *supervised {
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+test+"$", "-test.count=1", "-test.timeout=5m")
 	cmd.Env = append(os.Environ(), stdinEOFEnv+"="+path,
 		"GOSFTPD_CONFIG=", "GOSFTPD_LISTEN=", "GOSFTPD_LOG_LEVEL=", "GOSFTPD_LOG_FORMAT=")
-	s := &supervised{cmd: cmd, logs: &lockedBuffer{}, exited: make(chan struct{})}
+	s := &supervised{cmd: cmd, logs: &lockedBuffer{}, exited: make(chan struct{}), logged: make(chan struct{})}
 	var childEnds [3]*os.File
 	for i, end := range []**os.File{&s.stdin, &s.stdout, &s.stderr} {
 		r, w, err := os.Pipe()
@@ -93,7 +94,7 @@ func supervise(t *testing.T, test, path string) *supervised {
 	for _, f := range childEnds {
 		f.Close()
 	}
-	go func() { _, _ = io.Copy(s.logs, s.stderr) }()
+	go func() { _, _ = io.Copy(s.logs, s.stderr); close(s.logged) }()
 
 	line := make(chan string, 1)
 	go func() {
@@ -109,13 +110,16 @@ func supervise(t *testing.T, test, path string) *supervised {
 	return s
 }
 
-// wait waits until the child exits and returns its wait status.
+// wait waits until the child exits, and logs has all it wrote, and returns
+// its wait status.
 func (s *supervised) wait(t *testing.T) syscall.WaitStatus {
 	t.Helper()
-	select {
-	case <-s.exited:
-	case <-time.After(time.Minute):
-		t.Fatalf("gosftpd does not exit:\n%s", s.logs.String())
+	for _, done := range []chan struct{}{s.exited, s.logged} {
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatalf("gosftpd does not exit:\n%s", s.logs.String())
+		}
 	}
 	ws, _ := s.cmd.ProcessState.Sys().(syscall.WaitStatus)
 	return ws
