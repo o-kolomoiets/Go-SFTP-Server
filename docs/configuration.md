@@ -1,12 +1,14 @@
 # Configuration
 
-gosftpd reads one TOML file. `gosftpd config example` prints a minimal working
-configuration, `gosftpd config example --full` a reference with every key and
-its default, and `gosftpd init` writes a commented starting point.
+gosftpd reads one TOML file. `gosftpd config example` prints a minimal
+configuration that works once your public key is in it, `gosftpd config
+example --full` a reference of every key, with its default except for
+`include`, `server.host_key_auto_generate` and `audit.output`, and `gosftpd
+init` writes a commented starting point.
 
 ```sh
-gosftpd config validate --check-fs   # every problem at once, exit code 2 if invalid
-gosftpd config show                  # the effective configuration with all defaults
+gosftpd config validate --check-fs   # lists the problems, exit code 2; repeat it until it says OK
+gosftpd config show                  # the effective configuration, defaults included
 gosftpd config show --json           # part of it as one JSON object, for scripts and the GUI
 ```
 
@@ -15,7 +17,8 @@ Unknown keys are an error, and keys are case-sensitive (`Path` is not
 
 ## Where the file comes from
 
-`gosftpd serve` (and `config`, `user list`) use the first of:
+`gosftpd serve`, `gosftpd healthcheck` and the `config` and `user` commands
+that read or change the configuration use the first of:
 
 1. `--config FILE`;
 2. `$GOSFTPD_CONFIG` (must exist if set);
@@ -33,8 +36,8 @@ is one exception: when the working directory cannot be searched, as with
 it finds nothing, the error says that `./gosftpd.toml` was not checked. A `./gosftpd.toml` that can be seen but
 not reached, such as a symlink into a directory the user cannot search,
 stays an error: the search never quietly takes another file, least of all
-for the commands that write it (`user add --write`, `user disable`,
-`hostkey`).
+for the commands that write it (`user add --write`, `user set`, `user
+disable`). The `hostkey` commands do not search: give them `--config`.
 
 When no file is found, `serve` and `config validate` exit with status 2
 and a hint: create one with `gosftpd init`, whose `./gosftpd.toml` the
@@ -57,11 +60,14 @@ environment (`GOSFTPD_LISTEN` with comma-separated addresses,
 file, `serve --read-only` makes every mount read-only, `--on-conflict` sets
 the policy of every mount, `--host-key` replaces `server.host_keys`, and
 `--listen`, `--log-level`, `--log-format`, `--audit-output` replace their keys.
+`--listen` takes one address, and given twice, the last one counts: several
+go into `server.listen` or `$GOSFTPD_LISTEN`.
 
 Relative paths in the file (host keys, `authorized_keys_file`,
-`auth.trusted_user_ca_keys_file`, `auth.revoked_keys_file`, `audit.output`,
-`include`) are relative to the directory of the file. Mount paths must be
-absolute.
+`auth.trusted_user_ca_keys_file`, `auth.revoked_keys_file`, a webhook's
+`secret_file`, `audit.output`, `include`) are relative to the directory of
+the file, an `authorized_keys_file` in an included file to the directory of
+that file. Mount paths must be absolute.
 
 ### File permissions
 
@@ -69,8 +75,10 @@ Like sshd's `StrictModes`, gosftpd refuses to start if the configuration file,
 an included file, a host key, an `authorized_keys` file, the trusted CA keys
 or the revocation list is writable by group or others, or belongs to anyone
 but root or the user running gosftpd. Host keys
-must also not be readable by others (`chmod 600`). A configuration readable by
-everyone gives a warning. `gosftpd init` writes its file with mode 0600.
+must also not be readable by group or others (`chmod 600`). A configuration
+readable by everyone gives a warning. `gosftpd init` writes its file with
+mode 0600. Unlike sshd, gosftpd checks only the files, not the directories
+that hold them: let only root or gosftpd's user write to those.
 
 None of these files, nor the audit log, may lie inside a mount that clients
 can write to: a client could add itself a key or a user, which a reload would
@@ -135,17 +143,17 @@ where it cannot, raise `max_connections_per_ip` and add it to
 | `max_preauth_connections` | `64` | Connections that have not logged in yet (1–10000), like sshd's `MaxStartups`. |
 | `max_sessions_per_conn` | `4` | SFTP sessions (channels) per SSH connection (1–64). |
 | `max_open_handles` | `64` | Open files and directories per SFTP session (1–4096). gosftpd tells clients this limit (`limits@openssh.com`), and OpenSSH's `sftp` without `-R` then keeps at most as many requests in flight (and at most its default of 64): a value under 64 slows its transfers. |
-| `max_auth_tries` | `6` | Authentication attempts per connection (1–20). Keys that a client offers and the server refuses, as an SSH agent tries its keys, count only once there have been this many of them; lower values still cut off agents that offer many keys. |
+| `max_auth_tries` | `6` | Authentication attempts per connection (1–20). Keys that a client offers and the server refuses, as an SSH agent tries its keys, count only once there have been this many of them (with `6`, the twelfth refused key ends the connection); lower values still cut off agents that offer many keys. |
 
 ## `[auth]`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `methods` | `["publickey"]` | Login methods: `publickey`, and `password` for users with `password_hash`. Either one is enough to log in; a method that is not listed is refused. Without a configuration file only `publickey` is possible. |
+| `methods` | `["publickey"]` | Login methods: `publickey`, and `password` for users with `password_hash`. Either one is enough to log in; a method that is not listed is refused. With `--dir` only `publickey` is possible; [ephemeral](#ephemeral-mode) and [atmoz mode](#atmoz-mode), which have no file either, also take passwords. |
 | `trusted_user_ca_keys` | none | CA public keys, one per entry, whose user certificates log in as any configured user whose `principals` they carry. See [Certificates](#certificates). |
 | `trusted_user_ca_keys_file` | none | A file of CA public keys, one per line. At start a missing or unsafe file, or no usable CA key at all, refuses the configuration; on reload it trusts no CA, with a warning. |
 | `revoked_keys` | none | Revoked public keys or certificates, one per entry. A certificate revokes its key. |
-| `revoked_keys_file` | none | A file of revoked keys or certificates, one per line (at most 1 MiB, like every file gosftpd reads; a plain public key is the shortest entry). It fails closed: a line that is not a key, a KRL, or a missing or unsafe file is an error at start and fails a reload. |
+| `revoked_keys_file` | none | A file of revoked keys or certificates, one per line (at most 1 MiB, the limit for every file gosftpd reads except a webhook's `secret_file`, 4096 bytes; a plain public key is the shortest entry). It fails closed: a line that is not a key, a KRL, or a missing or unsafe file is an error at start and fails a reload. |
 
 The certificate settings are read only when `methods` includes `publickey`.
 
@@ -183,15 +191,15 @@ checks. A source with
 | `after_failures` | `10` | Failures that start a ban (0 turns bans off, at most 100). |
 | `within` | `"10m"` | Window in which they must happen (1s–24h). |
 | `duration` | `"30m"` | Length of a ban (1s–720h). |
-| `exempt` | `["127.0.0.0/8", "::1/128"]` | Addresses and CIDR blocks that are never banned. |
+| `exempt` | `["127.0.0.0/8", "::1/128"]` | Addresses and CIDR blocks that are never banned. List monitors that hold a connection open without logging in: every `handshake_timeout` they hold counts as a failure. |
 
 ## Mounts
 
 A mount is a host directory shown to users as a top-level directory:
 `[mounts.inbox]` appears as `/inbox`. A user who can access only one mount sees
-it as `/` (see `flatten`). Mount names use letters, digits, `.`, `_`, `-` and
-spaces (64 at most), are unique ignoring case and cannot be Windows device
-names such as `NUL`.
+it as `/` (see `flatten`). Mount names start with a letter or digit and use
+letters, digits, `.`, `_`, `-` and spaces (64 at most), are unique ignoring
+case and cannot be Windows device names such as `NUL`.
 
 Every file operation goes through an `os.Root` of the mount: `..`, absolute
 paths and symlinks cannot leave it. Clients cannot create symlinks or hard
@@ -218,7 +226,9 @@ under systemd, the unit's `ProtectSystem=strict` makes every path outside
 `/srv/sftp/home/alice` (created as 0750 with `create = true`). The directory
 must be a real directory: if it is a symlink (even to another user's home) or
 a file, the mount is unavailable for that session and an `fs.denied` event
-with `reason = "home_not_dir"` is written.
+with `reason = "home_not_dir"` is written. Without `create = true`, a user
+whose directory does not exist has no home mount either, with `reason =
+"home_missing"`.
 
 ### `[defaults]`
 
@@ -232,7 +242,7 @@ with `reason = "home_not_dir"` is written.
 | `resume` | `"append-only"` | Continuing an upload into an existing file (OpenSSH `reput`, paramiko mode `a`): `append-only` or `off`. |
 | `stat_redirect` | `true` | After an upload or move went to another name, STAT and SETSTAT of the requested name answer for the new one, see below. |
 | `setstat_mode` | `"times"` | What SETSTAT may change: `times` (access and modification time), `ignore` (accept and do nothing) or `deny`. |
-| `symlinks` | `"inside-only"` | Existing symlinks on the host: `inside-only` follows those that stay inside the mount; `deny` refuses every path through a symlink and hides them from listings. |
+| `symlinks` | `"inside-only"` | Existing symlinks on the host: `inside-only` follows relative symlinks that stay inside the mount and refuses absolute ones, also when their target is inside; `deny` refuses every path through a symlink and hides them from listings. |
 | `umask` | `"0027"` | Removed from the mode of new files (0666) and directories (0777); a quoted octal string. |
 | `require_mountpoint` | `false` | Refuse to start unless the path is a mount point (on another filesystem than its parent): protects against writing to the root disk when a disk is not mounted. |
 | `max_file_size` | `"0"` | Largest file an upload may write, e.g. `"10GiB"`; `"0"` means no limit. Units: B, kB, MB, GB, TB, KiB, MiB, GiB, TiB, or a plain number of bytes. |
@@ -247,7 +257,7 @@ Also `[mounts.NAME.versions]`, or inline: `versions = { keep = 5 }`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dir` | `".versions"` | Directory at the top of the mount that holds old versions, as `<dir>/<path of the file>/<stem>.<UTC time><ext>`, e.g. `.versions/docs/report.pdf/report.20261009T114500Z.pdf`. It is not listed, so that sync tools do not try to delete it; users with `list` and `read` open it by path (`cd .versions`) and download versions. Nobody but the server can change it. |
+| `dir` | `".versions"` | Directory at the top of the mount that holds old versions, as `<dir>/<path of the file>/<stem>.<UTC time><ext>`, e.g. `.versions/docs/report.pdf/report.20261009T114500Z.pdf` (a second version within the same second gets `-1` after the time). It is not listed, so that sync tools do not try to delete it; users with `list` and `read` open it by path (`cd .versions`) and download versions. Nobody but the server can change it. |
 | `keep` | `10` | Old versions kept per file, newest first; `0` keeps all (at most 10000). Extra versions are removed only when a user with the `delete` or `overwrite` permission saves a version: a user who may only write cannot push older versions out. |
 | `max_age` | `"720h"` | Versions older than this are removed when the next version of the file is saved; `"0s"` keeps them forever. |
 
@@ -262,7 +272,13 @@ What happens when an upload targets an existing file (`on_conflict`):
 | `overwrite` | replaces the content (needs the `overwrite` permission) | replaced |
 | `version` | is written to a temporary file and takes the name when it is closed (needs only `write`) | moved to the versions directory |
 
-- An exclusive create (`O_EXCL`) of an existing file always fails.
+- An exclusive create (`O_EXCL`) of an existing file always fails. With
+  `atomic_uploads` the name is checked again at close: if another client
+  took it meanwhile, the upload fails ("file already exists"), whatever
+  `on_conflict` says.
+- OpenSSH's `sftp` does not show the texts quoted on this page, only
+  "Failure" or "Permission denied"; for a refusal, the text is the `reason`
+  of the `fs.denied` event.
 - SFTP cannot tell the client the name it got; the audit event `fs.upload`
   records `path` and `final_path`.
 - **Moves** (`posix-rename@openssh.com`, used by OpenSSH `rename`, rclone and
@@ -445,8 +461,8 @@ latest `server.reload` event with `"result":"ok"`). Open connections with
 the key stay unless `reload.disconnect_removed_users = true`.
 
 ```sh
-{ echo; cat id_ed25519-cert.pub; } >> /etc/gosftpd/revoked_keys   # echo: in case the file lacks a final newline
-gosftpd config validate --check-fs --config /etc/gosftpd/config.toml && systemctl reload gosftpd
+{ echo; cat id_ed25519-cert.pub; } | sudo tee -a /etc/gosftpd/revoked_keys >/dev/null   # echo: in case the file lacks a final newline
+sudo runuser -u gosftpd -- gosftpd config validate --check-fs --config /etc/gosftpd/config.toml && sudo systemctl reload gosftpd
 systemctl status gosftpd | grep Status
 ```
 
@@ -515,7 +531,7 @@ See [audit-log.md](audit-log.md) for the format.
 |---|---|---|
 | `output` | `"stdout"` | `stdout` or a file, opened for appending (mode 0600). |
 | `events` | `["conn", "auth", "session", "transfer", "modify", "denied"]` | Categories to record; also `list` and `stat`. `server` events are always recorded. |
-| `on_error` | `"fail-closed"` | When the audit log cannot be written: `fail-closed` refuses new connections and changes until it works again; `fail-open` keeps serving and writes the events to stderr. |
+| `on_error` | `"fail-closed"` | When the audit log cannot be written: `fail-closed` refuses new connections and changes until it works again; `fail-open` keeps serving and writes the events to stderr, as warnings of the operational log (not with `log.level = "error"`). |
 
 ## `[reload]`
 
@@ -656,9 +672,9 @@ WinSCP scripts can list both fingerprints in `-hostkey`.
 
 Servers reached under one name must announce the same keys, or clients
 remove each other's: create `KEY.next` once, copy it and `KEY.next.pub` to
-every server (same owner and mode), check with `gosftpd hostkey show` that
-every server shows the same fingerprints, and take each step on all of them
-before the next.
+every server (same owner and mode), check with `sudo -u gosftpd gosftpd
+hostkey show --config /etc/gosftpd/config.toml` that every server shows the
+same fingerprints, and take each step on all of them before the next.
 
 If a host key may be compromised, do not rely on the announcement, since
 whoever holds the key can announce a key of their own. Run `rotate`, `rotate
@@ -946,7 +962,8 @@ command-line flags and environment, and checks it like `config validate
   events are filtered again and use its new settings. A hook whose program
   fails its checks (missing, not executable, writable by others) is left
   out until a reload fixes it; one whose `secret_file` cannot be used keeps
-  its running secret. Both give a warning, count in
+  its running secret or, when the reload added or renamed it, is left out.
+  Both give a warning, count in
   `gosftpd_hooks_not_updated`, and do not fail the reload. That gauge also
   counts, under Landlock, the exec hooks a reload added and left out (see
   below); for them the remedy is a restart.
@@ -1157,21 +1174,23 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 
 | Command | What it does |
 |---|---|
-| `gosftpd init` | Writes `./gosftpd.toml` (0600), a host key in `--state-dir` (default `<user config dir>/gosftpd`) and an empty `users.d/` next to the file, for `user add --write`. The user from `--user` gets full access to every `--dir`; `--no-user` adds none (it needs a `--dir`, and refuses one whose part before `=` is not a valid mount name). `--listen` (repeatable), `--on-conflict`, `--read-only MOUNT` (repeatable), `--no-create` (`create = false`; each directory must exist), `--password-logins` (`auth.methods = ["publickey", "password"]`), `--disconnect-removed-users` and `--audit-output FILE` (a missing directory of the file is created with mode 0700) set the matching keys. Never overwrites without `--force`. With `--force` it checks the new file with the files it includes, as `config validate --check-fs` does, writes it only if it is valid, through a temporary file and a rename, and keeps `users.d/` and the host key; a user without keys and a symbolic link at `--out` are refused. |
-| `gosftpd config validate [--check-fs]` | Checks the configuration; with `--check-fs` also paths, keys and file permissions, and on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
-| `gosftpd config show [--json]` | Prints the effective configuration. With `--json` it prints part of it as one JSON object instead; see [`config show --json`](#config-show---json). |
+| `gosftpd init` | Writes `./gosftpd.toml`, or `--out FILE`, with mode 0600, a host key in `--state-dir` (default `<user config dir>/gosftpd`) and an empty `users.d/` next to the file, for `user add --write`. The user from `--user` (default: your login name) gets full access to every `--dir` (default `./share`, created at the first start) with the keys of `--authorized-keys FILE` (default `~/.ssh/authorized_keys`; without that file, a placeholder that `config validate` refuses until you replace it with a key); `--no-user` adds none (it needs a `--dir`, and refuses one whose part before `=` is not a valid mount name). `--listen` (repeatable), `--on-conflict`, `--read-only MOUNT` (repeatable), `--no-create` (`create = false`; each directory must exist), `--password-logins` (`auth.methods = ["publickey", "password"]`), `--disconnect-removed-users` and `--audit-output FILE` (a missing directory of the file is created with mode 0700) set the matching keys. Never overwrites without `--force`. With `--force` it checks the new file with the files it includes, as `config validate --check-fs` does, writes it only if it is valid, through a temporary file and a rename, and keeps `users.d/` and the host key; a user without keys and a symbolic link at `--out` are refused. |
+| `gosftpd config validate [--check-fs]` | Checks the configuration and lists the problems of one stage at a time: unknown keys, then values, then paths, keys and permissions, which `--check-fs` checks. Run it as the user that runs gosftpd: root is refused the host keys, which belong to that user. With `--check-fs`, on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
+| `gosftpd config show [--json]` | Prints the effective configuration, with the password hashes and the full webhook URLs, which may hold a token: do not post it. With `--json` it prints part of it as one JSON object instead; see [`config show --json`](#config-show---json). |
 | `gosftpd config example [--full]` | Prints an example. |
 | `gosftpd user add NAME --key FILE\|KEY --access MOUNT=PERMISSIONS…` | Prints a `[users.NAME]` block to append. `--password-hash` adds a password, or `--password-stdin` reads it from the first line of standard input and stores its argon2id hash (neither the password nor its hash is then an argument). `--expires` adds an expiry (`720h` or a date). `--principal` sets `principals`, `--allow-from` (repeatable) sets `allow_from`. With `--write` it checks the configuration with the new user, writes `users.d/NAME.toml` (the directory of an `include` pattern; mode and group like the configuration file) and prints the connection details for the user: host, port, host key fingerprint, `sftp` command (`--host` sets the host name), and the `ssh-keygen` command to sign a certificate when CAs are trusted. A user that could not log in (disabled, expired, no key, password or certificate principal that `auth.methods` allows) is refused unless `--force`; with trusted CAs, a user needs no key. |
-| `gosftpd user set NAME --access MOUNT=PERMISSIONS…\|--no-access\|--password-stdin` | Changes a user defined in an included file, keeping the rest of the file and its comments. `--access` replaces the user's whole access, `--no-access` leaves none (the user can log in but sees nothing), and `--password-stdin` sets the password from the first line of standard input, hashed as `hash-password` does. It checks the configuration with the change and writes through a temporary file and a rename. Unless `--force`, it refuses a change that leaves a user who could log in without a key, password or certificate principal that `auth.methods` allows, and a password the user cannot use; a change of access alone is written, with the warnings, for a user who could not log in before. The main configuration file is never rewritten. A reload applies the change; open connections keep the access they had. |
+| `gosftpd user set NAME --access MOUNT=PERMISSIONS…\|--no-access\|--password-stdin` | Changes a user defined in an included file, keeping the rest of the file and its comments. `--access` replaces the user's whole access, `--no-access` leaves none (the user can log in but sees nothing), and `--password-stdin` sets the password from the first line of standard input, hashed as `hash-password` does. It checks the configuration with the change and writes through a temporary file and a rename. Unless `--force`, it refuses a change after which the user could not log in: no key, password or certificate principal that `auth.methods` allows. A password that `auth.methods` leaves out is written, with a warning, for a user who can log in another way; a change of access alone is written, with the warnings, for a user who could not log in before. The main configuration file is never rewritten. A reload applies the change; open connections keep the access they had. |
 | `gosftpd user disable\|enable\|remove NAME` | Changes a user defined in an included file, keeping the rest of the file and its comments; `remove` deletes a file left without users. The main configuration file is never rewritten. A reload applies the change. |
 | `gosftpd user hash-password [--stdin]` | Asks for a password twice (or reads one line with `--stdin`) and prints its argon2id hash. |
-| `gosftpd user list [--json]` | Lists users with access, key count, certificate principals for trusted CAs, password, expiry and status (`off` when `auth.methods` leaves the method out). `--json` prints a JSON array with the same information, one object per user: `name`, `access` (mount to permissions), `keys`, `keys_unreadable`, `keys_off`, `principals`, `principals_off`, `password`, `password_off`, `expires` (RFC 3339 or `null`) and `status`. |
-| `gosftpd hostkey generate [--type ed25519\|ecdsa\|rsa]` | Creates a host key; never overwrites. |
-| `gosftpd hostkey show [--config FILE] [--known-hosts HOST:PORT]` | Prints the fingerprint, public key and `known_hosts` line of the host key (`--host-key`, `--state-dir`) or, with `--config`, of every configured one; then its next and previous keys and the certificate files that exist. The first lines describe the current key. |
-| `gosftpd hostkey rotate [--type T] \| --finish \| --rollback \| --retire \| --abort` | Rotates a host key in steps, see [Rotation](#rotation). Selects the key like `show`; with `--config`, `--host-key` picks one of several. |
+| `gosftpd user list [--json]` | Lists users with access, key count, certificate principals for trusted CAs, password, expiry and status (`active`, `expired` or `disabled`). Keys, principals or a password that `auth.methods` leaves out show as `off`; a key count that ends in `+?` does not include a file that could not be read. `--json` prints a JSON array with the same information, one object per user: `name`, `access` (mount to permissions), `keys`, `keys_unreadable`, `keys_off`, `principals`, `principals_off`, `password`, `password_off`, `expires` (RFC 3339 or `null`) and `status`. |
+| `gosftpd hostkey generate [--type ed25519\|ecdsa\|rsa] [--out FILE]` | Creates a host key (default file: `<user config dir>/gosftpd/ssh_host_TYPE_key`); never overwrites. |
+| `gosftpd hostkey show [--config FILE] [--known-hosts HOST:PORT]` | Prints the fingerprint and public key of the host key (`--host-key`, `--state-dir`) or, with `--config`, of every configured one, and with `--known-hosts` its `known_hosts` line; then its next and previous keys and the certificate files that exist. The first lines describe the current key. Run it as the user that owns the keys, the one that runs gosftpd. |
+| `gosftpd hostkey rotate [--type T] \| --finish \| --rollback \| --retire \| --abort` | Rotates a host key in steps, see [Rotation](#rotation). Selects the key like `show`; with `--config`, `--host-key` picks one of several. `--known-hosts HOST:PORT` also prints the `known_hosts` line of the new key. |
 | `gosftpd healthcheck [--config FILE] [--address HOST:PORT \| --url URL] [--ready] [--timeout 5s]` | Checks that the server answers, for container health checks; see [metrics.md](metrics.md#gosftpd-healthcheck). |
 | `gosftpd serve --print-details` | For a program that starts gosftpd, such as gosftpd-gui ([ADR 0013](adr/0013-desktop-gui.md)). Once it serves, prints the connection details as one JSON line on stdout, instead of the banner on stderr: `host`, `port`, `host_key_fingerprint`, `known_hosts`, `pid` and `version`, named as with `--ephemeral` and describing the first listener and the first host key; then `listen` (every listener), `host_keys` (`[{"type": …, "fingerprint": …}]`) and `addresses` (the addresses of the network interfaces that another machine can connect to: neither loopback nor link-local). For an unspecified listen address such as `:2022`, `host` is this machine's name, as in the banner, and `known_hosts` names it and every address (`[vm]:2022,[192.0.2.10]:2022 ssh-ed25519 …`). A start that fails after the command line is parsed prints `{"error": TEXT, "kind": "listen"\|"config"\|"sandbox"\|"other", "address": ADDR}` instead, with the same exit status, and the error on stderr as usual; `address` is the address that could not be listened on, empty for the other kinds. An argument gosftpd cannot parse ends it with exit status 2 and no line. The audit log must go to a file other than stdout: `audit.output = "stdout"`, also by default, or a path that is stdout's file such as `/dev/stdout`, is refused at start and fails a reload, and `--ephemeral` cannot be used with it. Later versions may add fields, never remove or rename one. |
 | `gosftpd serve --stop-on-stdin-eof` | Stops as on SIGTERM (it drains and writes `server.stop`) when its stdin reaches end of file: the program that started gosftpd holds the other end, and gosftpd stops when that program exits, even when it is killed. A SIGTERM after that ends gosftpd at once, as a second one does. Stdin must be a pipe or a socket (exit status 2 otherwise); what is written to it is discarded. Like `--ephemeral`, it catches SIGPIPE, so a write to a stdout or stderr whose reader has gone fails instead of killing gosftpd. |
+| `gosftpd version [--json]` | Prints the version, commit, build date and Go version. |
+| `gosftpd completion bash\|zsh\|fish\|powershell` | Prints a completion script for the shell. |
 
 Exit codes: 0 success, 1 runtime error, 2 invalid usage or configuration.
 `gosftpd healthcheck` exits with 0 or 1 only: Docker reserves 2.

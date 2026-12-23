@@ -241,7 +241,7 @@ And for you, the person running it:
   and `full`, or any of 9 flags. A mount path ending in `{user}` gives each
   user a home directory of their own.
 - **Typos are errors.** Unknown keys fail, and `gosftpd config validate` lists
-  every problem at once with its key path.
+  the problems, each with its key path.
 - **No loose key files.** Like sshd's `StrictModes`, gosftpd won't start if
   its config, host keys or `authorized_keys` files are writable by group or
   others, or owned by anyone but root or the user it runs as.

@@ -62,33 +62,44 @@ func TestAnchors(t *testing.T) {
 	}
 }
 
-// TestDocLinks checks that every link within the repository, in the
-// Markdown files of its root and of docs/, leads to a file that exists and,
-// with a fragment, to a heading of that page. Links to other sites are not
-// checked: the documentation checklist has them read by a person.
-func TestDocLinks(t *testing.T) {
-	t.Parallel()
-	pages, err := filepath.Glob(filepath.Join(root, "*.md"))
+// markdownPages returns the text of the Markdown files of the repository's
+// root and of docs/, by path.
+func markdownPages(t *testing.T) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(root, "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = filepath.WalkDir(filepath.Join(root, "docs"), func(path string, _ fs.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(path, ".md") {
-			pages = append(pages, path)
+			paths = append(paths, path)
 		}
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	known := map[string]map[string]bool{}
-	checked := 0
-	for _, page := range pages {
-		b, err := os.ReadFile(page)
+	pages := make(map[string]string, len(paths))
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := codeSpan.ReplaceAllString(codeBlock.ReplaceAllString(string(b), ""), "")
+		pages[path] = string(b)
+	}
+	return pages
+}
+
+// TestDocLinks checks that every link within the repository, in the
+// Markdown files of its root and of docs/, leads to a file that exists and,
+// with a fragment, to a heading of that page. Links to other sites are not
+// checked: the documentation checklist has them read by a person.
+func TestDocLinks(t *testing.T) {
+	t.Parallel()
+	known := map[string]map[string]bool{}
+	checked := 0
+	for page, b := range markdownPages(t) {
+		text := codeSpan.ReplaceAllString(codeBlock.ReplaceAllString(b, ""), "")
 		for _, m := range linkTarget.FindAllStringSubmatch(text, -1) {
 			link := m[1] + m[2]
 			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {

@@ -42,7 +42,7 @@ serves without that mount until a later reload finds it usable.
 
 | Status | What to do |
 |---|---|
-| `configuration reloaded` | Nothing. |
+| `configuration reloaded` | The new configuration is in use. Look for warnings all the same (`journalctl -u gosftpd -n 20`): a mount whose directory cannot be used, a missing or unsafe key or CA file, a host key or hook that cannot be used and an audit log that cannot be reopened do not fail a reload, and are not named here. |
 | `configuration reloaded; restart needed for: KEYS` | The reload worked, but the settings named did not take effect. A restart-only setting keeps its running value: restart when it suits you ([Stop and restart](#stop-restart-and-interrupted-uploads)). Under Landlock a mount, a hook, the audit log, or the keys or CAs of a file named there can instead be left out until the restart, so that a mount is unavailable or users cannot log in (the list below): then restart soon. |
 | `configuration reload failed, see the log` | Nothing changed. `journalctl -u gosftpd -n 20` has the reason in the line "configuration reload failed; the running configuration stays". Fix the file, check it and reload again. |
 
@@ -162,7 +162,8 @@ sudo find DIR -type f -name '.gosftpd-*.part' -mmin +1440 -delete
 
 The audit log records a connection closed at the end of the drain as
 `conn.close` with `result` `ok`. The aborted uploads, with the file each
-one wrote (`final_path`), are:
+one wrote (`final_path`; nothing is left under it when the upload went
+through a temporary file), are:
 
 ```sh
 sudo grep '"event":"fs.upload"' /var/log/gosftpd/audit.jsonl | grep '"result":"aborted"'

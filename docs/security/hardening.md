@@ -46,8 +46,10 @@ sudo install -d -o root -g gosftpd -m 0750 /etc/gosftpd
 
 The configuration, host keys (and their next and previous keys and
 certificates), `authorized_keys` files, the trusted CA keys
-and the revocation list must not be writable by group or others (gosftpd refuses them, like sshd's
-`StrictModes`).
+and the revocation list must not be writable by group or others: gosftpd
+refuses them then, as sshd's `StrictModes` does, but unlike sshd it does not
+check the directories that hold them. Let only root or gosftpd's user write
+to those.
 
 ## The systemd unit
 

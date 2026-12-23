@@ -96,13 +96,15 @@ Some uploads fire no hook at all, also under their own name:
   `write` permission, so in a shared mount anyone could otherwise make a
   hook act on someone else's file;
 - an upload whose result is not `ok`: a write refused (`max_file_size`,
-  the append-only guard) or failed in the file system (a full disk).
+  `min_free_space`, the append-only guard) or failed in the file system (a
+  full disk).
 
 ## Payload
 
 A hook gets the event as the audit log renders it (see
 [audit-log.md](audit-log.md)), also when `audit.events` does not record its
-category. It never contains a host path. Every `fs.*` event on a path in a
+category. Its `time` can differ from the audit log's by a moment: match the
+two by `conn_id` and path. It never contains a host path. Every `fs.*` event on a path in a
 mount has `mount`, so a receiver can tell inboxes apart even when a user
 with one mount sees `/report.pdf`:
 
@@ -267,16 +269,16 @@ def accept(secret: bytes, headers, body: bytes, seen: set[str]) -> int:
         return 401
     if delivery in seen:
         return 200  # a retry of something already handled
-    seen.add(delivery)
     # ... handle the event: the file is body["final_path"] in body["mount"]
+    seen.add(delivery)  # after handling it: a retry of a failure is new work
     return 200
 ```
 
 **Rotating the secret.** Add the new secret to the receiver next to the old
 one; write the new `secret_file` (0600 owned by gosftpd's user, or 0640
 `root:gosftpd`); check it as the service's user, `sudo -u gosftpd gosftpd
-config validate --check-fs` (run as root, the check would pass a root-owned
-0600 file that gosftpd cannot read); reload gosftpd and check that
+config validate --check-fs` (root is refused the host keys, which belong to
+that user); reload gosftpd and check that
 `gosftpd_hooks_not_updated` is 0, or, without the admin listener, that the
 reload logged no warning for the hook (a secret file that cannot be used
 keeps the old secret, with a warning); then remove the old secret from the
@@ -348,8 +350,10 @@ stays connected for days.
 
 - A hook that keeps its name and kind keeps its queue. Its events that have
   not been attempted yet, also those waiting out their delay, are checked
-  against the new `on`, `mounts`, `glob` and `exclude` when their delay
-  ends, and every attempt uses the URL, secret, program and timeout
+  against the new `on`, `mounts`, `glob` and `exclude` at the reload: those
+  that no longer match are dropped, with a warning, and a later reload does
+  not bring them back. A new `delay` applies to waiting events too, counted
+  from the event. Every attempt uses the URL, secret, program and timeout
   current when it starts; a retry after a secret rotation is signed with
   the new secret. A smaller `queue` refuses new events until the queue is
   below it and drops none that wait.
@@ -358,8 +362,9 @@ stays connected for days.
 - A hook renamed, or changed between `exec` and `webhook`, is removed and
   added.
 - A hook whose program fails its checks is left out until a reload fixes
-  it. One whose `secret_file` cannot be used keeps its running secret. Both
-  give a warning, are counted in `gosftpd_hooks_not_updated`, and do not
+  it. One whose `secret_file` cannot be used keeps its running secret or,
+  when the reload added or renamed it, is left out until a reload fixes it.
+  Both give a warning, are counted in `gosftpd_hooks_not_updated`, and do not
   fail the reload. Under Landlock an exec hook that a reload adds is left
   out and counted the same way, until a restart
   ([Sandboxes and containers](#sandboxes-and-containers)). A hook file
@@ -379,7 +384,7 @@ With the admin listener on ([metrics.md](metrics.md)):
 | `gosftpd_hook_deliveries_total{type, result}` | Once per event and hook, at its final outcome: `type` is `exec` or `webhook`, `result` is `ok`, `failed`, `skipped` (exec: the file changed) or `dropped`. |
 | `gosftpd_hook_retries_total` | Webhook attempts after the first. |
 | `gosftpd_hook_queue_length` | Events queued or being delivered, of all hooks; with a delay, normally rate × delay. |
-| `gosftpd_hooks_not_updated` | Hooks the last reload left out (a program that fails its checks, or, under Landlock, an exec hook the reload added) or kept at their running secret. Alert when above 0; for an exec hook left out under Landlock the remedy is a restart. |
+| `gosftpd_hooks_not_updated` | Hooks the last reload left out (a program that fails its checks, a new webhook whose `secret_file` cannot be used, or, under Landlock, an exec hook the reload added) or kept at their running secret. Alert when above 0; for an exec hook left out under Landlock the remedy is a restart. |
 
 ## Sandboxes and containers
 

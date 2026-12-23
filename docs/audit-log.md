@@ -1,10 +1,11 @@
 # Audit log
 
-gosftpd writes one JSON line per action, not per packet. Transfers are logged
-when they end. The operational log (stderr) is separate.
+gosftpd writes one JSON line per action that succeeds or is refused, not per
+packet. Transfers are logged when they end. The operational log (stderr) is
+separate.
 
 ```json
-{"time":"2026-10-08T11:20:42Z","level":"INFO","msg":"audit","schema":1,"event":"fs.upload","conn_id":"4b1d0c9e2f7a8b36","remote_addr":"203.0.113.7:53122","local_addr":"192.0.2.10:2022","user":"partner","session_id":"9f3c2a17d0b4e6a1","path":"/inbox/report.pdf","final_path":"/inbox/report (1).pdf","conflict":"renamed","open_flags":"WRITE+CREAT+TRUNC","bytes":300000,"duration_ms":412,"result":"ok"}
+{"time":"2026-10-08T11:20:42.518204731Z","level":"INFO","msg":"audit","conn_id":"4b1d0c9e2f7a8b36","remote_addr":"203.0.113.7:53122","local_addr":"192.0.2.10:2022","user":"partner","session_id":"9f3c2a17d0b4e6a1","schema":1,"event":"fs.upload","mount":"inbox","path":"/inbox/report.pdf","final_path":"/inbox/report (1).pdf","conflict":"renamed","open_flags":"WRITE+CREAT+TRUNC","bytes":300000,"duration_ms":412,"result":"ok"}
 ```
 
 Configure it in `[audit]` ([configuration.md](configuration.md#audit)):
@@ -40,7 +41,7 @@ never host paths. Strings from clients are JSON-escaped.
 | Event | Category | Fields |
 |---|---|---|
 | `server.start` | server | `version`, `listen`; `metrics_listen` with an admin listener ([metrics.md](metrics.md)); on Linux `landlock`: `v2` to `v5` (the Landlock ABI applied), `off`, `unavailable` (no Landlock in the kernel, or disabled at boot), `blocked` (a seccomp filter) or `not_applied` (ABI 1, exec hooks, a rule on `/`); see [Landlock](security.md#landlock); `trusted_proxies` (comma-separated, as gosftpd reads them: `10.0.0.5/32,10.0.1.0/28`) when proxies are trusted |
-| `server.reload` | server | `result` (`ok` or `error`), `duration_ms`; on error `reason`: `config` (the configuration cannot be read or is invalid), `mounts` or `audit_output` (the new `audit.output` cannot be opened); on success `restart_required` (comma-separated keys that changed but apply only at restart, and under Landlock the keys whose files or directories the ruleset applied at start does not cover, see [Landlock](security.md#landlock)) `disconnected` (connections closed by `reload.disconnect_removed_users`) and `trusted_proxies` as in `server.start`, when proxies are trusted after the reload. The error itself goes to the operational log, since it can name host paths |
+| `server.reload` | server | `result` (`ok` or `error`), `duration_ms`; on error `reason`: `config` (the configuration cannot be read or is invalid), `mounts` or `audit_output` (the new `audit.output` cannot be opened); on success `restart_required` (comma-separated keys that changed but apply only at restart, and under Landlock the keys whose files or directories the ruleset applied at start does not cover, see [Landlock](security.md#landlock)), `disconnected` (connections closed by `reload.disconnect_removed_users`) and `trusted_proxies` as in `server.start`, when proxies are trusted after the reload. The error itself goes to the operational log, since it can name host paths |
 | `server.stop` | server | |
 | `server.audit_recovered` | server | written when the log works again after a failure |
 | `conn.reject` | conn | A connection refused before the SSH handshake. `reason`: `banned`, `max_connections`, `max_connections_per_ip` or `max_preauth_connections`; `proxy_header` (a peer in `server.trusted_proxies` sent no valid PROXY protocol header: none, an incomplete or invalid one, one for a client that is not on TCP, or a loopback client from a proxy on another host); `untrusted_proxy` (the connection began with a PROXY protocol header, after the server's banner, from a peer that is not trusted or behind a trusted proxy's own header). Behind a trusted proxy, the ban and `max_connections_per_ip` apply to the client the header names, which is then `remote_addr`. `suppressed` (see below) |
@@ -49,14 +50,14 @@ never host paths. Strings from clients are JSON-escaped.
 | `conn.hostkeys_proved` | conn | `key_fps` (comma-separated SHA256 fingerprints): the client asked the server to prove that it holds these host keys, which it did not know, and it now adds them to `known_hosts` (OpenSSH `UpdateHostKeys`; see [Host keys](configuration.md#host-keys)). During a rotation, it shows which users' clients learned the next key |
 | `auth.success` | auth | `auth_method` (`publickey` or `password`), `key_fp` (SHA256 fingerprint, public keys only; for a certificate, of the certified key, as `ssh-keygen -lf` prints it for the user's key), `failed_attempts`; for a certificate also `cert_key_id` (its key ID, `ssh-keygen -I`, at most 256 bytes), `cert_serial` (a decimal string: serials are 64-bit, more than many JSON parsers keep exactly, above 2^53) and `cert_ca_fp` (the SHA256 fingerprint of its CA) |
 | `auth.failure` | auth | `attempts`, `user` (the last name tried); `reason` when the login was refused although the key offered is one of the user's, or a certificate a trusted CA signed for the user, or the password is right: `disabled`, `expired`, `address` (`allow_from`, a `cert-authority` line's `from=` or the certificate's `source-address`), `key_expired` (`expiry-time=` of the key or `cert-authority` line), `key_revoked` (the key, the certified key or the CA is in the revocation list), `cert_principal` (no principal of the certificate may log in as the user), `cert_not_yet_valid`, `cert_expired`, `cert_invalid` (a SHA-1 CA signature, an unsupported critical option or `force-command`, an empty principal; the operational log says which) or `removed` (a reload removed or changed the user, the key, the CA or the password during the login). With a reason, also `key_fp` for a key or certificate login, and the `cert_*` fields for a certificate. For a key, the client may only have offered it without proving that it holds it: public keys and certificates are often public. Written when a connection ends without login. The client is never told the reason |
-| `auth.ban` | auth | `source` (IPv4 address, IPv6 /64 or IPv6 /48), `duration_ms` |
+| `auth.ban` | auth | `source` (a CIDR block: an IPv4 address as `203.0.113.7/32`, or an IPv6 /64 or /48), `duration_ms` |
 | `session.start` | session | |
 | `session.end` | session | `duration_ms`, `exit_status` |
 | `fs.upload` | transfer | `path` (requested), `final_path`, `conflict` (`none`, `renamed`, `overwritten`, `versioned`), `version_path` (where the replaced file was kept, with `versioned`), `open_flags`, `bytes`, `start_offset` (resumed uploads), `duration_ms`, `result` |
 | `fs.download` | transfer | `path`, `bytes`, `duration_ms`, `result` |
 | `fs.rename` | modify | `path`, `target_path`, `final_path`, `conflict` (posix-rename: `none`, `renamed`, `overwritten`, `versioned`), `version_path` (with `versioned`), `uploaded` (`true` for the first rename by its uploader, within an hour, of a file whose upload closed ok: the rename that completes a temp-file upload, or a plain upload renamed later; see [hooks.md](hooks.md#a-file-arrived)), `result` |
-| `fs.mkdir`, `fs.rmdir`, `fs.remove`, `fs.setstat` | modify | `path`, `result` |
-| `fs.denied` | denied | `reason`, `result`, and `op` and `path`, or `mount` for an unavailable home |
+| `fs.mkdir`, `fs.rmdir`, `fs.remove`, `fs.setstat` | modify | `path`, `result`. `fs.setstat` is `ok` also for a chmod or chown, which gosftpd accepts and ignores |
+| `fs.denied` | denied | `reason`, `result`, `op` (the refused operation as an event name, such as `fs.upload`; also `fs.symlink`, `fs.link`, `fs.readlink` and `fs.statvfs`) and `path`. For a mount missing from a session, `mount` instead, once at the start of the session, with `reason` `home_missing` (no directory, and `create` is off), `home_not_dir` (a file or a symlink) or `mount_unavailable` (the last reload left it out) |
 | `fs.list` | list (opt-in) | `path`, `result` |
 | `fs.stat` | stat (opt-in) | `path`, `result` |
 
@@ -67,10 +68,17 @@ inboxes apart. Events on the virtual root of a session with several mounts
 
 `result` is `ok`, `denied`, `error` or `aborted` (the connection ended during
 the transfer; an empty file the upload created is removed). An upload with a
-refused write (append-only guard, `max_file_size`) ends with `denied`, and so
-does an upload through a temporary file that the conflict policy refuses when
-it is closed (see [Atomic uploads](configuration.md#atomic-uploads)); its
-temporary file is removed.
+refused write (the append-only guard, `max_file_size`, `min_free_space`) ends
+with `denied`, and so does an upload through a temporary file that the
+conflict policy refuses when it is closed (see [Atomic
+uploads](configuration.md#atomic-uploads)); its temporary file is removed.
+
+The `modify`, `list` and `stat` events are written only on success, so their
+`result` is `ok`: a refused operation is `fs.denied` instead. An operation
+that fails for another reason leaves no event: no such file, a name that
+exists, a directory that is not empty, a file system error, or an upload or
+download whose file cannot be opened. `gosftpd_sftp_operations_total` counts
+those as `not_found` or `error` ([metrics.md](metrics.md)).
 
 Connections that end before they start to authenticate (health checks,
 port scanners, `ssh-keyscan`, clients without a common algorithm) are not
@@ -93,7 +101,10 @@ the admin listener answers 503 `audit_unavailable`, and the metric
 `gosftpd_audit_log_failing` is 1. Transfers already running finish, and their events
 go to stderr. With `on_error = "fail-open"` gosftpd keeps serving and writes
 every event that could not be stored to stderr; it retries every 5 seconds
-too, so that `gosftpd_audit_log_failing` returns to 0 on a quiet server.
+too, so that `gosftpd_audit_log_failing` returns to 0 on a quiet server. On
+stderr such an event is a warning of the operational log ("audit event not
+persisted", with the event's fields), so with `log.level = "error"` it is
+lost.
 
 ## Rotation
 
@@ -118,7 +129,7 @@ writes `server.reload` into the new file:
 If the file cannot be opened again (for example because logrotate created it
 with the wrong owner), gosftpd closes the rotated file and every write fails
 until the file can be opened: with `on_error = "fail-closed"` it refuses
-connections and changes, and the events go to stderr. It retries every 5
+connections and changes, and the events go to stderr, as above. It retries every 5
 seconds and recovers on its own, with one exception under Landlock (below).
 `copytruncate` works too: the file is opened with `O_APPEND`, so truncating
 it leaves no hole.

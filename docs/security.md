@@ -332,8 +332,10 @@ user that owns only the served directories.
 The configuration, included files, host keys (with their next and previous
 keys and certificates), `authorized_keys` files, the trusted CA keys and
 the revocation list must not be writable by group or others and must belong
-to root or to the user running gosftpd (like sshd's `StrictModes`); host
-keys must be private (`chmod 600`). None of them may lie inside a mount
+to root or to the user running gosftpd, as sshd's `StrictModes` asks (unlike
+sshd, gosftpd does not check the directories that hold them: let only root
+or gosftpd's user write to those); host keys must be private (`chmod 600`).
+None of them may lie inside a mount
 clients can write, and the configuration files and host keys inside no mount
 at all.
 
