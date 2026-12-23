@@ -22,14 +22,15 @@ import (
 	"time"
 )
 
-// The scripts of release.yml and tag.yml talk to GitHub only through gh.
-// In these tests gh is this test binary, started through a wrapper script
-// with GOSFTPD_FAKE_GH naming a state directory: a git repository whose
-// tags stand for the repository's, the answers of releases/tags and of the
-// check runs, and failures to inject. It answers like gh 2.89.0 against the
-// REST API: JSON bodies, --jq through jq -r, --include with the status
-// line, and for an HTTP error the body on standard output, "gh: MESSAGE
-// (HTTP STATUS)" on standard error and exit status 1. Every call is logged.
+// The scripts of release.yml, tag.yml and no-runner.yml talk to GitHub only
+// through gh. In these tests gh is this test binary, started through a
+// wrapper script with GOSFTPD_FAKE_GH naming a state directory: a git
+// repository whose refs stand for the repository's, the answers of
+// releases/tags, of the check runs and of the workflow runs, and failures
+// to inject. It answers like gh 2.89.0 against the REST API: JSON bodies,
+// --jq through jq -r, --include with the status line, and for an HTTP error
+// the body on standard output, "gh: MESSAGE (HTTP STATUS)" on standard
+// error and exit status 1. Every call is logged.
 
 // fakeRepository is the repository the scripts are run for.
 const fakeRepository = "o-kolomoiets/Go-SFTP-Server"
@@ -150,6 +151,13 @@ func (f *fakeGitHub) release(tag string, status int) {
 func (f *fakeGitHub) failOn(part, status string) {
 	f.t.Helper()
 	f.appendLine("fail", part+" "+status)
+}
+
+// pushDuring moves a ref to a commit right after the first call whose
+// endpoint contains part: somebody pushes while the script runs.
+func (f *fakeGitHub) pushDuring(part, ref, commit string) {
+	f.t.Helper()
+	f.appendLine("push", part+" "+ref+" "+commit)
 }
 
 func (f *fakeGitHub) appendLine(name, line string) {
@@ -286,6 +294,27 @@ func injectedFailure(dir, call string) (string, bool) {
 	return "", false
 }
 
+// injectedPush moves the ref set with pushDuring for a call, once.
+func injectedPush(dir, call string) error {
+	name := filepath.Join(dir, "push")
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	part, update, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+	if !strings.Contains(call, part) {
+		return nil
+	}
+	ref, commit, _ := strings.Cut(update, " ")
+	if err := exec.CommandContext(context.Background(), "git", "-C", filepath.Join(dir, "repo"), "update-ref", ref, commit).Run(); err != nil {
+		return err
+	}
+	return os.Remove(name)
+}
+
 // apiRequest is a parsed gh api command line.
 type apiRequest struct {
 	method, endpoint, jq string
@@ -361,6 +390,10 @@ func fakeAPI(dir string, args []string, stdout, stderr io.Writer) int {
 		return reply(req, code, map[string]string{"message": "Injected"}, stdout, stderr)
 	}
 	status, body := route(dir, req)
+	if err := injectedPush(dir, req.endpoint); err != nil {
+		fmt.Fprintln(stderr, "fake gh:", err)
+		return 2
+	}
 	return reply(req, status, body, stdout, stderr)
 }
 
@@ -456,8 +489,8 @@ func route(dir string, req apiRequest) (int, any) {
 			}
 		}
 		return 200, refs
-	case req.method == "GET" && strings.HasPrefix(path, "git/ref/tags/"):
-		ref := "refs/tags/" + strings.TrimPrefix(path, "git/ref/tags/")
+	case req.method == "GET" && strings.HasPrefix(path, "git/ref/"):
+		ref := "refs/" + strings.TrimPrefix(path, "git/ref/")
 		sha, err := git("rev-parse", "--verify", "--quiet", ref)
 		if err != nil {
 			return 404, notFound
@@ -473,9 +506,17 @@ func route(dir string, req apiRequest) (int, any) {
 			return 500, map[string]string{"message": err.Error()}
 		}
 		return 200, parseTag(sha, text)
+	case req.method == "GET" && path == "pulls" || strings.HasPrefix(path, "actions/workflows/"):
+		return workflowRuns(dir, path, u.Query())
+	case req.method == "POST" && strings.HasSuffix(path, "/rerun-failed-jobs"):
+		return 201, map[string]string{}
 	case req.method == "GET" && strings.HasPrefix(path, "actions/runs/") && strings.HasSuffix(path, "/jobs"):
 		// The jobs of a workflow run, as a test wrote them.
-		data, err := os.ReadFile(filepath.Join(dir, "jobs.json"))
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "actions/runs/"), "/jobs")
+		data, err := os.ReadFile(filepath.Join(dir, "jobs-"+id+".json"))
+		if errors.Is(err, os.ErrNotExist) {
+			data, err = os.ReadFile(filepath.Join(dir, "jobs.json"))
+		}
 		if err != nil {
 			return 404, notFound
 		}

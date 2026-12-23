@@ -162,12 +162,19 @@ required check.
 | `gui-release-checks` | The release's checks of the GUI's files, on this run's |
 | `ci-ok` | That every job above passed or was skipped |
 
+On a busy day GitHub has no macOS runner for hours, and cancels each job that
+has waited for one for some 15 minutes: `test (macos-15-intel, …)` or
+`gui-macos` is "cancelled" and `ci-ok` red, although nothing failed. There is
+nothing to do: when no other job failed, `no-runner.yml` runs them again,
+until they get a runner or, after two to three days, it gives up.
+
 The other workflows:
 
 | Workflow | When | What |
 |---|---|---|
 | `fuzz.yml` | Nightly | Each fuzz target for ten minutes; a failure opens an issue |
 | `gui-macos.yml` | Weekly | The macOS app on an Apple silicon runner, where it can start |
+| `no-runner.yml` | When a run of `ci.yml`, `gui-macos.yml` or `release.yml` has failed, and every two hours | Runs the jobs again that got no runner (`.github/scripts/rerun-no-runner.sh`) |
 | `scorecard.yml` | Weekly | OpenSSF Scorecard |
 | `bench.yml` | On demand | The benchmarks on a GitHub-hosted runner |
 | `tag.yml` | On demand | Checks a version and tags `main` with it, which starts the release |
