@@ -11,14 +11,16 @@ Incompatible changes are prefixed with **BREAKING:**.
 A desktop app, `gosftpd-gui`, that shares folders from your own computer
 without a terminal ([docs/gui.md](docs/gui.md)). Uploads with OpenSSH's
 `sftp` about twice as fast, and a third less CPU time for many small files
-([docs/benchmarks.md](docs/benchmarks.md)). And fixes for what a check of
-the code against the security checklist found
+([docs/benchmarks.md](docs/benchmarks.md)). A server that goes on for
+everybody else when one session hits a bug or one disk does not answer. And
+fixes for what a check of the code against the security checklist found
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)):
-uploads already open can no longer fill the disk, and connections that
-never log in can no longer keep others out for good. An existing v0.5.0
-configuration needs no change, but read Upgrading below if you have an old
-RSA host key, a monitor that keeps connections open, or a script that runs
-`gosftpd init --force`.
+uploads already open can no longer fill the disk, connections that never log
+in can no longer keep others out for good, and people can continue only
+their own unfinished uploads. An existing v0.5.0 configuration needs no
+change, but read Upgrading below if you have an old RSA host key, a monitor
+that keeps connections open, users who add to finished files, a systemd unit
+of your own, or a script that runs `gosftpd init --force`.
 
 ### Added
 
