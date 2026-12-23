@@ -8,9 +8,9 @@ A new dependency requires removing another one or revisiting this rule.
 | Module                           | Version  | Purpose                                  | Since |
 |----------------------------------|----------|------------------------------------------|-------|
 | `github.com/spf13/cobra`         | v1.10.2  | CLI                                      | M0    |
-| `golang.org/x/crypto`            | v0.61.0  | `ssh`; later `argon2`, `bcrypt`          | M1    |
+| `golang.org/x/crypto`            | v0.61.0  | `ssh`; `argon2` and `bcrypt` for password hashes | M1    |
 | `github.com/pkg/sftp`            | v1.13.13 | SFTP `RequestServer`                     | M1    |
-| `golang.org/x/sys`               | v0.51.0  | `unix.Renameat2` (atomic no-replace rename); later `unix.Fstatfs` | M1    |
+| `golang.org/x/sys`               | v0.51.0  | `unix.Renameat2` (atomic no-replace rename), `unix.Fstatfs` (free space) and other system calls | M1    |
 | `github.com/BurntSushi/toml`     | v1.6.0   | configuration                            | M2    |
 | `github.com/spf13/pflag`         | v1.1.0   | flags of `serve` that override the file  | M2    |
 | `golang.org/x/term`              | v0.49.0  | password input without echo              | M3    |
@@ -81,7 +81,7 @@ connection's goroutine and wraps the connection itself. The library's
 every other connection, the banner would wait for the header, and a
 deadline set on the connection would be cleared. Versions before v0.15.0
 return a nil address for undefined v2 address families (a panic a remote
-peer can trigger), so go.mod requires v0.15.0.
+peer can trigger), so gosftpd needs v0.15.0 or later.
 
 The module requires `golang.org/x/net`, but only its `helper/http2`
 package imports it, so x/net is not in gosftpd's build (`go version -m`).
@@ -119,20 +119,30 @@ classify (`License: Unknown`) fails `make generate`, and CI's
 `goreleaser-check` checks that every module in `go version -m` of the
 Linux binary has an entry and that the Go entry comes last.
 
+## The desktop app (`gui/go.mod`)
+
+The app is a module of its own, so nothing of this is in gosftpd. Its only
+direct dependency is `github.com/mappu/miqt` v0.15.0 (MIT), cgo bindings to
+Qt 6, which is LGPL-3.0 and linked dynamically. The Linux packages use the
+distribution's Qt. The macOS app holds qtbase 6.12.1, and the release attaches
+its source. `make vuln` and CI's `gui` job scan the module with govulncheck,
+which does not see Qt: its advisories are followed by hand
+([ADR 0013](adr/0013-desktop-gui.md)).
+
 ## Developer tools (`tools/go.mod`)
 
-govulncheck v1.8.0, staticcheck v0.8.1, gotestsum v1.13.0, actionlint v1.7.12,
-go-licenses v2.0.1 (`github.com/google/go-licenses/v2`, which writes
+govulncheck v1.11.0, staticcheck v0.8.2, gotestsum v1.13.0, actionlint
+v1.7.12, go-licenses v2.0.1 (`github.com/google/go-licenses/v2`, which writes
 `THIRD_PARTY_LICENSES` in `make generate`; it brings
-`github.com/google/licenseclassifier/v2`, klog, OpenCensus and cobra v1.7.0
-and raises `golang.org/x/net` to v0.61.0). golangci-lint v2.14.0 is
-installed as a binary (CI uses `golangci/golangci-lint-action`).
+`github.com/google/licenseclassifier/v2`, klog and OpenCensus).
+golangci-lint v2.14.0 is installed as a binary (CI uses
+`golangci/golangci-lint-action`).
 
 The `tool` directive marks every requirement in `tools/go.mod` as
 `// indirect`, so a module stays at the version the tools ask for until it
 is raised by hand or by Dependabot, which is configured to update these
 too. gotestsum asks for `golang.org/x/text` v0.17.0, which is affected by
-GO-2026-5970 and GO-2026-6629; `tools/go.mod` requires v0.41.0.
+GO-2026-5970 and GO-2026-6629; `tools/go.mod` requires a later one.
 `go.yaml.in/yaml/v4` stays at v4.0.0-rc.3: actionlint v1.7.12 does not
 build with a later one. CI and `make vuln` scan this module with
 govulncheck too. None of it is part of the gosftpd binary.

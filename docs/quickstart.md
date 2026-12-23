@@ -34,13 +34,14 @@ go install github.com/o-kolomoiets/go-sftp-server/cmd/gosftpd@latest
 
 ```sh
 mkdir share
-gosftpd serve --dir ./share
+gosftpd serve --dir ./share --authorized-keys ~/.ssh/id_ed25519.pub   # as yourself, not root
 ```
 
-Every SSH user name is accepted with the keys from `~/.ssh/authorized_keys`
-(or `--authorized-keys FILE`, `--user NAME` to accept one name only). On first
-start gosftpd creates a host key and prints its fingerprint and a
-`known_hosts` line:
+Every SSH user name is accepted with the key in that file (`--user NAME`
+accepts one name only). Without `--authorized-keys`, gosftpd takes the keys of
+`~/.ssh/authorized_keys`, and stops when there is no such file. On first
+start it creates a host key and prints its fingerprint and a `known_hosts`
+line, among other lines:
 
 ```text
 host key: /home/me/.config/gosftpd/ssh_host_ed25519_key (generated, 0600)
@@ -49,8 +50,13 @@ host key: /home/me/.config/gosftpd/ssh_host_ed25519_key (generated, 0600)
 connect: sftp -P 2022 <user>@myhost
 ```
 
+Lines about [Landlock](security.md#landlock) may come first on Linux. The
+warning among them says that once an editor has replaced the keys file,
+gosftpd needs a restart to read it.
+
 Compare the fingerprint with what your client shows on first connection, or add
-the `known_hosts` line to `~/.ssh/known_hosts`. Then:
+the `known_hosts` line to `~/.ssh/known_hosts`, with `[localhost]:2022` in
+place of `[myhost]:2022`. Then, in a second terminal:
 
 ```sh
 sftp -P 2022 "$USER@localhost"
@@ -70,7 +76,8 @@ gosftpd init --user alice --authorized-keys ~/.ssh/id_ed25519.pub
 
 This writes `./gosftpd.toml` (mode 0600), which `gosftpd serve` finds on its
 own, and the host key. It serves `./share` with full access for `alice`. Add
-a partner who may only drop files into it:
+a partner who may only drop files into it; `partner.pub` is the public key
+they sent you:
 
 ```sh
 gosftpd user add partner --key partner.pub --access share=upload --expires 720h --write
@@ -81,8 +88,10 @@ gosftpd serve
 `users.d/partner.toml` (`gosftpd init` includes that directory) and prints the
 connection details to send to the partner: host, port, host key fingerprint
 and the `sftp` command. On a running server, `kill -HUP` (or `systemctl reload
-gosftpd`) applies it without a restart; `gosftpd user disable partner`,
-`enable` and `remove` change the file the same way.
+gosftpd`) applies it without a restart. `gosftpd user disable partner`,
+`enable` and `remove` change the file the same way, and so does
+`gosftpd user set partner --access share=readwrite` (from v0.6.0), which
+changes what `partner` may do.
 
 On Linux `serve` confines itself with Landlock
 ([security.md](security.md#landlock)), and in `init`'s layout `share` lies
@@ -90,8 +99,13 @@ next to `gosftpd.toml`: an edit that replaces `gosftpd.toml` by rename
 (`sed -i`, most editors) then needs a restart, and every reload fails until
 one. To reload such edits too, keep `gosftpd.toml` in a directory that
 holds only gosftpd's files (`gosftpd.toml` and `users.d`, not your home
-directory), for example with `init --out DIR/gosftpd.toml --dir
-NAME=PATH`.
+directory), and name it with `--config`, also for `user add`:
+
+```sh
+mkdir conf
+gosftpd init --out conf/gosftpd.toml --dir share=./share --user alice --authorized-keys ~/.ssh/id_ed25519.pub
+gosftpd serve --config conf/gosftpd.toml
+```
 
 `partner` can list and upload, but not download, delete or overwrite; an
 upload over an existing name becomes a copy. See

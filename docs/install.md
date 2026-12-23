@@ -101,6 +101,10 @@ rpm, `0:0.5.0rc.1-1` in Arch.
 
 ### Upgrades and removal
 
+Read the Upgrading section of the [CHANGELOG](../CHANGELOG.md) first: some
+steps need the version you run now, such as replacing an RSA host key of
+fewer than 2048 bits before v0.6.0.
+
 To upgrade, install the new package as above; an upgrade keeps your
 configuration, `users.d`, your drop-ins, the host keys, the data and the
 audit log. The running server keeps the old binary until you restart it:
@@ -306,9 +310,10 @@ the start warns "include: /etc/gosftpd/users.d does not exist: the first
 file added there needs a restart"
 ([configuration.md](configuration.md#landlock)).
 
-macOS and FreeBSD (Tier 2: cross-built, not tested) have no service files:
-run the binary from the archive as in the [Quickstart](quickstart.md).
-On macOS, check the archive with
+macOS and FreeBSD have no service files: run the binary from the archive as
+in the [Quickstart](quickstart.md). CI runs the unit tests on macOS; the
+FreeBSD archives are cross-built and not tested. On macOS, check the archive
+with
 `grep 'darwin_arm64\.tar\.gz$' checksums.txt | shasum -a 256 -c -`
 (`darwin_amd64` on an Intel Mac).
 
@@ -324,7 +329,9 @@ systemctl status gosftpd
 ```
 
 It prints the host, port, host key fingerprint and `sftp` command to send
-to the partner. `user disable`, `enable` and `remove` work the same way.
+to the partner. `user disable`, `enable` and `remove` work the same way, and
+so does `user set` (from v0.6.0), which changes what a user may do:
+`sudo gosftpd user set partner --access inbox=readwrite`.
 
 ## The result of a reload
 
@@ -686,8 +693,9 @@ EOF
 ## Verify a release
 
 The release workflow signs `checksums.txt`, which lists every archive,
-package and SBOM, `digests.txt`, which names the image's digest, and the
-image with cosign, keyless, and attests their build provenance. These
+package and SBOM (from v0.6.0 also the macOS app and Qt's source),
+`digests.txt`, which names the image's digest, and the image with cosign,
+keyless, and attests their build provenance. These
 commands check a release before you install it: the signature of
 `checksums.txt`, the archive against it, the archive's provenance, the
 signature of `digests.txt`, and the image by the digest it names. They
@@ -695,12 +703,14 @@ need cosign v3.0 or later (v2.6 only with `--new-bundle-format`; older
 releases find no signature) and gh 2.68.0 or later, the first whose
 `attestation verify` has `--source-ref`. gh must be logged in (`gh auth
 login`, or a token in `GH_TOKEN`): `gh release download` and the
-attestations API need a token, of any account. Set `V` to the version to
-check; the release workflow runs the same commands before a release is
-published, and again once it is. Up to v0.5.0, `digests.txt` is not
-signed: leave out `-p digests.txt.sigstore.json` and the second `cosign
-verify-blob`; `cosign verify` and `gh attestation verify` of the image
-still hold the digest it names to the release's identity.
+attestations API need a token, of any account. The release workflow runs the
+same commands before a release is published, and the **Verify release**
+workflow again once it is.
+
+Set `V` to the version to check. For v0.5.0, leave out
+`-p digests.txt.sigstore.json` and the second `cosign verify-blob`: its
+`digests.txt` is not signed. `cosign verify` and `gh attestation verify` of
+the image still hold the digest it names to the release's identity.
 
 <!-- ci:verify -->
 ```sh
@@ -734,7 +744,7 @@ version fails; `--signer-workflow` and `--source-ref` do the same for the
 attestations, which `--repo` alone would accept from any workflow of the
 repository.
 
-- **Other files.** `checksums.txt` covers every archive, package and SBOM:
+- **Other files.** `checksums.txt` covers every other file to install:
   download the file you install next to it (another `-p` to `gh release
   download`), run `sha256sum` again, and the first `gh attestation verify`
   with its name.

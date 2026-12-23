@@ -624,7 +624,7 @@ configuration without dropping connections.
 ## Released and on its way
 
 `go install …@latest`, the release archives, the packages and the image tag
-`latest` give you **v0.5.0**, released on 2026-11-03: everything on this page
+`latest` give you **v0.5.0**, released on 2026-11-10: everything on this page
 that does not say v0.6.0.
 
 **v0.6.0** is next. Its release candidate,
@@ -688,7 +688,7 @@ These pages describe `main`. For the v0.5.0 release, read them
 |---|---|---|
 | v0.3.0 | **released** 2026-10-09 | Connection limits and bans, password login, versions, atomic uploads, size limits, fuzzing, ssh-audit in CI |
 | v0.4.0 | **released** 2026-10-17 | Reload, user commands, certificates, host key rotation, metrics, hooks (exec, signed webhooks), PROXY protocol, a systemd unit, Landlock |
-| v0.5.0 | **released** 2026-11-03 | Docker image, deb, rpm and Arch packages, signed and reproducible releases with provenance and SBOMs, man pages, FreeBSD archives, `serve --ephemeral`, atmoz/sftp user specs |
+| v0.5.0 | **released** 2026-11-10 | Docker image, deb, rpm and Arch packages, signed and reproducible releases with provenance and SBOMs, man pages, FreeBSD archives, `serve --ephemeral`, atmoz/sftp user specs |
 | v0.6.0 | release candidate [v0.6.0-rc.2](https://github.com/o-kolomoiets/go-sftp-server/releases/tag/v0.6.0-rc.2), 2026-12-22 | A desktop app, `gosftpd-gui`; faster uploads; stricter bans; full disks stop running uploads; signed `digests.txt` |
 | v1.0 | planned | The [compatibility promise](docs/compatibility.md) becomes binding; an external security review, the OpenSSF Best Practices badge, and at least four weeks as a release candidate |
 
