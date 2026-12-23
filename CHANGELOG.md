@@ -225,6 +225,19 @@ Most of these were found by the check against the security checklist
 - **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
   keys already did; gosftpd refuses to start with a smaller one, also as the
   next or the previous key of a rotation. See Upgrading.
+- **BREAKING:** users can resume only their own unfinished uploads. With
+  `resume = "append-only"`, the default so far, everyone who may upload to a
+  mount could append to every file in it, and an interrupted upload to the
+  name of an existing file, resumed a minute later, added the end of the new
+  file to the old one. The new default is `resume = "own"`
+  ([ADR 0015](docs/adr/0015-resume-own-uploads.md)): a resume of any other
+  file is refused ("only your own unfinished uploads can be resumed"). An
+  upload that breaks off is marked with its user's name in an extended
+  attribute of the file, so its user can continue it after days and after a
+  restart, too, and it then counts as uploaded for hooks and for the rename
+  that `upload` allows. One that the client cancelled looks finished: its
+  user can continue it for an hour, until a restart. Windows has no such
+  attributes, so there the hour is all. See Upgrading.
 - The time connections hold a slot before login without logging in counts
   toward a ban, one failure per `handshake_timeout` of it summed over the
   source's connections, at most one per connection, less the time gosftpd
@@ -249,6 +262,14 @@ Most of these were found by the check against the security checklist
   leaves no gap. The check at open now looks at the file's directory, and
   then at the opened file, which can be on another filesystem than the
   mount's root.
+- A resumed upload could keep a gap of zeros and still be logged as `ok`.
+  The writes of an upload run in parallel, so when one failed (a full disk
+  with `min_free_space = "0"`, an I/O error), or gosftpd was killed, a later
+  one could be in the file already, and the resume went on from the file's
+  size. An upload now takes no more writes after one that failed, and its
+  file is cut in front of it. After a crash the first resume cuts the file
+  in front of the gap and is refused ("the end of this unfinished upload was
+  damaged and is cut off now; resume it again"); the next one goes on.
 - A FIFO in a mount, where a request named a directory (a listing of it, or
   a rename, removal or upload into it), blocked the session until someone
   wrote to the FIFO; the connection kept its slot and a stop waited for it.
@@ -290,6 +311,12 @@ Most of these were found by the check against the security checklist
   refuses the small key also as `KEY.old`. `ssh-keygen` has made 3072-bit RSA
   keys by default since OpenSSH 8.0, so only a key made with `-b` below 2048
   is affected.
+- Users who add to files that are not their own unfinished uploads, such as
+  a log that grows by an `sftp` append every day, are now refused: set
+  `resume = "append-only"` for that mount. A configuration that already sets
+  it, as the full example did, keeps the old behaviour; remove the line to
+  get the new default. Uploads that broke off before the upgrade are not
+  marked, so with the new default they have to be sent again.
 - A script that runs `gosftpd init --force` without an authorized_keys file
   now fails: give it `--authorized-keys FILE`, or `--no-user` and add the
   users with `gosftpd user add`. When `--out` is a symbolic link, name the

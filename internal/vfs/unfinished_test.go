@@ -1,0 +1,1257 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package vfs
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// needMarks skips a test where temporary directories have no extended
+// attributes: on Windows, and on a tmpfs before Linux 6.6. CI's Linux and
+// macOS cells have them.
+func needMarks(t *testing.T) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := setxattr(f, unfinishedAttr, "x"); err != nil {
+		if os.Getenv("GOSFTPD_TEST_REQUIRE_SANDBOX") != "" || runtime.GOOS == "darwin" {
+			t.Fatalf("no extended attributes: %v", err)
+		}
+		t.Skipf("no extended attributes: %v", err)
+	}
+}
+
+// longName is the name of a user that does not fit into a mark, so that their
+// files have none, as on a file system without extended attributes.
+var longName = strings.Repeat("u", 255)
+
+// markOf returns the mark of the file at path, the zero mark if it has none.
+func markOf(t *testing.T, path string) mark {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	m, _ := markOn(f)
+	return m
+}
+
+// killed uploads data to vp up to a point where the upload has marked the
+// file, and leaves it open, as a gosftpd that is killed does: what comes
+// after belongs into another table.
+func killed(t *testing.T, s *Session, vp, data string) *WriteHandle {
+	t.Helper()
+	h, err := s.OpenWrite(vp, put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.f.Close() })
+	h.markDue.Store(0) // the upload has run for a while
+	if _, err := h.WriteAt([]byte(data), 0); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// nextTick waits until a change of a file in dir gets another change time
+// than one before the call: file systems and kernels before Linux 6.13
+// stamp files with a clock that moves every few milliseconds, or every
+// second.
+func nextTick(t *testing.T, dir string) {
+	t.Helper()
+	f, err := os.CreateTemp(dir, "tick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	first, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(time.Millisecond) {
+		if _, err := f.WriteString("."); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := f.Stat(); err == nil && ctime(fi) != ctime(first) || runtime.GOOS == "windows" {
+			return
+		}
+	}
+	t.Fatal("the change time of a file never moved")
+}
+
+// piece uploads data to vp and breaks off.
+func piece(t *testing.T, s *Session, vp, data string) *WriteHandle {
+	t.Helper()
+	h, err := s.OpenWrite(vp, put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte(data), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// inbox opens a table of one mount on dir, as a gosftpd that starts does.
+func inbox(t *testing.T, dir string, opts MountOptions) *Table {
+	t.Helper()
+	tbl, err := Open([]MountSpec{{Name: "inbox", Path: dir, Options: opts}}, Options{Flatten: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tbl.Close() })
+	return tbl
+}
+
+func as(t *testing.T, tbl *Table, user, perm string) *Session {
+	t.Helper()
+	return session(t, tbl, user, []Grant{{Mount: "inbox", Perm: mustPerm(t, perm)}})
+}
+
+// resumes checks that s may append to vp when want is nil, and is refused
+// with want otherwise, whichever way the client opens the file.
+func resumes(t *testing.T, s *Session, vp, what string, want error) {
+	t.Helper()
+	for _, fl := range []OpenFlags{reput, writeOff} {
+		h, err := s.OpenWrite(vp, fl)
+		if !errors.Is(err, want) {
+			t.Errorf("%s: resuming %s with %+v: %v, want %v", what, vp, fl, err, want)
+		}
+		if err != nil {
+			continue
+		}
+		if off, ok := h.StartOffset(); !ok || off == 0 {
+			t.Errorf("%s: resuming %s with %+v: from %d, guarded %v", what, vp, fl, off, ok)
+		}
+		if err := h.Close(false); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// Under resume = "own" users continue their own unfinished uploads and
+// nothing else, whatever becomes of an upload over an existing file (D6).
+func TestResumeOwn(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, policy := range []ConflictPolicy{ConflictRename, ConflictReject, ConflictVersion, ConflictOverwrite} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "host.txt"), "put there by the host")
+			opts := DefaultMountOptions()
+			opts.OnConflict = policy
+			tbl := inbox(t, dir, opts)
+			now := time.Now()
+			tbl.now = func() time.Time { return now }
+			alice, bob := as(t, tbl, "alice", "upload"), as(t, tbl, "bob", "upload")
+			piece(t, alice, "cut.bin", "piece")
+			if _, err := upload(t, alice, "whole.bin", put, "whole"); err != nil {
+				t.Fatal(err)
+			}
+
+			resumes(t, alice, "host.txt", "a file of the host", ErrNotOwnUpload)
+			resumes(t, bob, "cut.bin", "another user's piece", ErrNotOwnUpload)
+			resumes(t, bob, "whole.bin", "another user's file", ErrNotOwnUpload)
+			resumes(t, alice, "cut.bin", "one's own piece", nil)
+			resumes(t, alice, "whole.bin", "one's own file, which may be a cancelled upload", nil)
+
+			now = now.Add(OwnTTL + time.Second)
+			resumes(t, alice, "cut.bin", "one's own piece after an hour", nil)
+			resumes(t, alice, "whole.bin", "one's own file after an hour", ErrNotOwnUpload)
+
+			later := inbox(t, dir, opts)
+			alice, bob = as(t, later, "alice", "upload"), as(t, later, "bob", "upload")
+			resumes(t, bob, "cut.bin", "another user's piece after a restart", ErrNotOwnUpload)
+			resumes(t, alice, "cut.bin", "one's own piece after a restart", nil)
+			resumes(t, alice, "whole.bin", "one's own file after a restart", ErrNotOwnUpload)
+
+			h, err := alice.OpenWrite("cut.bin", reput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte(" and the rest"), 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Close(false); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, filepath.Join(dir, "cut.bin")); got != "piece and the rest" {
+				t.Errorf("cut.bin = %q", got)
+			}
+			// It is the user's again, as after an upload without a break.
+			if m, err := alice.Move("cut.bin", "moved.bin", true); err != nil || !m.Uploaded {
+				t.Errorf("renaming the finished file: %+v, %v", m, err)
+			}
+			if again := as(t, inbox(t, dir, opts), "alice", "upload"); again != nil {
+				resumes(t, again, "moved.bin", "a piece that was finished", ErrNotOwnUpload)
+			}
+			for name, want := range map[string]string{"host.txt": "put there by the host", "whole.bin": "whole"} {
+				if got := readFile(t, filepath.Join(dir, name)); got != want {
+					t.Errorf("%s = %q", name, got)
+				}
+			}
+		})
+	}
+}
+
+// Whoever could replace a file may continue it as well, whosever it is; but
+// an APPEND leaves the bytes that are there alone.
+func TestResumeOwnReplacing(t *testing.T) {
+	t.Parallel()
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "a.txt"), "original")
+	tbl := inbox(t, dir, opts)
+	resumes(t, as(t, tbl, "partner", "upload"), "a.txt", "without the overwrite permission", ErrNotOwnUpload)
+	s := as(t, tbl, "alice", "readwrite")
+	for _, fl := range []OpenFlags{reput, writeOff} {
+		h, err := s.OpenWrite("a.txt", fl)
+		if err != nil {
+			t.Fatalf("%+v: %v", fl, err)
+		}
+		if _, guarded := h.StartOffset(); guarded != fl.Append {
+			t.Errorf("%+v: guarded = %v", fl, guarded)
+		}
+		_ = h.Close(false)
+	}
+	// The permission alone is not enough: this mount keeps what is there.
+	opts.OnConflict = ConflictRename
+	resumes(t, as(t, inbox(t, dir, opts), "alice", "full"), "a.txt", "under rename", ErrNotOwnUpload)
+}
+
+// A name whose latest upload went elsewhere, to a copy or to a temporary
+// file that is gone, holds an older file: the end of the new one does not
+// belong there.
+func TestResumeOwnOlderFile(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, policy := range []ConflictPolicy{ConflictRename, ConflictVersion} {
+		dir := t.TempDir()
+		opts := DefaultMountOptions()
+		opts.OnConflict = policy
+		tbl := inbox(t, dir, opts)
+		now := time.Now()
+		tbl.now = func() time.Time { return now }
+		s := as(t, tbl, "alice", "upload")
+		if _, err := upload(t, s, "a.txt", put, "version 1"); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
+		piece(t, s, "a.txt", "version 2, up to he")
+		now = now.Add(RedirectTTL + time.Second)
+		resumes(t, s, "a.txt", string(policy), ErrNotOwnUpload)
+		if err := s.Setstat("a.txt", Attrs{Atime: when, Mtime: when, HasTimes: true}); err != nil {
+			t.Fatal(err)
+		}
+		resumes(t, s, "a.txt", string(policy)+", after its times were set", ErrNotOwnUpload)
+		if policy == ConflictRename {
+			resumes(t, s, "a (1).txt", "the copy by its own name", nil)
+		}
+		if _, err := s.Move("a.txt", "b.txt", true); err != nil {
+			t.Fatal(err)
+		}
+		resumes(t, s, "b.txt", "under a name that had no other upload", nil)
+		if got := readFile(t, filepath.Join(dir, "b.txt")); got != "version 1" {
+			t.Errorf("%s: b.txt = %q", policy, got)
+		}
+	}
+}
+
+// So does a name whose latest upload went elsewhere hold an older piece,
+// however the client made that upload, and also when the older one still
+// runs, as after a broken connection that has not ended here yet.
+func TestResumeOwnOlderPiece(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, policy := range []ConflictPolicy{ConflictRename, ConflictVersion} {
+		for _, byTemp := range []bool{false, true} { // the second upload arrives whole, under a temporary name
+			if byTemp && policy == ConflictVersion {
+				continue // the newer file is in place
+			}
+			for _, tt := range []struct {
+				user   string // with a name that fits into a mark, or not
+				ending bool   // the first upload ends after the second began
+			}{{"alice", false}, {"alice", true}, {longName, false}, {longName, true}} {
+				what := fmt.Sprintf("%s, again by a temporary name %v, by %s", policy, byTemp, tt.user[:5])
+				dir := t.TempDir()
+				opts := DefaultMountOptions()
+				opts.OnConflict = policy
+				tbl := inbox(t, dir, opts)
+				now := time.Now()
+				tbl.now = func() time.Time { return now }
+				s := as(t, tbl, tt.user, "upload")
+				first := piece
+				if tt.ending {
+					first = killed
+				}
+				h := first(t, s, "a.bin", "version 1")
+				if s2 := as(t, tbl, tt.user, "upload"); byTemp {
+					if _, err := upload(t, s2, ".a.tmp", put, "version 2, all of it"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s2.Move(".a.tmp", "a.bin", true); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					piece(t, s2, "a.bin", "version 2, up to he")
+				}
+				if tt.ending {
+					what += ", while the older upload ran"
+					if err := h.Close(true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				now = now.Add(RedirectTTL + time.Second)
+				resumes(t, s, "a.bin", what, ErrNotOwnUpload)
+				resumes(t, as(t, inbox(t, dir, opts), tt.user, "upload"), "a.bin", what+", after a restart", ErrNotOwnUpload)
+				if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+					t.Errorf("%s: marked as %+v", what, got)
+				}
+				// It is still the user's own to rename, and goes on under its new name.
+				if _, err := s.Move("a.bin", "b.bin", true); err != nil {
+					t.Errorf("%s: renaming the older piece: %v", what, err)
+				}
+				resumes(t, s, "b.bin", what+", under another name", nil)
+				if got := readFile(t, filepath.Join(dir, "b.bin")); got != "version 1" {
+					t.Errorf("%s: the older piece is %q", what, got)
+				}
+			}
+		}
+	}
+}
+
+// The latest upload to a name counts, not that some upload went elsewhere:
+// an atomic upload finds the name taken only when it ends.
+func TestResumeOwnTakenMeanwhile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.AtomicUploads = true
+	s := as(t, inbox(t, dir, opts), "alice", "upload")
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.AtomicUploads = false
+	other := as(t, inbox(t, dir, opts), "alice", "upload")
+	piece(t, other, "a.bin", "version 1")
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if h.Path() == "/a.bin" {
+		t.Fatal("the upload took the name of the piece")
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+		t.Errorf("the piece is still marked as %+v", got)
+	}
+}
+
+// A program on the host that writes into a piece makes it the host's file:
+// the user must not add to it, neither at once nor after a restart.
+func TestResumeOwnChangedByHost(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, tt := range []struct {
+		name   string
+		change func(path string) error
+	}{
+		{"written anew", func(path string) error { return os.WriteFile(path, []byte("the whole file"), 0o600) }},
+		{"cut", func(path string) error { return os.Truncate(path, 2) }},
+		{"written to long after", func(path string) error {
+			later := time.Now().Add(2 * markFits)
+			return os.Chtimes(path, later, later)
+		}},
+	} {
+		for _, crash := range []bool{false, true} {
+			if crash != (tt.name == "written to long after") {
+				continue // a killed upload could not say how large its file is
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "a.bin")
+			tbl := inbox(t, dir, DefaultMountOptions())
+			s := as(t, tbl, "alice", "upload")
+			if crash {
+				killed(t, s, "a.bin", "piece")
+				s = as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+				resumes(t, s, "a.bin", "as the crash left it", nil)
+			} else {
+				piece(t, s, "a.bin", "piece")
+			}
+			nextTick(t, t.TempDir())
+			if err := tt.change(path); err != nil {
+				t.Fatal(err)
+			}
+			resumes(t, as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload"), "a.bin", tt.name+", after a restart", ErrNotOwnUpload)
+			if !crash {
+				resumes(t, s, "a.bin", tt.name, ErrNotOwnUpload)
+			}
+		}
+	}
+}
+
+// Whoever changes another user's piece ends that user's right to continue
+// it, and does not become its owner; who only opens it changes nothing.
+func TestResumeOwnChangedByOthers(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	for _, tt := range []struct {
+		name   string
+		fl     OpenFlags
+		change func(*Session, *WriteHandle) error
+		want   error
+	}{
+		{"opened only", writeOff, func(*Session, *WriteHandle) error { return nil }, nil},
+		{"written nothing into", writeOff, func(_ *Session, h *WriteHandle) error { _, err := h.WriteAt(nil, 0); return err }, nil},
+		{"written into", writeOff, func(_ *Session, h *WriteHandle) error { _, err := h.WriteAt([]byte("P"), 0); return err }, ErrNotOwnUpload},
+		{"appended to", reput, func(_ *Session, h *WriteHandle) error { _, err := h.WriteAt([]byte("!"), 5); return err }, ErrNotOwnUpload},
+		{"cut", writeOff, func(s *Session, _ *WriteHandle) error { return s.Setstat("cut.bin", Attrs{Size: 2, HasSize: true}) }, ErrNotOwnUpload},
+		{"replaced", put, func(*Session, *WriteHandle) error { return nil }, ErrNotOwnUpload},
+	} {
+		for _, aborted := range []bool{false, true} {
+			dir := t.TempDir()
+			tbl := inbox(t, dir, opts)
+			alice, bob := as(t, tbl, "alice", "upload"), as(t, tbl, "bob", "readwrite")
+			piece(t, alice, "cut.bin", "piece")
+			h, err := bob.OpenWrite("cut.bin", tt.fl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nextTick(t, t.TempDir())
+			if err := tt.change(bob, h); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Close(aborted); err != nil {
+				t.Fatal(err)
+			}
+			if tt.name == "replaced" {
+				mustWrite(t, filepath.Join(dir, "cut.bin"), "not empty") // resumes wants something to append to
+			}
+			resumes(t, alice, "cut.bin", tt.name, tt.want)
+			resumes(t, as(t, inbox(t, dir, opts), "alice", "upload"), "cut.bin", tt.name+", after a restart", tt.want)
+			if got := markOf(t, filepath.Join(dir, "cut.bin")).user; got == "bob" || (got == "alice") != (tt.want == nil) {
+				t.Errorf("%s (aborted %v): marked as the upload of %q", tt.name, aborted, got)
+			}
+		}
+	}
+}
+
+// Somebody else's upload to the name of a piece goes to a copy, and the piece
+// stays its user's to continue, also when their own upload ends later.
+func TestResumeOwnBesideOthers(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, later := range []bool{false, true} {
+		dir := t.TempDir()
+		tbl := inbox(t, dir, DefaultMountOptions())
+		alice, bob := as(t, tbl, "alice", "upload"), as(t, tbl, "bob", "upload")
+		first := piece
+		if later {
+			first = killed
+		}
+		h := first(t, alice, "a.bin", "piece")
+		piece(t, bob, "a.bin", "of bob")
+		if later {
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resumes(t, alice, "a.bin", "beside a copy", nil)
+		resumes(t, as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload"), "a.bin", "beside a copy, after a restart", nil)
+	}
+}
+
+// A file that gosftpd may write but not read is checked as well (root reads
+// every file, so as root this shows nothing).
+func TestResumeOwnUnreadable(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "host.txt"), "of the host")
+	if err := os.Chmod(filepath.Join(dir, "host.txt"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	resumes(t, as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload"), "host.txt", "a file only for writing", ErrNotOwnUpload)
+}
+
+// While an upload still has the file open, as after a connection broke that
+// has not ended here yet, its user is told that the file is busy.
+func TestResumeOwnWhileOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	alice, bob := as(t, tbl, "alice", "upload"), as(t, tbl, "bob", "upload")
+	h, err := alice.OpenWrite("cut.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("piece"), 0); err != nil {
+		t.Fatal(err)
+	}
+	resumes(t, as(t, tbl, "alice", "upload"), "cut.bin", "the user's other connection", ErrBusy)
+	resumes(t, bob, "cut.bin", "another user", ErrNotOwnUpload)
+	if err := h.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	resumes(t, as(t, tbl, "alice", "upload"), "cut.bin", "once it has ended", nil)
+}
+
+// Between the look at the user's file and the claim another upload may come,
+// change it and end.
+func TestResumeOwnChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("no change time tells that the file was changed")
+	}
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	s := as(t, tbl, "alice", "upload")
+	if _, err := upload(t, s, "a.txt", put, "data"); err != nil {
+		t.Fatal(err)
+	}
+	nextTick(t, t.TempDir())
+	looks := 0
+	tbl.now = func() time.Time { // whose asks for the time after it looked
+		if tbl.umu.TryLock() { // not whose
+			tbl.umu.Unlock()
+		} else if looks++; looks == 2 { // the first is at the file opened to read
+			mustWrite(t, filepath.Join(dir, "a.txt"), "another user's")
+		}
+		return time.Now()
+	}
+	h, err := s.OpenWrite("a.txt", reput)
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("resume: %v, want ErrBusy", err)
+	}
+	if h != nil {
+		_ = h.Close(false)
+	}
+	tbl.now = time.Now
+	resumes(t, s, "a.txt", "changed since", ErrNotOwnUpload)
+}
+
+// Who may append to every file is not held up by a change meanwhile.
+func TestResumeAppendOnlyChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "log.txt"), "line 1\n")
+	opts := DefaultMountOptions()
+	opts.Resume = ResumeAppendOnly
+	tbl := inbox(t, dir, opts)
+	s := as(t, tbl, "alice", "upload")
+	if _, err := upload(t, s, "other.txt", put, "alice has a record"); err != nil {
+		t.Fatal(err)
+	}
+	nextTick(t, t.TempDir())
+	tbl.now = func() time.Time { // asked for between the look and the claim
+		mustWrite(t, filepath.Join(dir, "log.txt"), "line 1\nline 2\n")
+		return time.Now()
+	}
+	h, err := s.OpenWrite("log.txt", reput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off, _ := h.StartOffset(); off != 14 {
+		t.Errorf("resumed at %d, want 14", off)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A user who comes back while the old connection ends here is told that the
+// file is busy, or may go on; never that the file is not theirs.
+func TestResumeOwnWhileClosing(t *testing.T) {
+	t.Parallel()
+	for _, user := range []string{"alice", longName} { // with a mark, and without
+		s := as(t, inbox(t, t.TempDir(), DefaultMountOptions()), user, "full")
+		var refused, went int
+		for range 2000 {
+			h, err := s.OpenWrite("a.bin", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte("piece"), 0); err != nil {
+				t.Fatal(err)
+			}
+			closed := make(chan error, 1)
+			go func() { closed <- h.Close(true) }()
+			for {
+				again, err := s.OpenWrite("a.bin", reput)
+				if errors.Is(err, ErrBusy) {
+					continue
+				}
+				if err != nil {
+					refused++
+				} else {
+					went++
+					_ = again.Close(false)
+				}
+				break
+			}
+			if err := <-closed; err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Remove("a.bin"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if refused > 0 {
+			t.Errorf("%.5s: refused %d times of %d", user, refused, refused+went)
+		}
+	}
+}
+
+// An upload that ends is recorded as the user's file before another upload
+// may open it: else the record could be of what the other one wrote.
+func TestClosedUploadRecordedWhileClaimed(t *testing.T) {
+	t.Parallel()
+	tbl := inbox(t, t.TempDir(), DefaultMountOptions())
+	s := as(t, tbl, "alice", "upload")
+	h, err := s.OpenWrite("a.txt", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("data"), 0); err != nil {
+		t.Fatal(err)
+	}
+	var claims []int
+	tbl.now = func() time.Time { // the record asks for the time
+		tbl.wmu.Lock()
+		defer tbl.wmu.Unlock()
+		claims = append(claims, len(tbl.writing))
+		return time.Now()
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if len(claims) == 0 || claims[0] != 1 {
+		t.Errorf("uploads open at each look at the time while one closed: %v, want 1 at the first", claims)
+	}
+	if len(tbl.writing) != 0 {
+		t.Error("the file is still claimed after the upload ended")
+	}
+}
+
+// Without extended attributes, here because the name is too long for one,
+// the table remembers for an hour whose a piece is.
+func TestResumeOwnWithoutMarks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	now := time.Now()
+	tbl.now = func() time.Time { return now }
+	s := as(t, tbl, longName, "upload")
+	piece(t, s, "cut.bin", "piece")
+	if got := markOf(t, filepath.Join(dir, "cut.bin")); got != (mark{}) {
+		t.Fatalf("marked as %v", got)
+	}
+	now = now.Add(OwnTTL - time.Second)
+	resumes(t, s, "cut.bin", "within the hour", nil)
+	now = now.Add(2 * time.Second)
+	resumes(t, s, "cut.bin", "after an hour", ErrNotOwnUpload)
+	// A client may leave its user name empty: that is not whose every
+	// unmarked file is.
+	mustWrite(t, filepath.Join(dir, "host.txt"), "")
+	resumes(t, as(t, tbl, "", "upload"), "host.txt", "a user without a name", ErrNotOwnUpload)
+}
+
+// An upload marks its file when it ends unfinished and every markEvery while
+// it runs, a resume with its first write, and takes the mark away when it
+// ends well.
+func TestUnfinishedMark(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	now := time.Now()
+	tbl.now = func() time.Time { return now }
+	s := as(t, tbl, "alice", "upload")
+	path := filepath.Join(dir, "a.bin")
+	const none, running = -2, -1 // or the size the mark names
+	check := func(what string, want int64) {
+		t.Helper()
+		got := markOf(t, path)
+		switch {
+		case want == none && got == mark{}:
+		case got.user == "alice" && got.size == want:
+		default:
+			t.Errorf("%s: marked as %+v, want size %d", what, got, want)
+		}
+	}
+	var size int64
+	open := func(fl OpenFlags) *WriteHandle {
+		t.Helper()
+		h, err := s.OpenWrite("a.bin", fl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	write := func(h *WriteHandle) {
+		t.Helper()
+		if _, err := h.WriteAt([]byte("data"), size); err != nil {
+			t.Fatal(err)
+		}
+		size += 4
+	}
+	end := func(h *WriteHandle, aborted bool) {
+		t.Helper()
+		if err := h.Close(aborted); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h := open(put)
+	now = now.Add(markEvery - time.Second)
+	write(h)
+	check("a short upload under way", none)
+	now = now.Add(time.Second)
+	write(h)
+	check("a long upload under way", running)
+	first := time.Now().Add(-time.Hour)
+	stale := mark{user: "alice", size: -1, at: first}
+	if err := setxattr(h.f, unfinishedAttr, stale.String()); err != nil {
+		t.Fatal(err)
+	}
+	write(h)
+	if got := markOf(t, path); got.at.After(first) {
+		t.Errorf("the mark was renewed within %v: %+v", markEvery, got)
+	}
+	now = now.Add(markEvery)
+	write(h)
+	if got := markOf(t, path); !got.at.After(first) {
+		t.Errorf("the mark was not renewed after %v: %+v", markEvery, got)
+	}
+	end(h, false)
+	check("a long upload that ended well", none)
+
+	h = open(reput)
+	check("a resume that wrote nothing yet", none)
+	write(h)
+	check("a resume under way", running)
+	end(h, true)
+	check("a resume that broke off", size)
+
+	end(open(reput), false)
+	check("a resume that wrote nothing", size)
+
+	h = open(reput)
+	write(h)
+	check("another resume under way", running)
+	end(h, true)
+	check("another resume that broke off", size)
+	h = open(reput)
+	write(h)
+	end(h, false)
+	check("a resume that ended well", none)
+}
+
+// A mark is its user's while the file is as the upload left it.
+func TestMarkValue(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 23, 8, 0, 0, 999, time.UTC)
+	for _, tt := range []struct {
+		value string
+		m     mark
+		size  int64
+		mtime time.Time
+		fits  bool
+	}{
+		{"5 alice", mark{user: "alice", size: 5}, 5, at.Add(time.Hour), true},
+		{"0 al ice", mark{user: "al ice", size: 0}, 0, at, true},
+		{"5 alice", mark{user: "alice", size: 5}, 6, at, false},
+		{"5 alice", mark{user: "alice", size: 5}, 4, at, false},
+		{"2026-12-23T08:00:00Z alice", mark{user: "alice", size: -1, at: at.Truncate(time.Second)}, 5, at, true},
+		{"2026-12-23T08:00:00Z alice", mark{user: "alice", size: -1, at: at.Truncate(time.Second)}, 5, at.Add(markEvery), true},
+		{"2026-12-23T08:00:00Z alice", mark{user: "alice", size: -1, at: at.Truncate(time.Second)}, 5, at.Add(markFits + time.Second), false},
+		{"2026-12-23T08:00:00Z alice", mark{user: "alice", size: -1, at: at.Truncate(time.Second)}, 5, at.Add(-time.Second), true},
+		{"2026-12-23T08:00:00Z alice", mark{user: "alice", size: -1, at: at.Truncate(time.Second)}, 5, at.Add(-markFits - time.Second), false},
+	} {
+		if got := tt.m.String(); got != tt.value {
+			t.Errorf("%+v is written as %q, want %q", tt.m, got, tt.value)
+		}
+		if got := parseMark(tt.value); got != tt.m {
+			t.Errorf("%q is read as %+v, want %+v", tt.value, got, tt.m)
+		}
+		if got := tt.m.fits(stamped{size: tt.size, mtime: tt.mtime}); got != tt.fits {
+			t.Errorf("%q fits a file of %d bytes from %v: %v", tt.value, tt.size, tt.mtime, got)
+		}
+	}
+	for _, value := range []string{"", " ", "alice", "x alice", "-1 alice", "5x alice", "2026-12-23 alice"} {
+		if got := parseMark(value); got != (mark{}) {
+			t.Errorf("%q is read as %+v", value, got)
+		}
+	}
+}
+
+// stamped is a file's size and modification time.
+type stamped struct {
+	fs.FileInfo
+	size  int64
+	mtime time.Time
+}
+
+func (s stamped) Size() int64        { return s.size }
+func (s stamped) ModTime() time.Time { return s.mtime }
+
+// What a client closes after a write that was refused or failed is
+// unfinished as well.
+func TestUnfinishedMarkIncomplete(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, refused := range []bool{true, false} {
+		dir := t.TempDir()
+		opts := DefaultMountOptions()
+		opts.MaxFileSize = 8
+		s := as(t, inbox(t, dir, opts), "alice", "upload")
+		h, err := s.OpenWrite("a.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.WriteAt([]byte("1234567"), 0); err != nil {
+			t.Fatal(err)
+		}
+		data := "89"
+		if !refused { // stand in for a full disk: a handle that cannot write
+			w := h.f
+			if h.f, err = h.v.root.Open(h.rel); err != nil {
+				t.Fatal(err)
+			}
+			_ = w.Close()
+			data = "8"
+		}
+		if _, err := h.WriteAt([]byte(data), 7); err == nil || errors.Is(err, ErrTooLarge) != refused {
+			t.Fatalf("refused %v: the write that must not succeed: %v", refused, err)
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+		if h.Refused() != refused || h.Failed() == refused {
+			t.Errorf("refused %v: Refused() = %v, Failed() = %v", refused, h.Refused(), h.Failed())
+		}
+		if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{user: "alice", size: 7}) {
+			t.Errorf("refused %v: marked as %+v", refused, got)
+		}
+	}
+}
+
+// An upload over an existing file: the user's own piece stays marked until
+// the upload ends well, and another user's file never becomes the
+// uploader's.
+func TestUnfinishedMarkOverwrite(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	s := as(t, inbox(t, dir, opts), "alice", "readwrite")
+	path := filepath.Join(dir, "a.bin")
+	piece(t, s, "a.bin", "piece")
+	piece(t, s, "a.bin", "piece two")
+	if got := markOf(t, path); got != (mark{user: "alice", size: 9}) {
+		t.Errorf("the user's own piece, uploaded again up to a break: marked as %+v", got)
+	}
+	if _, err := upload(t, s, "a.bin", put, "whole"); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, path); got != (mark{}) {
+		t.Errorf("uploaded again: marked as %+v", got)
+	}
+	mustWrite(t, filepath.Join(dir, "host.txt"), "of the host")
+	piece(t, s, "host.txt", "piece")
+	if got := markOf(t, filepath.Join(dir, "host.txt")); got != (mark{}) {
+		t.Errorf("a file of the host, overwritten up to a break: marked as %+v", got)
+	}
+}
+
+// A temporary file is dropped when its upload breaks off, and what is
+// published from it is whole: neither is marked.
+func TestUnfinishedMarkTemporary(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.AtomicUploads = true
+	tbl := inbox(t, dir, opts)
+	now := time.Now()
+	tbl.now = func() time.Time { return now }
+	h, err := as(t, tbl, "alice", "upload").OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if _, err := h.WriteAt([]byte("data"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, marked := markOn(h.f); marked {
+		t.Errorf("the temporary file is marked as %+v", got)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+		t.Errorf("the published file is marked as %+v", got)
+	}
+}
+
+// The attribute has room for the longest names in use, and what cannot be
+// marked at first is marked at the end.
+func TestUnfinishedMarkLate(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	user := strings.Repeat("long name ", 20)
+	h, err := as(t, inbox(t, dir, DefaultMountOptions()), user, "upload").OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("piece"), 0); err != nil {
+		t.Fatal(err)
+	}
+	f := h.f
+	h.f = closedFile(t)
+	h.markDue.Store(0)
+	h.wrote(1)
+	h.f = f
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+		t.Fatalf("marked as %+v through a closed file", got)
+	}
+	if err := h.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{user: user, size: 5}) {
+		t.Errorf("marked as %+v", got)
+	}
+}
+
+func closedFile(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "closed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Another user's write that failed changed nothing: the piece stays its
+// user's.
+func TestUnfinishedMarkFailedWrite(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	tbl := inbox(t, dir, opts)
+	piece(t, as(t, tbl, "alice", "upload"), "a.bin", "piece")
+	h, err := as(t, tbl, "bob", "readwrite").OpenWrite("a.bin", writeOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := h.f
+	h.f = closedFile(t)
+	if _, err := h.WriteAt([]byte("bob's"), 0); err == nil {
+		t.Fatal("a write to a closed file succeeded")
+	}
+	h.f = f
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{user: "alice", size: 5}) {
+		t.Errorf("marked as %+v", got)
+	}
+}
+
+// Writes run in parallel: after one that failed or was refused, others may
+// land above it. The file ends in front of it, so that a resume from its
+// size leaves no gap, and the upload takes no more writes.
+func TestUploadEndsWhereBytesAreMissing(t *testing.T) {
+	t.Parallel()
+	opts := DefaultMountOptions()
+	for _, tt := range []struct {
+		name string
+		old  string // the piece that the upload continues, or ""
+		// Writes that do not get into the file whole: one that fails, at
+		// fail unless that is 0, and then one of data at off.
+		fail int64
+		data string
+		off  int64
+		err  error // of the writes after them, nil: they go on
+		want string
+	}{
+		{"failed", "", 4, "", 0, errWriteFailed, "1234"},
+		{"failed in a resume", "1234", 4, "", 0, errWriteFailed, "1234"},
+		{"failed, and one in front of it came later", "", 8, "5678", 4, errWriteFailed, "1234"},
+		{"refused in part", "123456", 0, "5678", 4, ErrImmutable, "123456"},
+		{"refused below the size", "123456", 0, "3456", 2, nil, "123456\x00\x00late more"},
+	} {
+		dir := t.TempDir()
+		s := as(t, inbox(t, dir, opts), "alice", "upload")
+		path := filepath.Join(dir, "a.bin")
+		fl := put
+		if tt.old != "" {
+			piece(t, s, "a.bin", tt.old)
+			fl = reput
+		}
+		h, err := s.OpenWrite("a.bin", fl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.old == "" {
+			if _, err := h.WriteAt([]byte("1234"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tt.fail != 0 {
+			if err := failWrite(t, h, "5678", tt.fail); err == nil {
+				t.Fatalf("%s: the write succeeded", tt.name)
+			}
+		}
+		if tt.data != "" {
+			if _, err := h.WriteAt([]byte(tt.data), tt.off); err == nil {
+				t.Fatalf("%s: the refused write succeeded", tt.name)
+			}
+		}
+		if _, err := h.f.WriteAt([]byte("late"), 8); err != nil { // it ran at the same time
+			t.Fatal(err)
+		}
+		if _, err := h.WriteAt([]byte(" more"), 12); !errors.Is(err, tt.err) {
+			t.Errorf("%s: a later write: %v, want %v", tt.name, err, tt.err)
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, path); got != tt.want {
+			t.Errorf("%s: the file is %q, want %q", tt.name, got, tt.want)
+		}
+		resumes(t, s, "a.bin", tt.name, nil)
+	}
+}
+
+func failWrite(t *testing.T, h *WriteHandle, data string, off int64) error {
+	t.Helper()
+	f := h.f
+	h.f = closedFile(t)
+	defer func() { h.f = f }()
+	_, err := h.WriteAt([]byte(data), off)
+	return err
+}
+
+// A client that writes here and there, as sshfs does, may have written much
+// above a write that failed: its file stays as it is, but nobody may append
+// to one with a gap.
+func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+	h, err := s.OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.markDue.Store(0) // the upload has run for a while
+	if _, err := h.WriteAt([]byte("far above"), maxSpread); err != nil {
+		t.Fatal(err)
+	}
+	if err := failWrite(t, h, "1234", 0); err == nil {
+		t.Fatal("the write succeeded")
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != maxSpread+9 {
+		t.Errorf("the file: %v, %v", fi, err)
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+		t.Errorf("marked as %+v", got)
+	}
+	resumes(t, s, "a.bin", "with a gap", ErrNotOwnUpload)
+}
+
+// A server that is killed cannot cut off what landed above a gap: the first
+// resume does, and asks the client to come again.
+func TestResumeAfterCrash(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	const mib = 1 << 20
+	type part struct{ from, to int64 }
+	for _, tt := range []struct {
+		name  string
+		parts []part
+		cut   int64 // the size the file is cut to, or -1
+	}{
+		{"no gap", []part{{0, 3 * mib}}, -1},
+		{"a gap near the end", []part{{0, 3 * mib}, {4 * mib, 5 * mib}}, 2 * mib},
+		{"nothing at the start", []part{{mib, 2 * mib}}, 0},
+		{"a gap far back", []part{{0, mib}, {maxSpread + 4*mib, maxSpread + 6*mib}}, -1},
+		{"a gap far back and one near the end", []part{{0, mib}, {maxSpread + 4*mib, maxSpread + 6*mib}, {maxSpread + 7*mib, maxSpread + 8*mib}}, maxSpread + 5*mib},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.bin")
+		h, err := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload").OpenWrite("a.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.f.Close() })
+		var size int64
+		for _, p := range tt.parts {
+			h.markDue.Store(0)
+			if _, err := h.WriteAt(bytes.Repeat([]byte("x"), int(p.to-p.from)), p.from); err != nil {
+				t.Fatal(err)
+			}
+			size = p.to
+		}
+		if gap, ok := firstGap(h.f, 0); tt.cut >= 0 && (!ok || gap >= size) {
+			if os.Getenv("GOSFTPD_TEST_REQUIRE_SANDBOX") != "" {
+				t.Fatalf("%s: the file system does not find the gap", tt.name)
+			}
+			t.Skip("the file system does not find gaps")
+		}
+
+		s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+		if tt.cut >= 0 {
+			if _, err := s.OpenWrite("a.bin", reput); !errors.Is(err, ErrCutBack) {
+				t.Fatalf("%s: the first resume: %v, want ErrCutBack", tt.name, err)
+			}
+			if got := markOf(t, path); got != (mark{user: "alice", size: tt.cut}) {
+				t.Errorf("%s: marked as %+v", tt.name, got)
+			}
+			size = tt.cut
+		}
+		h, err = s.OpenWrite("a.bin", reput)
+		if err != nil {
+			t.Fatalf("%s: the resume: %v", tt.name, err)
+		}
+		if off, _ := h.StartOffset(); off != size {
+			t.Errorf("%s: resumed at %d, want %d", tt.name, off, size)
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Only a gap that a crash left in the user's own upload is cut off: not a
+// hole that the client left itself and, where everyone may append, not in
+// what others continue or the host has changed.
+func TestGapLeftAlone(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	opts := DefaultMountOptions()
+	opts.Resume = ResumeAppendOnly
+	for _, tt := range []struct {
+		name           string
+		user           string
+		ended, changed bool
+	}{
+		{"left by the client", "alice", true, false},
+		{"in somebody else's upload", "bob", false, false},
+		{"in a file that the host changed", "alice", false, true},
+	} {
+		dir := t.TempDir()
+		h := killed(t, as(t, inbox(t, dir, opts), "alice", "upload"), "a.bin", "start")
+		if _, err := h.WriteAt([]byte("end"), 2<<20); err != nil {
+			t.Fatal(err)
+		}
+		if tt.ended {
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tt.changed {
+			later := time.Now().Add(2 * markFits)
+			if err := os.Chtimes(filepath.Join(dir, "a.bin"), later, later); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h, err := as(t, inbox(t, dir, opts), tt.user, "upload").OpenWrite("a.bin", reput)
+		if err != nil {
+			t.Errorf("a gap %s: %v", tt.name, err)
+			continue
+		}
+		if off, _ := h.StartOffset(); off != 2<<20+3 {
+			t.Errorf("a gap %s: resumed at %d", tt.name, off)
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A write that was about to mark the file when the upload ended leaves it
+// alone.
+func TestMarkAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	h, err := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload").OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.markDue.Store(0)
+	h.marking.Lock()
+	written := make(chan error, 1)
+	go func() {
+		_, err := h.WriteAt([]byte("all"), 0)
+		written <- err
+	}()
+	for start := time.Now(); h.markDue.Load() == 0 && time.Since(start) < 10*time.Second; {
+		time.Sleep(time.Millisecond)
+	}
+	h.markDue.Store(markNever) // as ended does first
+	h.marking.Unlock()
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+		t.Errorf("marked as %+v", got)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Who may replace files and writes here and there gets the file as the
+// crash left it.
+func TestPlainWriteAfterCrash(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	h := killed(t, as(t, inbox(t, dir, opts), "alice", "readwrite"), "a.bin", "start")
+	if _, err := h.WriteAt([]byte("end"), 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	again, err := as(t, inbox(t, dir, opts), "alice", "readwrite").OpenWrite("a.bin", writeOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != 2<<20+3 {
+		t.Errorf("the file: %v, %v", fi, err)
+	}
+}

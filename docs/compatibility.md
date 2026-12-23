@@ -245,6 +245,11 @@ receiver sees:
 - **Temporary uploads.** These are `.gosftpd-*.part` files next to their
   target. gosftpd removes those not changed for a day, in writable mounts,
   at start and then every six hours.
+- **Unfinished uploads.** A file whose upload did not end well has the
+  extended attribute `user.gosftpd.unfinished`, where the filesystem has
+  such attributes ([Resuming uploads](configuration.md#resuming-uploads)).
+  Its value is one word without spaces about the file's state, a space, and
+  the user's name; the first word may change.
 - **Versions** (`on_conflict = "version"`). They go under `versions.dir`,
   by default `.versions`, as `<file's path>/<stem>.<UTC time>[-N]<ext>`.
   The time has the format `20060102T150405Z`. `-N` tells apart versions

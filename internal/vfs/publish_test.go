@@ -1279,7 +1279,7 @@ func TestMinFreeSpaceRecovers(t *testing.T) {
 func TestMinFreeSpaceResumeCut(t *testing.T) {
 	t.Parallel()
 
-	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	s, share := freeSpaceFixture(t, func(o *MountOptions) { o.Resume = ResumeAppendOnly })
 	const k = 1 << 10
 	old := bytes.Repeat([]byte("o"), 512*k)
 	if err := os.WriteFile(filepath.Join(share, "part.bin"), old, 0o600); err != nil {

@@ -2,7 +2,10 @@
 
 - **Status:** accepted, 2026-10-11, revised after the implementation
   review (19 confirmed findings); amends ADR 0005 (state that outlives
-  snapshots), the audit schema (additive) and vfs's owned-file rule
+  snapshots), the audit schema (additive) and vfs's owned-file rule.
+  Amended by [ADR 0015](0015-resume-own-uploads.md): an unfinished upload
+  is marked as its user's on disk, so a resume of it counts as the user's
+  also after `OwnTTL` or a restart
 - **Context:** ROADMAP M4 (M4-07) asks for `[[hooks]]`: filters `on`,
   `mounts`, `glob`; `exec` (argv without a shell, `GOSFTPD_*` environment,
   a timeout); `webhook` (POST of the audit event as JSON, an HMAC-SHA256

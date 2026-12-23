@@ -239,7 +239,7 @@ whose directory does not exist has no home mount either, with `reason =
 | `rename_template` | `"{stem} ({n}){ext}"` | Name of the copy with `rename`. Must contain `{n}` once; may contain `{stem}` and `{ext}`; no slashes; at most 64 bytes. |
 | `max_rename_attempts` | `100` | Numbered names tried before `{n}` becomes a UTC timestamp with a random suffix (1–10000). |
 | `compound_extensions` | `[".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]` | Extensions kept whole: `a.tar.gz` becomes `a (1).tar.gz`. |
-| `resume` | `"append-only"` | Continuing an upload into an existing file (OpenSSH `reput`, paramiko mode `a`): `append-only` or `off`. |
+| `resume` | `"own"` | Which existing files an upload may continue (OpenSSH `reput`, paramiko mode `a`): `own`, `append-only` or `off`, see [Resuming uploads](#resuming-uploads). |
 | `stat_redirect` | `true` | After an upload or move went to another name, STAT and SETSTAT of the requested name answer for the new one, see below. |
 | `setstat_mode` | `"times"` | What SETSTAT may change: `times` (access and modification time), `ignore` (accept and do nothing) or `deny`. |
 | `symlinks` | `"inside-only"` | Existing symlinks on the host: `inside-only` follows relative symlinks that stay inside the mount and refuses absolute ones, also when their target is inside; `deny` refuses every path through a symlink and hides them from listings. |
@@ -285,11 +285,8 @@ What happens when an upload targets an existing file (`on_conflict`):
   WinSCP) onto an existing name follow the same policy (with `version` the
   target is versioned first); the classic SFTP RENAME never replaces a
   file.
-- **Resume** (OpenSSH `reput`, paramiko `open(…, "a")`, Cyberduck) writes into
-  the existing file. With `resume = "append-only"` the bytes it had when it
-  was opened can neither be changed nor truncated ("existing data is
-  immutable"). Only with `overwrite`, the `overwrite` permission and an open
-  without APPEND is it a plain write.
+- An upload that continues an existing file is no conflict: see [Resuming
+  uploads](#resuming-uploads).
 - While an upload has a file open, other uploads cannot write it in place
   ("file is busy").
 - **stat_redirect**: tools check an upload by its name. When an upload or move
@@ -318,6 +315,65 @@ What happens when an upload targets an existing file (`on_conflict`):
   Only in mounts that are writable now: remove those in a mount made
   `read_only` or taken out of the configuration yourself
   ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)).
+
+### Resuming uploads
+
+A client continues an upload that broke off by appending to the file that
+has its name (OpenSSH `reput`, paramiko `open(…, "a")`, Cyberduck). `resume`
+says which files a user may continue:
+
+| Value | A user may continue |
+|---|---|
+| `own` | their own unfinished uploads |
+| `append-only` | every file where they may upload, whoever it is from |
+| `off` | nothing ("resume is disabled"): the client uploads the whole file again |
+
+The bytes the file had when it was opened can neither be changed nor
+truncated ("existing data is immutable"). Only users who may replace files,
+with `on_conflict = "overwrite"` and the `overwrite` permission, can do more:
+they may continue every file unless `resume` is `off`, and when their client
+opens it without APPEND, write anywhere in it, whatever `resume` says.
+
+With `own`, the default, a file is a user's own unfinished upload when
+
+- an upload of theirs to it did not end well: the connection broke,
+  gosftpd was stopped, or a write was refused or failed. gosftpd marks the
+  file, so they can continue it at any time, also after gosftpd was
+  restarted. The mark ends once an upload of theirs to the file ends well,
+  or somebody else writes to it: another user, or a program on the host that
+  leaves the file with another size;
+- or they uploaded it within the last hour, nobody has changed it since and
+  gosftpd was not restarted: a client that cancels an upload closes the file
+  like one that has sent all of it, and a server cannot tell them apart.
+
+Neither counts once the user has uploaded to the name again and that upload
+went to another file (a copy, or a temporary file under `version`): the end
+of the new file does not belong to the old one.
+
+Every other file is refused ("only your own unfinished uploads can be
+resumed"). Users are told apart by their names: where one key works under
+any name (`gosftpd serve --dir`), so does somebody else's name.
+
+The mark is the extended attribute `user.gosftpd.unfinished`:
+
+- Without extended attributes, as on Windows and some network filesystems,
+  only the last hour counts. On macOS gosftpd uses them on APFS and HFS+
+  volumes. On Windows a change by somebody else within that hour goes
+  unnoticed.
+- An upload marks its file when it ends, and every 10 seconds while it runs.
+  When gosftpd is killed or the power fails, an upload that had not run for
+  10 seconds stays unmarked and has to be sent again.
+- Clients can neither see nor set it. On the host, `getfattr -d FILE` shows
+  it: the size at which the upload ended, or when a running one was last
+  marked, and the user. Whoever may write to the file can change it.
+
+A killed gosftpd can leave a gap near the end of a file, because the writes
+of an upload run in parallel. The first resume then cuts the file in front
+of the gap and is refused ("the end of this unfinished upload was damaged
+and is cut off now; resume it again"); the next one goes on from there.
+
+`append-only` is for users who add to the end of a file day after day, such
+as a log.
 
 ### Atomic uploads
 
@@ -348,7 +404,9 @@ or more at once (far past its end) is checked at once, against the limit
 plus the growth: the file needs that room in the end. Once a check finds
 too little, every write there is checked until one finds enough again. An upload that finds too little has every further write refused in
 the same way; a file written in place is cut where its first refused write
-began, so a resume continues without a gap. The uploads together take about
+began, so a resume continues without a gap. A write that fails, on a full
+disk or with an I/O error, ends an upload in the same way, with
+`result = "error"`. The uploads together take about
 a MiB below the limit, plus the writes under way at that moment. The count is
 kept per filesystem as the kernel names it (by device number): Btrfs
 subvolumes and ZFS datasets of one pool each have their own MiB.
@@ -498,7 +556,7 @@ Differences from sshd:
 |---|---|
 | `list` | listing directories, STAT |
 | `read` | downloading |
-| `write` | creating new files, resuming append-only, and renaming and setting times on files the user created (temporary upload names such as WinSCP's `.filepart` or rclone's `.partial`) |
+| `write` | creating new files, [resuming uploads](#resuming-uploads), and renaming and setting times on files the user created (temporary upload names such as WinSCP's `.filepart` or rclone's `.partial`) |
 | `overwrite` | changing existing files, including truncation and replacing them by a move |
 | `delete` | removing files |
 | `rename` | renaming any file or directory |

@@ -99,7 +99,7 @@ mount `inbox` and one with `full` on mount `files`.
 | 5 | As `upload`, delete and download a file, and rename one that somebody else uploaded | Refused with "Permission denied"; the session stays usable. |
 | 6 | Upload into `files` with `on_conflict = "version"` as `full`, twice | The name keeps the new content; the old one is under `.versions/`, readable by typing the path. |
 | 7 | Cancel a 1 GiB upload halfway, with `atomic_uploads = true` | No file under the final name. WinSCP's Cancel closes the file normally, so gosftpd cannot tell it from a finished upload: a `.filepart` with the part sent may remain, with `result = "ok"`; a `fs.upload` hook that excludes `*.filepart` does not fire. |
-| 8 | Disconnect and reconnect during a large upload with `resume = "append-only"` | WinSCP offers to resume; the result is identical to the source. |
+| 8 | Disconnect and reconnect during a large upload | WinSCP offers to resume; the result is identical to the source. |
 | 9 | Synchronize a local folder to `files` (Commands → Synchronize) | Runs without errors; a second run finds nothing to do. |
 | 10 | Check the audit log | Every step is there with `user`, `path` and `final_path`. |
 
@@ -133,10 +133,10 @@ preset on mount `inbox` and one with `full` on mount `files`.
 
 Cyberduck (also its command-line version `duck`) resumes an upload by
 writing from an offset into the file opened without CREAT or TRUNC, which
-gosftpd continues under `resume = "append-only"`. It can set the
-modification time of uploaded files and upload through a temporary name;
-both work with the `upload` preset, because `write` allows setting times on
-and renaming files the user has just created.
+gosftpd takes for a resume. It can set the modification time of uploaded
+files and upload through a temporary name; both work with the `upload`
+preset, because `write` allows setting times on and renaming files the user
+has just created.
 
 Before a release, check it by hand: gosftpd on Linux, Cyberduck 9.x on macOS
 or Windows with default settings, protocol SFTP, the same two users as for

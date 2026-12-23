@@ -180,29 +180,51 @@ sudo grep '"event":"fs.upload"' /var/log/gosftpd/audit.jsonl | grep '"result":"a
 ```
 
 **Resuming.** A client continues an upload with OpenSSH `reput` or
-paramiko's append mode. With `resume = "append-only"` (the default) the
-bytes the file has cannot change, so a resume only adds the rest. A resume
-continues the file that has the requested name now. If the interrupted
-upload wrote another file, the name still holds the old content, and the
-resume appends the rest of the new file to it:
+paramiko's append mode. That only adds the rest: the bytes the file has
+cannot change. With `resume = "own"`, the default, users can continue their
+own unfinished uploads and no other file, at any time and also after a
+restart ([configuration.md](configuration.md#resuming-uploads)). An upload
+that the client cancelled (Ctrl-C in `sftp`) looks finished to a server: its
+user can continue it for an hour, but not after a restart.
+
+After a SIGKILL or a crash of gosftpd, or a power cut:
+
+- an upload that had run for less than 10 seconds has to be sent again;
+- a part of the file may be missing near its end. The first `reput` then
+  fails (`Failure`; the audit log has the reason, "the end of this
+  unfinished upload was damaged and is cut off now; resume it again"), and
+  the second goes on from where the file is whole;
+- after a power cut, compare the finished file's checksum with the
+  original's: the disk may have lost more than gosftpd can find.
+
+To list the unfinished uploads of a mount, with their sizes when they broke
+off and their users (`getfattr` is in the package `attr`):
+
+```sh
+sudo getfattr -R --absolute-names -n user.gosftpd.unfinished DIR 2>/dev/null
+```
+
+A resume continues the file that has the requested name now. When there was
+a file of that name before, also an earlier piece of the same user, the
+interrupted upload wrote another one, and the resume is refused ("only your
+own unfinished uploads can be resumed"):
 
 - under `on_conflict = "rename"` the upload went to a copy such as
   `report (1).pdf`. For 60 seconds after it ended, a resume by the same
   user goes to the copy (the stat redirect,
   [configuration.md](configuration.md#upload-conflicts)); if the upload
   wrote nothing, its empty copy is removed and `reput` fails ("No such
-  file") for those 60 seconds. The redirect lives in memory: after 60
-  seconds, or after a restart, `reput report.pdf` appends to the original
-  `report.pdf`;
+  file") for those 60 seconds. After that, or after a restart, the user
+  names the copy: `reput report.pdf "report (1).pdf"`;
 - under `on_conflict = "version"` the upload was written to a temporary
-  file, which is gone; `reput` appends to the file that was there before.
+  file, which is gone: the user uploads the file again (`put`, not
+  `reput`).
 
-In both cases the original keeps its bytes, but grows by the end of the
-other file. After a restart or a longer break, tell such users to delete
-their partial copy and upload again (`put`, not `reput`). Where a partial
-file must never appear under a name, set `atomic_uploads = true`: an
-interrupted upload leaves nothing, and a resume is refused ("resume is
-disabled"), so the client uploads the whole file again.
+With `resume = "append-only"` nothing stops such a resume: the old file
+keeps its bytes, but grows by the end of the new one. Where a partial file
+must never appear under a name, set `atomic_uploads = true`: an interrupted
+upload leaves nothing, and a resume is refused ("resume is disabled"), so
+the client uploads the whole file again.
 
 After a crash or a failure, systemd restarts gosftpd, but not after exit
 status 2, a configuration or file system error

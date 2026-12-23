@@ -73,26 +73,33 @@ landlock_logged() {
 # The audit log has a directory of its own, so that it can be rotated by
 # rename under Landlock.
 start_server() {
-	local name=$1 policy=$2
+	local name=$1
 	mkdir -p "$WORK/$name/share" "$WORK/$name/outside" "$WORK/$name/state" "$WORK/$name/audit"
 	printf 'original content that is longer than the upload\n' >"$WORK/$name/share/a.txt"
 	printf 'secret\n' >"$WORK/$name/outside/secret.txt"
 	ln -s ../outside "$WORK/$name/share/evil"
 	PORT=$((20000 + RANDOM % 20000))
-	"$WORK/gosftpd" serve --dir "$WORK/$name/share" --on-conflict "$policy" \
-		--authorized-keys "$WORK/id_ed25519.pub" --state-dir "$WORK/$name/state" \
-		--listen "127.0.0.1:$PORT" --audit-output "$WORK/$name/audit/audit.jsonl" "${ROOT_FLAG[@]}" \
-		2>"$WORK/$name/server.log" &
-	PIDS+=($!)
-	for _ in $(seq 100); do
-		if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then break; fi
-		sleep 0.1
-	done
+	run_server "$@"
 	landlock_logged "$name" "$WORK/$name/server.log"
 	"$WORK/gosftpd" hostkey show --state-dir "$WORK/$name/state" --known-hosts "127.0.0.1:$PORT" |
 		tail -n 1 >"$WORK/$name/known_hosts"
 	OPTS=(-o "UserKnownHostsFile=$WORK/$name/known_hosts" -o StrictHostKeyChecking=yes
 		-o IdentitiesOnly=yes -o BatchMode=yes -i "$WORK/id_ed25519")
+}
+
+# run_server NAME POLICY: runs the server that start_server prepared, on
+# PORT, and waits until it accepts.
+run_server() {
+	local name=$1 policy=$2
+	"$WORK/gosftpd" serve --dir "$WORK/$name/share" --on-conflict "$policy" \
+		--authorized-keys "$WORK/id_ed25519.pub" --state-dir "$WORK/$name/state" \
+		--listen "127.0.0.1:$PORT" --audit-output "$WORK/$name/audit/audit.jsonl" "${ROOT_FLAG[@]}" \
+		2>>"$WORK/$name/server.log" &
+	PIDS+=($!)
+	for _ in $(seq 100); do
+		if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then break; fi
+		sleep 0.1
+	done
 }
 
 # --- on_conflict=rename: sftp batch -------------------------------------
@@ -148,6 +155,31 @@ for ev in conn.accept auth.success session.start fs.upload fs.download fs.rename
 	grep -q "\"event\":\"$ev\"" "$A/audit.jsonl" && pass "audit has $ev" || fail "audit lacks $ev"
 done
 
+# --- an upload that breaks off: only its user can complete it -------------
+# (ADR 0015; the user does so below, once the server was restarted)
+echo "put $WORK/local/upload.bin cut.bin" >"$WORK/cut.batch"
+echo "reput $WORK/local/upload.bin cut.bin" >"$WORK/reput.batch"
+sftp -l 8000 -P "$PORT" "${OPTS[@]}" -b "$WORK/cut.batch" alice@127.0.0.1 >/dev/null 2>&1 & # 1 MB/s
+CUT_PID=$!
+for _ in $(seq 100); do
+	if [ "$(stat -c %s "$S/cut.bin" 2>/dev/null || echo 0)" -ge 300000 ]; then break; fi
+	sleep 0.1
+done
+kill -KILL "$CUT_PID" && wait "$CUT_PID" 2>/dev/null || true
+for _ in $(seq 100); do
+	if grep -q '"event":"fs.upload".*"path":"/cut.bin".*"result":"aborted"' "$A/audit.jsonl"; then break; fi
+	sleep 0.1
+done
+CUT=$(stat -c %s "$S/cut.bin")
+[ "$CUT" -ge 300000 ] && [ "$CUT" -lt 3000000 ] && pass "an upload broke off after $CUT bytes" || fail "cut.bin has $CUT bytes"
+if sftp -P "$PORT" "${OPTS[@]}" -b "$WORK/reput.batch" bob@127.0.0.1 >"$WORK/reput.out" 2>&1; then
+	fail "bob completed alice's upload"
+else
+	grep -q 'Permission denied' "$WORK/reput.out" && [ "$(stat -c %s "$S/cut.bin")" = "$CUT" ] &&
+		grep -q '"reason":"only your own unfinished uploads can be resumed"' "$A/audit.jsonl" &&
+		pass "another user cannot continue it" || fail "reput by another user: $(cat "$WORK/reput.out")"
+fi
+
 # --- signals: HUP reloads and reopens the audit log, TERM exits cleanly ----
 RENAME_PID=${PIDS[0]}
 mv "$A/audit.jsonl" "$A/audit.jsonl.1" # as logrotate does
@@ -162,6 +194,11 @@ grep -q '"event":"server.reload".*"result":"ok"' "$A/audit.jsonl" 2>/dev/null &&
 kill -TERM "$RENAME_PID"
 if wait "$RENAME_PID"; then pass "SIGTERM exits 0"; else fail "SIGTERM exit code $?"; fi
 grep -q '"event":"server.stop"' "$A/audit.jsonl" && pass "audit has server.stop" || fail "audit lacks server.stop"
+
+run_server rename rename
+sftp -P "$PORT" "${OPTS[@]}" -b "$WORK/reput.batch" alice@127.0.0.1 >"$WORK/reput.out" 2>&1 && cmp -s "$WORK/local/upload.bin" "$S/cut.bin" &&
+	pass "its user completes it after a restart of the server" || fail "reput after a restart: $(cat "$WORK/reput.out")"
+kill -TERM "${PIDS[-1]}"
 
 # --- on_conflict=overwrite: scp over a longer file must not keep its tail --
 start_server overwrite overwrite

@@ -16,7 +16,9 @@ import (
 //     upload names); an entry holds the file's identity and expires
 //     OwnTTL after the user last changed the file. It also holds whether
 //     the file's last upload was closed with result ok, for the hooks'
-//     "uploaded" mark (ADR 0010).
+//     "uploaded" mark (ADR 0010). While it lasts the user may also
+//     continue the file under resume = "own" (ADR 0015); an unfinished
+//     upload is marked on disk for longer, see unfinished.go.
 //   - redirects: stat_redirect, see Session.Stat.
 type userState struct {
 	owned     recorded[ownEntry]
@@ -34,6 +36,11 @@ type ownEntry struct {
 	id      fileID
 	until   time.Time
 	arrived bool // the last upload was closed with result ok; no rename since
+	// passed: the file must not be continued. The user uploaded to the name
+	// again since, and the upload went elsewhere (a copy, a temporary file):
+	// a client that resumes it by this name would append its end to the
+	// older file. Or bytes are missing in the file.
+	passed bool
 }
 
 // redirect points STAT, LSTAT and SETSTAT of a requested path at the name
@@ -103,6 +110,12 @@ func redirUntil(r redirect) (time.Time, bool) { return r.until, r.open != nil }
 // own records that the session's user created the file fi at rel;
 // arrived records that its upload was closed with result ok.
 func (s *Session) own(v *view, rel string, fi os.FileInfo, arrived bool) {
+	s.record(v, rel, ownEntry{id: identify(fi), arrived: arrived}, nil)
+}
+
+// record sets the entry of the user's file at rel, for OwnTTL from now; h is
+// the upload that ends with it, or nil.
+func (s *Session) record(v *view, rel string, e ownEntry, h *WriteHandle) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
@@ -115,7 +128,13 @@ func (s *Session) own(v *view, rel string, fi os.FileInfo, arrived bool) {
 	if _, ok := st.owned.get(k); !ok {
 		makeRoom(&st.owned, maxOwned, now, ownUntil)
 	}
-	st.owned.set(k, ownEntry{id: identify(fi), until: now.Add(OwnTTL), arrived: arrived})
+	e.until = now.Add(OwnTTL)
+	if h != nil {
+		// Asked for under the lock: passOver tells the upload before it
+		// looks for the entry.
+		e.passed = h.passed.Load() || h.closeErr != nil
+	}
+	st.owned.set(k, e)
 }
 
 // isCreated reports whether rel is a file this user created and nobody has
@@ -138,11 +157,14 @@ func (s *Session) isCreated(v *view, rel string) bool {
 		live = ok && !t.now().After(e.until)
 	}
 	t.umu.Unlock()
-	if live && e.id.matches(cur) {
-		return true
-	}
-	// While an upload is open its inode cannot be reused, so the device
-	// and inode are proof enough.
+	return live && e.id.matches(cur) || s.uploading(v, cur)
+}
+
+// uploading reports whether an upload of this user to a file of their own
+// has cur open. While it does its inode cannot be reused, so the device and
+// inode are proof enough.
+func (s *Session) uploading(v *view, cur os.FileInfo) bool {
+	t := s.t
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, h := range t.writing {
@@ -153,30 +175,59 @@ func (s *Session) isCreated(v *view, rel string) bool {
 	return false
 }
 
-// ownedFile reports whether fi, a file open at rel, is a file this user
-// created and nobody has changed since.
-func (s *Session) ownedFile(v *view, rel string, fi os.FileInfo) bool {
+// whose reports what the file f, open at rel, is to this user: own is
+// whether they uploaded it and nobody has changed it since; unfinished is
+// whether they may continue it under resume = "own". It may be only a piece
+// of the user's file when an upload of theirs left it unfinished, still has
+// it open (a connection that broke may take a while to end), or was closed
+// within OwnTTL: a cancelled upload looks to a server like one that has
+// sent everything.
+func (s *Session) whose(v *view, rel string, f *os.File, fi os.FileInfo) (own, unfinished bool) {
+	if m, _ := markOn(f); m.user != "" && m.user == s.user && m.fits(fi) || s.uploading(v, fi) {
+		return true, true
+	}
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	st := t.lookup(s.user)
 	if st == nil {
-		return false
+		return false, false
 	}
 	e, ok := st.owned.get(userKey{v.m.dir, rel})
-	return ok && !t.now().After(e.until) && e.id.matches(fi)
+	own = ok && !t.now().After(e.until) && e.id.matches(fi)
+	return own, own && !e.passed
 }
 
-// clearArrived ends the arrived mark of the user's file at rel: an upload
-// to the name again gives up what is there (ADR 0010).
-func (s *Session) clearArrived(v *view, rel string) {
+// look is whose for f, which was just opened at rel, together with what f
+// is. An upload of the user that ends meanwhile sets its mark too late for
+// the look at the marks and is gone when whose looks for open ones, so a
+// file that does not seem to be the user's is looked at twice.
+func (s *Session) look(v *view, rel string, f *os.File) (fi os.FileInfo, own, unfinished bool, err error) {
+	for range 2 {
+		if fi, err = f.Stat(); err != nil {
+			return nil, false, false, osError(err)
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, false, false, ErrNotRegular
+		}
+		if own, unfinished = s.whose(v, rel, f, fi); own {
+			break
+		}
+	}
+	return fi, own, unfinished, nil
+}
+
+// uploadedAgain notes an upload to the name of the user's file at rel: it
+// gives up what is there, so the arrived mark ends (ADR 0010). elsewhere is
+// whether the upload writes another file.
+func (s *Session) uploadedAgain(v *view, rel string, elsewhere bool) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
 		k := userKey{v.m.dir, rel}
-		if e, ok := st.owned.get(k); ok && e.arrived {
-			e.arrived = false
+		if e, ok := st.owned.get(k); ok && (e.arrived || elsewhere) {
+			e.arrived, e.passed = false, e.passed || elsewhere
 			st.owned.replace(k, e)
 		}
 	}
@@ -214,8 +265,9 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 // moveCreated follows a rename by the user. own is whether the file was the
 // user's before (checked by isCreated, with its identity and expiry): only
 // then is it the user's under the new name, with its new change time.
-// Either way, neither name keeps an earlier entry. A rename clears the
-// arrived mark; keep (a change in place, such as setting times) keeps it.
+// Either way, neither name keeps an earlier entry. A rename clears what the
+// entry says about uploads to the name (arrived, passed); keep (a change in
+// place, such as setting times) keeps it.
 func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	t := s.t
 	t.umu.Lock()
@@ -231,23 +283,24 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 		return
 	}
 	if cur, err := v.root.Lstat(to); err == nil && os.SameFile(e.id.fi, cur) {
-		s.own(v, to, cur, keep && e.arrived)
+		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed}, nil)
 	}
 }
 
 // refreshCreated re-records rel after a change by its owner.
 func (s *Session) refreshCreated(v *view, rel string) { s.moveCreated(v, rel, rel, true, true) }
 
-// closedCreated records the final identity of an upload being closed, and
-// whether it was closed with result ok. The handle itself proves that the
-// file is the user's (its entry may have been evicted while the upload was
-// open).
+// closedCreated records the final identity of an upload that was closed (st
+// is from before that: a network file system may change the times when it
+// writes the file out), and whether it was closed with result ok. The
+// handle itself proves that the file is the user's (its entry may have been
+// evicted while the upload was open).
 func (s *Session) closedCreated(h *WriteHandle, st os.FileInfo, ok bool) {
 	if h.id == nil || !os.SameFile(h.id, st) {
 		return
 	}
 	if cur, err := h.v.root.Lstat(h.rel); err == nil && os.SameFile(cur, st) {
-		s.own(h.v, h.rel, st, ok)
+		s.record(h.v, h.rel, ownEntry{id: identify(cur), arrived: ok}, h)
 	}
 }
 

@@ -120,8 +120,10 @@ unavailable.
 - A resumed upload can only append: the bytes the file had stay as they
   were, except under the policy `overwrite` for a user with the `overwrite`
   permission, who may write anywhere in it.
-- **In a shared mount, whoever may upload can also append to another
-  person's file,** under every policy. `resume = "off"` prevents it.
+- Users can resume only their own unfinished uploads
+  ([`resume = "own"`](configuration.md#resuming-uploads)), not append to
+  somebody else's file. With `resume = "append-only"`, whoever may upload
+  to a mount can append to every file in it, under every policy.
 - While an upload has a file open, nobody else can write it in place.
 - An aborted upload removes only the empty file it created itself, after
   checking that it is still that file. With `atomic_uploads` (and for

@@ -18,11 +18,19 @@ var (
 	writeOff = OpenFlags{Write: true}                            // Cyberduck
 )
 
+// anyFile returns the default options with resume = "append-only", which
+// lets users continue every file they may write, not only their own uploads.
+func anyFile() MountOptions {
+	opts := DefaultMountOptions()
+	opts.Resume = ResumeAppendOnly
+	return opts
+}
+
 func TestResumeAppendOnly(t *testing.T) {
 	t.Parallel()
 
 	for _, fl := range []OpenFlags{reput, writeOff} {
-		tbl, base := permFixture(t, DefaultMountOptions()) // inbox/a.txt = "original"
+		tbl, base := permFixture(t, anyFile()) // inbox/a.txt = "original"
 		s := session(t, tbl, "partner", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
 
 		h, err := s.OpenWrite("/a.txt", fl)
@@ -98,15 +106,19 @@ func TestResumeModes(t *testing.T) {
 		t.Errorf("APPEND at offset 0 with overwrite: %v", err)
 	}
 	_ = h.Close(false)
+	ow.Resume = ResumeAppendOnly
+	tbl, _ = permFixture(t, ow)
 	up := session(t, tbl, "p", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
-	h, err = up.OpenWrite("/a.txt", reput)
-	if err != nil {
-		t.Fatal(err)
+	for _, fl := range []OpenFlags{reput, writeOff} {
+		h, err = up.OpenWrite("/a.txt", fl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := h.StartOffset(); !ok {
+			t.Errorf("%+v: overwrite without the overwrite permission is not guarded", fl)
+		}
+		_ = h.Close(false)
 	}
-	if _, ok := h.StartOffset(); !ok {
-		t.Error("overwrite without the overwrite permission is not guarded")
-	}
-	_ = h.Close(false)
 }
 
 func TestStatRedirect(t *testing.T) {
@@ -285,7 +297,7 @@ func TestStatFS(t *testing.T) {
 func TestSecondWriterRefused(t *testing.T) {
 	t.Parallel()
 
-	tbl, base := permFixture(t, DefaultMountOptions())
+	tbl, base := permFixture(t, anyFile())
 	alice := session(t, tbl, "alice", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
 	mallory := session(t, tbl, "mallory", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
 

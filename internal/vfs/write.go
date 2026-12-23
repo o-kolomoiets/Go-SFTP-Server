@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,14 +50,14 @@ type WriteHandle struct {
 	inPlace   bool        // opened an existing file and did not truncate it: a resume, or an overwrite without TRUNC
 	truncOpen bool        // an overwrite in place with TRUNC: OpenWrite truncates once min_free_space passed
 	minOffset int64
-	maxSize   int64 // max_file_size; 0: no limit
+	maxSize   int64        // max_file_size; 0: no limit
+	openSize  atomic.Int64 // the file's size at open, lowered by truncations: what the upload did not write
+	lost      atomic.Int64 // from where on bytes the client sent are missing in the file, or math.MaxInt64; see lose
 	// min_free_space, checked while writing (see space.go); space is nil
 	// when it is not.
-	space    *space
-	minFree  int64
-	openSize atomic.Int64 // the file's size at open, lowered by truncations: what the upload did not write
-	end      atomic.Int64 // the highest end of a write or truncation that passed the check, at least the size at open
-	spaceOff atomic.Int64 // the lowest offset of a write refused for min_free_space
+	space   *space
+	minFree int64
+	end     atomic.Int64 // the highest end of a write or truncation that passed the check, at least the size at open
 	// For an upload through a temporary file (see publish.go): rel is the
 	// temporary file until Close publishes it under target.
 	target    string
@@ -74,6 +75,11 @@ type WriteHandle struct {
 	// existing file with WRITE|CREAT and neither TRUNC nor APPEND (WinSCP's
 	// resume, which writes from the old size) and went to a new file.
 	noMark    bool
+	opened    mark         // the file's mark when the upload opened it, see unfinished.go
+	markDue   atomic.Int64 // when a write brings the mark up to date next, in Unix nanoseconds; markNever: not at all
+	marking   sync.Mutex   // held while the mark is changed
+	marked    bool         // the file has a mark; under marking
+	passed    atomic.Bool  // nobody may continue this upload: see passOver, cutAtLoss
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -120,11 +126,18 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset
 // max_file_size (checked on the end of the write, so a sparse file cannot
 // slip past it). Once its filesystem has less free space than
 // min_free_space (see space.go), every further write of the upload is
-// refused.
+// refused, and so it is once bytes are missing in the file (see lose).
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
+		if off+int64(len(p)) > h.minOffset {
+			h.lose(h.minOffset)
+		}
 		return 0, ErrImmutable
+	}
+	if err := h.lostBy(); err != nil {
+		h.lose(off) // it may belong in front of the first one
+		return 0, err
 	}
 	if h.maxSize > 0 && (off < 0 || off > h.maxSize-int64(len(p))) {
 		h.refused.Store(true)
@@ -133,15 +146,18 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.space != nil {
 		done, err := h.checkSpace(off, int64(len(p)))
 		if err != nil {
-			h.refusedAt(off)
+			h.lose(off)
 			return 0, err
 		}
 		defer done()
 	}
 	n, err := h.f.WriteAt(p, off)
-	h.written.Add(int64(n))
+	if n > 0 {
+		h.wrote(n)
+	}
 	if err != nil {
 		h.failed.Store(true)
+		h.lose(off)
 	}
 	return n, osError(err)
 }
@@ -171,6 +187,7 @@ func (h *WriteHandle) truncate(size int64) error {
 	}
 	h.changed.Store(true)
 	h.truncated(size)
+	h.wrote(0)
 	return nil
 }
 
@@ -242,6 +259,8 @@ func (t *Table) Storing() []string {
 // sessions (isCreated reads its session and view).
 func (s *Session) openedHandle(v *view, h *WriteHandle) (*WriteHandle, error) {
 	h.s, h.v = s, v
+	h.lost.Store(math.MaxInt64)
+	h.markDue.Store(s.t.now().Add(markEvery).UnixNano())
 	if err := s.t.claim(h); err != nil {
 		_ = h.f.Close()
 		return nil, err
@@ -260,17 +279,34 @@ func (s *Session) reservedHandle(v *view, rel string, f *os.File, conflict strin
 }
 
 // resumed claims the file of an upload written in place; own makes it the
-// user's.
-func (s *Session) resumed(v *view, h *WriteHandle, own bool) (*WriteHandle, error) {
+// user's. It also returns the file as it is once this is its only writer.
+func (s *Session) resumed(v *view, h *WriteHandle, own bool) (*WriteHandle, fs.FileInfo, error) {
 	h.owned = own // before claim publishes h: isCreated of other sessions reads it
 	h, err := s.openedHandle(v, h)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	fi, err := h.f.Stat()
+	if err != nil {
+		h.giveBack()
+		return nil, nil, osError(err)
+	}
+	h.openSize.Store(fi.Size())
+	h.opened, h.marked = markOn(h.f)
+	if h.marked || own && !h.truncOpen {
+		h.markDue.Store(0) // the first write makes the mark wrong, or a long resume lost by a crash
 	}
 	if own {
 		h.id = h.ino // read only by this session
 	}
-	return h, nil
+	return h, fi, nil
+}
+
+// giveBack closes the file of an upload that is refused after it claimed
+// the file.
+func (h *WriteHandle) giveBack() {
+	h.s.t.release(h)
+	_ = h.f.Close()
 }
 
 // arrived reports whether the upload, being closed, marks its file as
@@ -315,22 +351,24 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
-		if h.space != nil {
-			h.cutAtRefusal()
-		}
+		h.cutAtLoss()
 		removed := aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
+		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
+		// and the file's mark stay as they were.
+		record := h.owned && !removed && (h.reserved || h.written.Load() > 0 || h.changed.Load())
+		if record {
+			h.ended(!aborted && !h.Refused() && !h.Failed())
+		}
 		var st fs.FileInfo
 		if !removed {
 			st, _ = h.f.Stat()
 			h.info = st
 		}
-		h.s.t.release(h)
 		h.closeErr = osError(h.f.Close())
-		// A resume that wrote nothing changed nothing: its entry stays as
-		// it was (ADR 0010).
-		if st != nil && h.owned && (h.reserved || h.written.Load() > 0 || h.changed.Load()) {
+		if record && st != nil {
 			h.s.closedCreated(h, st, h.arrived(aborted))
 		}
+		h.s.t.release(h) // until here no other upload could change the file
 		h.s.unregister(h, removed)
 	})
 	return h.closeErr
@@ -391,8 +429,10 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 			return nil, err
 		}
 	}
-	s.clearArrived(v, requested)
-	s.clearArrived(v, h.rel)
+	if h.rel != requested {
+		s.passOver(v, requested)
+	}
+	s.uploadedAgain(v, h.rel, false)
 	h.maxSize = v.opts().MaxFileSize
 	name := h.rel
 	if h.target != "" {
@@ -493,11 +533,9 @@ func (s *Session) openConflict(v *view, rel string, fl OpenFlags) (*WriteHandle,
 		}
 		// Writing the user's own file in place keeps it the user's, as a
 		// resume does; checked on the open file before a truncation.
-		var own bool
-		if cur, err := f.Stat(); err == nil {
-			own = s.ownedFile(v, rel, cur)
-		}
-		return s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc, truncOpen: fl.Trunc}, own)
+		_, own, _, _ := s.look(v, rel, f)
+		h, _, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc, truncOpen: fl.Trunc}, own)
+		return h, err
 	case ConflictRename:
 		if !v.perm.Has(PermWrite) {
 			return nil, ErrDenied
@@ -525,10 +563,11 @@ func isResume(fl OpenFlags) bool { return fl.Append || (!fl.Creat && !fl.Trunc) 
 
 // openResume opens an existing file to continue an upload (OpenSSH reput,
 // paramiko mode "a", Cyberduck). It may not go to another name: the client
-// writes at the offset where it stopped. Unless resume is off, the
+// writes at the offset where it stopped. Under resume = "own" (ADR 0015)
+// the file must be the user's own unfinished upload, unless they could
+// replace it (the overwrite policy and the overwrite permission). The
 // append-only guard keeps the existing bytes unchanged; only WRITE without
-// APPEND, with the overwrite policy and the overwrite permission, is a plain
-// write.
+// APPEND, by a user who could replace the file, is a plain write.
 //
 // Offsets are used as sent, also with APPEND: requests are served in
 // parallel, so "write at the end" would reorder pipelined writes (OpenSSH
@@ -536,7 +575,8 @@ func isResume(fl OpenFlags) bool { return fl.Append || (!fl.Creat && !fl.Trunc) 
 // gets "existing data is immutable" instead of overwriting the file.
 func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle, error) {
 	opts := v.opts()
-	plain := !appendOnly && opts.OnConflict == ConflictOverwrite && v.perm.Has(PermOverwrite)
+	replaces := opts.OnConflict == ConflictOverwrite && v.perm.Has(PermOverwrite)
+	plain := !appendOnly && replaces
 	switch {
 	case plain:
 	case opts.Resume == ResumeOff:
@@ -544,38 +584,52 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 	case !v.perm.Has(PermWrite):
 		return nil, ErrDenied
 	}
+	mine := opts.Resume == ResumeOwn && !replaces
+	if mine {
+		// Opened to read first: closing a file that was open for writing
+		// tells the host's programs that it was written (inotify), and no
+		// user may do that to another user's file.
+		if f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0); err == nil {
+			_, _, unfinished, err := s.look(v, rel, f)
+			_ = f.Close()
+			if err == nil && !unfinished {
+				return nil, ErrNotOwnUpload
+			}
+		}
+	}
 	f, err := v.root.OpenFile(rel, os.O_WRONLY|oNonblock, 0)
 	if err != nil {
 		return nil, osError(err)
 	}
-	fi, err := f.Stat()
-	switch {
-	case err != nil:
-		_ = f.Close()
-		return nil, osError(err)
-	case !fi.Mode().IsRegular():
-		_ = f.Close()
-		return nil, ErrNotRegular
-	}
 	// A resume of the user's own upload keeps the file the user's: its
 	// close records the file again (ADR 0010). Checked on the open file,
 	// not by its name, which another connection could change meanwhile.
-	own := s.ownedFile(v, rel, fi)
-	if plain {
-		return s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: true}, own)
+	fi, own, unfinished, err := s.look(v, rel, f)
+	if err == nil && mine && !unfinished {
+		err = ErrNotOwnUpload
 	}
-	h, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictNone, guarded: true, inPlace: true}, own)
 	if err != nil {
+		_ = f.Close()
 		return nil, err
 	}
-	// The size once this is the only writer: nothing below it can change.
-	st, err := f.Stat()
-	if err != nil {
-		s.t.release(h)
-		_ = f.Close()
-		return nil, osError(err)
+	if plain {
+		h, _, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: true}, own)
+		return h, err
 	}
-	h.minOffset = st.Size()
+	h, now, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictNone, guarded: true, inPlace: true}, own)
+	switch {
+	case err != nil:
+		return nil, err
+	case own && !identify(fi).matches(now):
+		err = ErrBusy // another upload wrote the file before this one claimed it
+	case h.opened.running() && h.opened.user == s.user && h.opened.fits(now): // nobody has it open: gosftpd was killed
+		err = h.cutAtGap(now.Size())
+	}
+	if err != nil {
+		h.giveBack()
+		return nil, err
+	}
+	h.minOffset = now.Size() // nothing below it can change: this is the only writer
 	return h, nil
 }
 

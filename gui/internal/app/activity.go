@@ -158,11 +158,13 @@ func plainReason(r string) string {
 // plainReasons are the reasons that name a setting, or that gosftpd's own
 // words put for the person who connects.
 var plainReasons = map[string]string{
-	"file exists (on_conflict=reject)":    "a file of this name exists",
-	"file too large (max_file_size)":      "the file is too large",
-	"not enough free space on the server": "not enough free space on this computer",
-	"existing data is immutable":          "what the file holds may not be changed",
-	"mount_unavailable":                   "the folder cannot be opened",
+	"file exists (on_conflict=reject)":                                                  "a file of this name exists",
+	"file too large (max_file_size)":                                                    "the file is too large",
+	"not enough free space on the server":                                               "not enough free space on this computer",
+	"existing data is immutable":                                                        "what the file holds may not be changed",
+	"only your own unfinished uploads can be resumed":                                   "they can add to the end of their own unfinished uploads only",
+	"the end of this unfinished upload was damaged and is cut off now; resume it again": "a crash had damaged the end of this unfinished upload; it is cut off now, and they can continue it",
+	"mount_unavailable":                                                                 "the folder cannot be opened",
 }
 
 // loginReasons say why a login failed (auth.failure's reason): with one,

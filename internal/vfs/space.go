@@ -111,8 +111,6 @@ func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
 		sp.low.Store(false)
 	}
 	h.space, h.minFree = sp, limit
-	h.openSize.Store(fi.Size())
-	h.spaceOff.Store(math.MaxInt64)
 	h.end.Store(fi.Size())
 	return nil
 }
@@ -207,27 +205,6 @@ func satAdd(a, b int64) int64 {
 		return math.MaxInt64
 	}
 	return a + b
-}
-
-// refusedAt records a write at off refused for min_free_space.
-func (h *WriteHandle) refusedAt(off int64) {
-	if off >= 0 {
-		storeMin(&h.spaceOff, off)
-	}
-}
-
-// cutAtRefusal ends an upload kept in place, and refused for min_free_space,
-// where its first refused write began: writes running at the same time may
-// have landed above it, and a resume from the file's size would keep the
-// gap. Only bytes this upload wrote are cut.
-func (h *WriteHandle) cutAtRefusal() {
-	off := h.spaceOff.Load()
-	if !h.noSpace.Load() || off < h.openSize.Load() || off == math.MaxInt64 {
-		return
-	}
-	if fi, err := h.f.Stat(); err == nil && fi.Size() > off {
-		_ = h.f.Truncate(off)
-	}
 }
 
 // truncated records a truncation of the file to size: the bytes above it

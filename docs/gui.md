@@ -245,11 +245,14 @@ the name of the file, and **Activity** says *Upload cut off: the file may be
 incomplete*. (WinSCP adds `.filepart` to the name of a larger file until all
 of it is there.) The person can go on in two ways:
 
-- **Resume** it, which many programs offer: that adds the rest to the piece.
-  But when you had a file of that name before, they should start over
-  instead. The piece is not under that name then, unless you chose to replace
-  the old file, and the rest of the new `film.mov` would land at the end of
-  your old one.
+- **Resume** it, which many programs offer: that adds the rest to the piece,
+  also when you stopped sharing in between. Only the person who sent the
+  piece can do that. (When they cancelled the upload themselves, it looks
+  finished to gosftpd: they can resume it for an hour, and only while you
+  keep sharing.) When you had a file of that name before, they should
+  start over instead: the piece is not under that name then, unless you
+  chose to replace the old file, and gosftpd refuses to add the rest of the
+  new `film.mov` to your old one.
 - **Start over.** What becomes of the piece is your choice for existing
   files:
   - keep both: the whole file arrives next to the piece, as `film (1).mov`.
@@ -328,8 +331,8 @@ may do. Every change is saved at once, also while not sharing:
   under **Server**.
 
   Someone who may only upload can neither read, change nor delete what is
-  there. But they can add to the end of any file, which is how programs
-  resume an upload, and rename a file for an hour after they uploaded it.
+  there. They can finish an upload of theirs that broke off, and rename a
+  file for an hour after they uploaded it.
 - **Password…** sets a new password, typed or generated.
 - **Disable** stops the person signing in; **Enable** lets them in again.
   **Remove** deletes the person.
