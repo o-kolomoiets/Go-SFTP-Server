@@ -10,12 +10,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// firstGap returns where the first gap of f above from begins, or the size
-// of f. A gap that from lies in began further back and does not count. ok is
-// false where the file system cannot tell.
-func firstGap(f *os.File, from int64) (gap int64, ok bool) {
+// firstGap returns where the first gap of f begins that is not below start,
+// or the size of f. The search begins at from: a gap that from lies in, when
+// that is above start, began further back and does not count. ok is false
+// where the file system cannot tell.
+func firstGap(f *os.File, start, from int64) (gap int64, ok bool) {
 	err := onFD(f, func(fd int) (err error) {
-		if from > 0 {
+		if from > start {
 			if from, err = unix.Seek(fd, from, unix.SEEK_DATA); err != nil {
 				return err
 			}

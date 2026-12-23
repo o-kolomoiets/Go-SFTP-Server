@@ -194,15 +194,22 @@ After a SIGKILL or a crash of gosftpd, or a power cut:
   fails (`Failure`; the audit log has the reason, "the end of this
   unfinished upload was damaged and is cut off now; resume it again"), and
   the second goes on from where the file is whole;
+- a file may have its full size and still miss such a part. OpenSSH then
+  sends nothing ("destination file same size or larger"): send the file
+  again with `put`, or compare its checksum with the original's;
 - after a power cut, compare the finished file's checksum with the
   original's: the disk may have lost more than gosftpd can find.
 
-To list the unfinished uploads of a mount, with their sizes when they broke
-off and their users (`getfattr` is in the package `attr`):
+To list the unfinished uploads of a mount (`getfattr` is in the package
+`attr`):
 
 ```sh
 sudo getfattr -R --absolute-names -n user.gosftpd.unfinished DIR 2>/dev/null
 ```
+
+The value ends with the user. It begins with the size at which the upload
+broke off or, for one that still runs or that a crash ended, with the time
+when it was last marked. After a crash those are the files to look at.
 
 A resume continues the file that has the requested name now. When there was
 a file of that name before, also an earlier piece of the same user, the

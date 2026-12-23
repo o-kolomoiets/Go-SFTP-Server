@@ -258,7 +258,7 @@ Most of these were found by the check against the security checklist
   check found too little; the uploads that find too little have their
   further writes refused ("not enough free space on the server", one
   `fs.denied`). An upload through a temporary file is discarded; a file
-  written in place is cut where the first refused write began, so a resume
+  written in place is cut where the first byte is missing, so a resume
   leaves no gap. The check at open now looks at the file's directory, and
   then at the opened file, which can be on another filesystem than the
   mount's root.
@@ -266,10 +266,11 @@ Most of these were found by the check against the security checklist
   The writes of an upload run in parallel, so when one failed (a full disk
   with `min_free_space = "0"`, an I/O error), or gosftpd was killed, a later
   one could be in the file already, and the resume went on from the file's
-  size. An upload now takes no more writes after one that failed, and its
-  file is cut in front of it. After a crash the first resume cuts the file
-  in front of the gap and is refused ("the end of this unfinished upload was
-  damaged and is cut off now; resume it again"); the next one goes on.
+  size. After a write that failed, an upload now takes no more writes behind
+  it, and its file is cut where the first byte is missing. After a crash the
+  first resume cuts the file in front of the gap and is refused ("the end of
+  this unfinished upload was damaged and is cut off now; resume it again");
+  the next one goes on. What the file had before the upload is never cut.
 - A FIFO in a mount, where a request named a directory (a listing of it, or
   a rename, removal or upload into it), blocked the session until someone
   wrote to the FIFO; the connection kept its slot and a stop waited for it.

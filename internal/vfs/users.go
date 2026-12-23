@@ -36,11 +36,13 @@ type ownEntry struct {
 	id      fileID
 	until   time.Time
 	arrived bool // the last upload was closed with result ok; no rename since
-	// passed: the file must not be continued. The user uploaded to the name
-	// again since, and the upload went elsewhere (a copy, a temporary file):
-	// a client that resumes it by this name would append its end to the
-	// older file. Or bytes are missing in the file.
+	// passed: the user uploaded to the name again since, and the upload went
+	// elsewhere (a copy, a temporary file): a client that resumes it by this
+	// name would append its end to the older file.
 	passed bool
+	// broken: the file is not what the client sent up to its size, whatever
+	// its name: nobody may continue it.
+	broken bool
 }
 
 // redirect points STAT, LSTAT and SETSTAT of a requested path at the name
@@ -132,7 +134,8 @@ func (s *Session) record(v *view, rel string, e ownEntry, h *WriteHandle) {
 	if h != nil {
 		// Asked for under the lock: passOver tells the upload before it
 		// looks for the entry.
-		e.passed = h.passed.Load() || h.closeErr != nil
+		e.passed = h.passed.Load()
+		e.broken = h.broken.Load() || h.closeErr != nil
 	}
 	st.owned.set(k, e)
 }
@@ -182,33 +185,42 @@ func (s *Session) uploading(v *view, cur os.FileInfo) bool {
 // it open (a connection that broke may take a while to end), or was closed
 // within OwnTTL: a cancelled upload looks to a server like one that has
 // sent everything.
+//
+// The table knows more than the mark: a mark may have outlived the end of
+// its upload, when the file system took it but not its removal.
 func (s *Session) whose(v *view, rel string, f *os.File, fi os.FileInfo) (own, unfinished bool) {
-	if m, _ := markOn(f); m.user != "" && m.user == s.user && m.fits(fi) || s.uploading(v, fi) {
+	m, _ := markOn(f)
+	if s.uploading(v, fi) {
 		return true, true
 	}
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
-	st := t.lookup(s.user)
-	if st == nil {
-		return false, false
+	if st := t.lookup(s.user); st != nil {
+		if e, ok := st.owned.get(userKey{v.m.dir, rel}); ok && !t.now().After(e.until) && e.id.matches(fi) {
+			return true, !e.passed && !e.broken
+		}
 	}
-	e, ok := st.owned.get(userKey{v.m.dir, rel})
-	own = ok && !t.now().After(e.until) && e.id.matches(fi)
-	return own, own && !e.passed
+	marked := m.user != "" && m.user == s.user && m.fits(fi)
+	return marked, marked
 }
 
 // look is whose for f, which was just opened at rel, together with what f
 // is. An upload of the user that ends meanwhile sets its mark too late for
 // the look at the marks and is gone when whose looks for open ones, so a
-// file that does not seem to be the user's is looked at twice.
+// file that does not seem to be the user's is looked at twice, and again
+// while it changes, within reason: anybody may be writing to it.
 func (s *Session) look(v *view, rel string, f *os.File) (fi os.FileInfo, own, unfinished bool, err error) {
-	for range 2 {
+	for i := range 10 {
+		before := fi
 		if fi, err = f.Stat(); err != nil {
 			return nil, false, false, osError(err)
 		}
 		if !fi.Mode().IsRegular() {
 			return nil, false, false, ErrNotRegular
+		}
+		if i > 1 && identify(before).matches(fi) {
+			break
 		}
 		if own, unfinished = s.whose(v, rel, f, fi); own {
 			break
@@ -266,8 +278,8 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 // user's before (checked by isCreated, with its identity and expiry): only
 // then is it the user's under the new name, with its new change time.
 // Either way, neither name keeps an earlier entry. A rename clears what the
-// entry says about uploads to the name (arrived, passed); keep (a change in
-// place, such as setting times) keeps it.
+// entry says about uploads to the name (arrived, passed), but not that the
+// file is broken; keep (a change in place, such as setting times) keeps all.
 func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	t := s.t
 	t.umu.Lock()
@@ -283,7 +295,7 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 		return
 	}
 	if cur, err := v.root.Lstat(to); err == nil && os.SameFile(e.id.fi, cur) {
-		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed}, nil)
+		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed, broken: e.broken}, nil)
 	}
 }
 

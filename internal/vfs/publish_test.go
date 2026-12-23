@@ -919,6 +919,36 @@ func TestMinFreeSpaceCutsAtRefusal(t *testing.T) {
 	}
 }
 
+// A client may go back and write a header last. When that is refused too,
+// the file keeps what arrived, but nobody may continue it: its size does not
+// say that the header is missing.
+func TestMinFreeSpaceHeaderRefused(t *testing.T) {
+	t.Parallel()
+
+	s, share := freeSpaceFixture(t, func(*MountOptions) {})
+	h, err := s.OpenWrite("rec.mkv", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("....data"), 0); err != nil {
+		t.Fatal(err)
+	}
+	h.minFree = math.MaxInt64
+	h.space.low.Store(true)
+	for _, off := range []int64{8, 0} {
+		if _, err := h.WriteAt([]byte("head"), off); !errors.Is(err, ErrNoSpace) {
+			t.Fatalf("a write at %d while low: %v, want ErrNoSpace", off, err)
+		}
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(share, "rec.mkv")); got != "....data" {
+		t.Errorf("the file is %q", got)
+	}
+	resumes(t, s, "rec.mkv", "without its header", ErrNotOwnUpload)
+}
+
 // A growth of a MiB or more (a sparse write, a truncation) is checked at
 // once, against min_free_space plus the growth: the file needs that room
 // in the end. It refuses the upload without making the filesystem low for

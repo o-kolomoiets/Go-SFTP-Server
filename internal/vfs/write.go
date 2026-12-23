@@ -52,7 +52,9 @@ type WriteHandle struct {
 	minOffset int64
 	maxSize   int64        // max_file_size; 0: no limit
 	openSize  atomic.Int64 // the file's size at open, lowered by truncations: what the upload did not write
+	there     coverage     // which bytes of the file are there
 	lost      atomic.Int64 // from where on bytes the client sent are missing in the file, or math.MaxInt64; see lose
+	sizing    sync.RWMutex // held while the file is truncated, and for reading by its writes: there and lost follow the file
 	// min_free_space, checked while writing (see space.go); space is nil
 	// when it is not.
 	space   *space
@@ -79,7 +81,9 @@ type WriteHandle struct {
 	markDue   atomic.Int64 // when a write brings the mark up to date next, in Unix nanoseconds; markNever: not at all
 	marking   sync.Mutex   // held while the mark is changed
 	marked    bool         // the file has a mark; under marking
-	passed    atomic.Bool  // nobody may continue this upload: see passOver, cutAtLoss
+	gapThen   int64        // where the first gap began when a write last came to mark the file, or -1; under marking
+	passed    atomic.Bool  // the user uploaded to the file's name again: see passOver
+	broken    atomic.Bool  // the file is not what the client sent up to its size: see endWhole
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -126,7 +130,8 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset
 // max_file_size (checked on the end of the write, so a sparse file cannot
 // slip past it). Once its filesystem has less free space than
 // min_free_space (see space.go), every further write of the upload is
-// refused, and so it is once bytes are missing in the file (see lose).
+// refused. Once bytes are missing in the file (see lose), so are the writes
+// behind them, but not those in front, which may have been sent before.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
@@ -135,9 +140,9 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 		}
 		return 0, ErrImmutable
 	}
-	if err := h.lostBy(); err != nil {
-		h.lose(off) // it may belong in front of the first one
-		return 0, err
+	if lost := h.lost.Load(); lost != math.MaxInt64 && off > lost-int64(len(p)) {
+		h.lose(off) // it may begin in front of the first one
+		return 0, h.lostBy()
 	}
 	if h.maxSize > 0 && (off < 0 || off > h.maxSize-int64(len(p))) {
 		h.refused.Store(true)
@@ -151,15 +156,25 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 		}
 		defer done()
 	}
-	n, err := h.f.WriteAt(p, off)
+	n, err := h.write(p, off)
 	if n > 0 {
 		h.wrote(n)
 	}
-	if err != nil {
-		h.failed.Store(true)
-		h.lose(off)
-	}
 	return n, osError(err)
+}
+
+// write writes to the file and notes what got into it.
+func (h *WriteHandle) write(p []byte, off int64) (int, error) {
+	h.sizing.RLock()
+	defer h.sizing.RUnlock()
+	n, err := h.f.WriteAt(p, off)
+	h.there.wrote(off, int64(n))
+	if err != nil {
+		h.there.failed(off + int64(len(p)))
+		h.failed.Store(true)
+		h.lose(off + int64(n))
+	}
+	return n, err
 }
 
 // truncate sets the file size; a resumed upload may not cut existing data
@@ -181,13 +196,23 @@ func (h *WriteHandle) truncate(size int64) error {
 		}
 		defer done()
 	}
-	if err := h.f.Truncate(size); err != nil {
+	if err := h.resize(size); err != nil {
 		h.failed.Store(true)
 		return osError(err)
 	}
 	h.changed.Store(true)
-	h.truncated(size)
 	h.wrote(0)
+	return nil
+}
+
+// resize truncates the file once the writes that run have ended.
+func (h *WriteHandle) resize(size int64) error {
+	h.sizing.Lock()
+	defer h.sizing.Unlock()
+	if err := h.f.Truncate(size); err != nil {
+		return err
+	}
+	h.truncated(size)
 	return nil
 }
 
@@ -292,9 +317,13 @@ func (s *Session) resumed(v *view, h *WriteHandle, own bool) (*WriteHandle, fs.F
 		return nil, nil, osError(err)
 	}
 	h.openSize.Store(fi.Size())
+	h.there.opened(fi.Size())
 	h.opened, h.marked = markOn(h.f)
 	if h.marked || own && !h.truncOpen {
-		h.markDue.Store(0) // the first write makes the mark wrong, or a long resume lost by a crash
+		// The first write makes the mark wrong, or a long resume lost by a
+		// crash. The one in front of it may be about to land.
+		h.markDue.Store(0)
+		h.gapThen = -1
 	}
 	if own {
 		h.id = h.ino // read only by this session
@@ -351,13 +380,16 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
-		h.cutAtLoss()
+		finished := !aborted && !h.Refused() && !h.Failed()
+		if !finished {
+			h.endWhole()
+		}
 		removed := aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
 		// and the file's mark stay as they were.
-		record := h.owned && !removed && (h.reserved || h.written.Load() > 0 || h.changed.Load())
+		record := h.owned && !removed && (h.reserved || h.written.Load() > 0 || h.changed.Load() || h.Failed())
 		if record {
-			h.ended(!aborted && !h.Refused() && !h.Failed())
+			h.ended(finished)
 		}
 		var st fs.FileInfo
 		if !removed {
@@ -622,7 +654,7 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 		return nil, err
 	case own && !identify(fi).matches(now):
 		err = ErrBusy // another upload wrote the file before this one claimed it
-	case h.opened.running() && h.opened.user == s.user && h.opened.fits(now): // nobody has it open: gosftpd was killed
+	case h.opened.running() && (h.opened.user == s.user || replaces) && h.opened.fits(now): // nobody has it open: gosftpd was killed
 		err = h.cutAtGap(now.Size())
 	}
 	if err != nil {

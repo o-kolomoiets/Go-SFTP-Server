@@ -348,7 +348,9 @@ With `own`, the default, a file is a user's own unfinished upload when
 
 Neither counts once the user has uploaded to the name again and that upload
 went to another file (a copy, or a temporary file under `version`): the end
-of the new file does not belong to the old one.
+of the new file does not belong to the old one. Nor does a file count that
+is not whole up to its size: a program that writes here and there, such as
+one on sshfs, may have left gaps in it when its connection broke.
 
 Every other file is refused ("only your own unfinished uploads can be
 resumed"). Users are told apart by their names: where one key works under
@@ -364,13 +366,19 @@ The mark is the extended attribute `user.gosftpd.unfinished`:
   When gosftpd is killed or the power fails, an upload that had not run for
   10 seconds stays unmarked and has to be sent again.
 - Clients can neither see nor set it. On the host, `getfattr -d FILE` shows
-  it: the size at which the upload ended, or when a running one was last
-  marked, and the user. Whoever may write to the file can change it.
+  it: the size at which the upload ended, or, for one that still runs, when
+  it was last marked and the size the file had before it, and then the user.
+  Whoever may write to the file can change it.
 
-A killed gosftpd can leave a gap near the end of a file, because the writes
-of an upload run in parallel. The first resume then cuts the file in front
-of the gap and is refused ("the end of this unfinished upload was damaged
-and is cut off now; resume it again"); the next one goes on from there.
+A resume goes on from the size of the file, so the file has to be whole up to
+there. The writes of an upload run in parallel, and when one fails, a later
+one may have reached the file: gosftpd then cuts the file where the first
+byte is missing. When gosftpd was killed, nobody could do that. The first
+resume then cuts the file in front of the gap and is refused ("the end of
+this unfinished upload was damaged and is cut off now; resume it again");
+the next one goes on from there. What the file had before that upload is
+never cut. What a crash can leave all the same is in
+[operations.md](operations.md#stop-restart-and-interrupted-uploads).
 
 `append-only` is for users who add to the end of a file day after day, such
 as a log.
@@ -402,14 +410,16 @@ then of the opened file, and again after each MiB the uploads on that
 filesystem write together. A write or truncation that grows a file by a MiB
 or more at once (far past its end) is checked at once, against the limit
 plus the growth: the file needs that room in the end. Once a check finds
-too little, every write there is checked until one finds enough again. An upload that finds too little has every further write refused in
-the same way; a file written in place is cut where its first refused write
-began, so a resume continues without a gap. A write that fails, on a full
-disk or with an I/O error, ends an upload in the same way, with
-`result = "error"`. The uploads together take about
-a MiB below the limit, plus the writes under way at that moment. The count is
-kept per filesystem as the kernel names it (by device number): Btrfs
-subvolumes and ZFS datasets of one pool each have their own MiB.
+too little, every write there is checked until one finds enough again. An
+upload that finds too little has every further write refused in the same
+way; a file written in place is cut where the first byte is missing, so a
+resume continues without a gap. A write that fails, on a full disk or with
+an I/O error, ends an upload in the same way, with `result = "error"`, but
+the client can still write to the part of the file that is there. The
+uploads together take about a MiB below the limit, plus the writes under way
+at that moment. The count is kept per filesystem as the kernel names it (by
+device number): Btrfs subvolumes and ZFS datasets of one pool each have
+their own MiB.
 
 ## Users
 

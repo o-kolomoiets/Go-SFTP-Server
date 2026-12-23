@@ -41,18 +41,20 @@ const (
 // file: once somebody else has written to it, as a program on the host may,
 // it is the user's piece no more. The attribute's value is "1048576 alice"
 // for an upload that ended with so many bytes in the file, and
-// "2026-12-23T08:00:00Z alice" for one that was still running then.
+// "2026-12-23T08:00:00Z+1048576 alice" for one that was still running then
+// and found so many bytes in the file when it began.
 type mark struct {
 	user string
 	size int64     // of the file when the upload ended; -1 while it runs
 	at   time.Time // the file's modification time when a running upload set the mark
+	from int64     // the size of the file that a running upload did not write
 }
 
 func (m mark) running() bool { return m.user != "" && m.size < 0 }
 
 func (m mark) String() string {
 	if m.running() {
-		return m.at.UTC().Format(time.RFC3339) + " " + m.user
+		return m.at.UTC().Format(time.RFC3339) + "+" + strconv.FormatInt(m.from, 10) + " " + m.user
 	}
 	return strconv.FormatInt(m.size, 10) + " " + m.user
 }
@@ -64,8 +66,10 @@ func parseMark(value string) mark {
 	if size, err := strconv.ParseInt(state, 10, 64); err == nil && size >= 0 {
 		return mark{user: user, size: size}
 	}
-	if at, err := time.Parse(time.RFC3339, state); err == nil {
-		return mark{user: user, size: -1, at: at}
+	when, start, _ := strings.Cut(state, "+")
+	at, err := time.Parse(time.RFC3339, when)
+	if from, err2 := strconv.ParseInt(start, 10, 64); err == nil && err2 == nil && from >= 0 {
+		return mark{user: user, size: -1, at: at, from: from}
 	}
 	return mark{}
 }
@@ -77,7 +81,7 @@ func (m mark) fits(fi fs.FileInfo) bool {
 	if !m.running() {
 		return m.size == fi.Size()
 	}
-	return fi.ModTime().Sub(m.at).Abs() <= markFits
+	return fi.Size() >= m.from && fi.ModTime().Sub(m.at).Abs() <= markFits
 }
 
 // markOn returns the mark of f, and whether f has one at all.
@@ -110,9 +114,26 @@ func (h *WriteHandle) wrote(n int) {
 			h.markDue.Store(markNever)
 		}
 	default:
-		if fi, err := h.f.Stat(); err == nil {
-			h.mark(mark{user: h.s.user, size: -1, at: fi.ModTime()})
-		}
+		h.markRunning()
+	}
+}
+
+// markRunning marks the file of an upload that is still running; h.marking
+// is held. When its first gap is where it was the last time, no write is
+// about to fill it: the client writes here and there. Nobody may append to
+// what a crash leaves of that, which would also cut it at one of its gaps.
+func (h *WriteHandle) markRunning() {
+	size, whole, _ := h.there.ends()
+	gap := int64(-1)
+	if whole < size {
+		gap = whole
+	}
+	stuck := gap >= 0 && gap == h.gapThen
+	h.gapThen = gap
+	if stuck {
+		h.unmark()
+	} else if fi, err := h.f.Stat(); err == nil {
+		h.mark(mark{user: h.s.user, size: -1, at: fi.ModTime(), from: h.openSize.Load()})
 	}
 }
 
@@ -124,7 +145,7 @@ func (h *WriteHandle) ended(finished bool) {
 	h.markDue.Store(markNever)
 	h.marking.Lock() // a write may be setting the mark
 	defer h.marking.Unlock()
-	if finished || h.passed.Load() {
+	if finished || h.broken.Load() {
 		h.unmark()
 	} else if fi, err := h.f.Stat(); err == nil {
 		h.mark(mark{user: h.s.user, size: fi.Size()})
@@ -179,29 +200,30 @@ func (s *Session) passOver(v *view, rel string) {
 	s.uploadedAgain(v, rel, true)
 }
 
-// maxSpread is more than the writes of one upload can leave above a missing
-// one: they run in parallel, up to a few MiB apart. Only a client that
-// writes here and there leaves more (sshfs).
-const maxSpread = 64 << 20
+// maxSpread is more than the writes of one upload leave above a missing one:
+// a few run at a time, of up to 256 KiB each.
+const maxSpread = 16 << 20
+
+// gapRange is how far back from the end of a file a crash can have left a
+// gap. One further back is part of the file, and so is one that the upload
+// found there.
+const gapRange = 64 << 20
 
 // gapMargin is what is cut off in front of a gap that a file system found:
 // it finds whole blocks only, and the block before may be written in part.
 const gapMargin = 1 << 20
 
 // lose notes that the bytes from off on did not get into the file, though
-// the client sent them: the upload takes no more writes, and its file ends
-// there once it is closed.
+// the client sent them.
 func (h *WriteHandle) lose(off int64) {
 	if off >= 0 {
 		storeMin(&h.lost, off)
 	}
 }
 
-// lostBy returns why the upload takes no more writes, or nil.
+// lostBy returns why bytes are missing in the file.
 func (h *WriteHandle) lostBy() error {
 	switch {
-	case h.lost.Load() == math.MaxInt64:
-		return nil
 	case h.noSpace.Load():
 		return ErrNoSpace
 	case h.immutable.Load():
@@ -210,40 +232,45 @@ func (h *WriteHandle) lostBy() error {
 	return errWriteFailed
 }
 
-// cutAtLoss ends a file kept in place where the first write that did not get
-// into it began: writes running at the same time may have landed above it,
-// and a resume from the file's size would keep the gap. Only bytes this
-// upload wrote are cut. A file that keeps its gap cannot be continued.
-func (h *WriteHandle) cutAtLoss() {
-	off := h.lost.Load()
-	if off < h.openSize.Load() || off == math.MaxInt64 {
-		return
-	}
+// endWhole ends the file of an upload that did not end well where its first
+// gap begins, so that a resume from its size goes on where bytes are
+// missing: writes that ran at the same time as one that did not get into
+// the file may have landed above it. Nothing in front of the gap is cut,
+// and nothing at all unless the gap is a lost write's and little lies above
+// it: a client that writes here and there, such as a program on sshfs, may
+// have meant to fill it later. Nobody may continue a file that keeps its
+// gap, nor one in which bytes were not replaced as the client asked, or
+// that somebody else changed meanwhile.
+func (h *WriteHandle) endWhole() {
+	size, whole, last := h.there.ends()
+	lost := h.lost.Load()
 	fi, err := h.f.Stat()
-	if err == nil && fi.Size() <= off {
+	switch {
+	case err != nil || fi.Size() < size || fi.Size() > max(size, last) || lost < whole:
+	case fi.Size() == whole:
+		return
+	case lost != math.MaxInt64 && last-whole <= maxSpread && h.f.Truncate(whole) == nil:
 		return
 	}
-	if err != nil || fi.Size()-off > maxSpread || h.f.Truncate(off) != nil {
-		h.passed.Store(true)
-	}
+	h.broken.Store(true)
 }
 
 // cutAtGap ends the piece of an upload that a crash or a power cut stopped
-// in front of a gap: nobody could cut it then, as cutAtLoss does. It returns
-// ErrCutBack if there was a gap: the client asked for the file's size
-// before, and has to ask again. A gap further back than maxSpread is part of
-// the file (zeros are a gap on some file systems).
+// in front of a gap: nobody could do it then, as endWhole does. What the
+// file had when that upload began stays. It returns ErrCutBack if there was
+// a gap: the client asked for the file's size before, and has to ask again.
 func (h *WriteHandle) cutAtGap(size int64) error {
-	gap, ok := firstGap(h.f, max(size-maxSpread, 0))
+	from := h.opened.from
+	gap, ok := firstGap(h.f, from, max(size-gapRange, from))
 	if !ok || gap >= size {
 		return nil
 	}
-	keep := max(gap-gapMargin, 0)
+	keep := max(gap-gapMargin, from)
 	if err := h.f.Truncate(keep); err != nil {
 		return osError(err)
 	}
 	h.marking.Lock()
 	defer h.marking.Unlock()
-	h.mark(mark{user: h.s.user, size: keep})
+	h.mark(mark{user: h.opened.user, size: keep})
 	return ErrCutBack
 }

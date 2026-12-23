@@ -208,11 +208,15 @@ func satAdd(a, b int64) int64 {
 }
 
 // truncated records a truncation of the file to size: the bytes above it
-// are the upload's from now on, and may be cut, and growing the file past
-// it again is checked.
+// are the upload's from now on, growing the file past it again is checked,
+// and bytes missing above it are no part of the file any more.
 func (h *WriteHandle) truncated(size int64) {
+	h.there.cut(size)
 	storeMin(&h.openSize, size)
 	storeMin(&h.end, size)
+	if size <= h.lost.Load() {
+		h.lost.Store(math.MaxInt64)
+	}
 }
 
 // storeMax raises a to v, if v is higher.

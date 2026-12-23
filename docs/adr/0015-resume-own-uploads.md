@@ -24,7 +24,8 @@ A file is a user's own unfinished upload when one of these holds:
 
 1. **It is marked as theirs.** An upload that does not end well (its
    connection broke, the server stopped, a write was refused or failed)
-   marks its file. There is no time limit, and the mark outlives a restart.
+   marks its file, unless bytes are missing in the middle of it (see "No
+   gaps"). There is no time limit, and the mark outlives a restart.
 2. **The user's entry in memory still holds** (ADR 0010): they uploaded the
    file within `OwnTTL` (1 h) and nobody has changed it since. A client that
    cancels an upload closes the file like one that has sent everything, so a
@@ -56,8 +57,9 @@ take the refusal for an upload.
 
 The extended attribute `user.gosftpd.unfinished` holds how the upload left
 the file, and the user's name: `1048576 alice` for one that ended with so
-many bytes in the file, `2026-12-23T08:00:00Z alice` for one that was last
-marked then and still runs.
+many bytes in the file, `2026-12-23T08:00:00Z+1048576 alice` for one that
+was last marked then, still runs, and found so many bytes in the file when
+it began.
 
 - Only a file that is the user's own gets one: a file the upload created, or
   one that was the user's when it was opened. Overwriting somebody else's
@@ -70,8 +72,9 @@ marked then and still runs.
 - It counts only while the file is as the upload left it, because a program
   on the host may write to the file in place (`cp whole.bin piece.bin` keeps
   the inode and its attributes): the size has to be the same. After a crash
-  nobody knows the last size, so the file's modification time has to be
-  within a minute of the mark.
+  nobody knows the last size, so the file must not be smaller than when the
+  upload began, and its modification time has to be within a minute of the
+  mark.
 - It is removed when an upload of the user to the file ends well, and at
   the first write by another user.
 - It is best effort: an error leaves the file unmarked, and the entry in
@@ -86,19 +89,33 @@ marked then and still runs.
 
 Writes of one upload run in parallel, so some may land above one that did
 not. A resume starts at the file's size and would keep the gap, and the
-finished file would be reported as `ok`.
+finished file would be reported as `ok`. So an upload keeps a record of the
+bytes that are there: those the file had, and those of its writes that
+succeeded.
 
-- After a write that failed, or that the append-only guard refused in part,
-  the upload takes no more writes, and its file is cut where the missing
-  bytes begin, as after a refusal for `min_free_space`.
+- After a write that failed or was refused, writes that reach beyond its
+  beginning are refused. Those in front of it go ahead: they may have been
+  sent before, and a program that writes a file's header last can still do so
+  on a full disk.
+- When such an upload ends, its file is cut where its first gap begins, so
+  that a resume goes on there. What lies in front of the gap is never cut.
+- A file keeps its gap, and nobody may continue it, when it is not certain
+  that only the writes that ran at the same time are cut: no write was lost
+  (the connection of a client broke that writes here and there, such as a
+  program on sshfs), more than 16 MiB lie above the gap, or somebody else
+  changed the file's size meanwhile. Nor may anybody continue a file in which
+  bytes that the client sent again, such as a header, were lost.
 - After a crash nobody could cut the file. The first resume looks for a gap
-  (`SEEK_HOLE`) in the last 64 MiB, more than parallel writes can leave. It
-  cuts the file a MiB in front of the gap, because file systems find only
-  whole blocks, and is refused with "the end of this unfinished upload was
-  damaged and is cut off now; resume it again": the client has already asked
-  for the size and would write from there.
-- A file with more than 64 MiB above the gap was not uploaded from start to
-  end (sshfs writes here and there). It stays as it is.
+  (`SEEK_HOLE`) in the last 64 MiB, and not below the size that the file had
+  when the upload began: gaps there are the file's own, as in a sparse file
+  that was appended to. It cuts the file a MiB in front of the gap, because
+  file systems find only whole blocks, and is refused with "the end of this
+  unfinished upload was damaged and is cut off now; resume it again": the
+  client has already asked for the size and would write from there. Users who
+  may replace the file get the same when they append to somebody else's piece.
+- An upload whose first gap is at the same place at two marks in a row comes
+  from a client that writes here and there. It loses its mark until the gap is
+  filled, so that nobody cuts it, or appends to it, after a crash.
 
 A resumed upload is the user's own again when it is closed, also after an
 hour or a restart: it may then be renamed under the `upload` preset, and
@@ -121,6 +138,12 @@ hooks hear of it (ADR 0010).
   closed file out.
 - **A time limit for marked files.** Nothing gets safer by it: the file is
   the user's piece until somebody else changes it.
+- **Writing down where the gaps are** in the mark, so that a resume cuts a
+  file exactly there after a crash. A mark is up to 10 seconds old, and the
+  gap is in what was written last.
+- **Cutting a file where the first lost write began**, whatever it was. It
+  needs no record of what is there, but one lost header would have emptied a
+  file that had arrived whole.
 - **Marking every upload when it opens.** It would cover short uploads after
   a crash too, for two more system calls and two more metadata updates for
   every small file.
@@ -146,8 +169,28 @@ hooks hear of it (ADR 0010).
 - Tools that copy extended attributes copy the mark. A copy of a piece is
   still a piece.
 - A program on the host that changes a piece without changing its size goes
-  unnoticed after an hour or a restart. The resume can only add to it.
+  unnoticed after an hour or a restart. The resume can only add to it. For a
+  minute after a crash, so does one that makes the piece larger: the resume
+  then looks for a gap in its file.
 - Windows has neither the attribute nor the time of a file's last change:
   there a change by somebody else goes unnoticed within the hour.
-- A power cut can lose more than 64 MiB of what was written last. A gap
-  further back than that goes unnoticed: compare checksums after one.
+- **A crash near the end of an upload can leave a file of the full size with
+  a gap.** OpenSSH then takes it for complete ("destination file same size or
+  larger") and does not resume. Its mark, which still has a time, tells: send
+  the file again, or compare checksums.
+- A gap goes unnoticed when a power cut lost more than 64 MiB of what was
+  written last, when the missing write was smaller than a block of the file
+  system (usually 4 KiB, on ZFS 128 KiB or more), and on a file system that
+  cannot tell where gaps are. Compare checksums after a power cut.
+- Users who may replace files can continue a piece that is not looked at: one
+  that has no mark, because its upload ran for less than 10 seconds, or with a
+  client that opens it without APPEND (`curl -C -`, sshfs). So can everyone
+  under `append-only` with the pieces of others. The gap a crash left there
+  stays, as before.
+- An upload that writes over an old file in place and breaks off leaves the
+  new bytes in front of the old file's end. A resume appends to that end.
+  OpenSSH's `sftp` empties the file first, and `scp` once it has sent
+  everything.
+- A network file system may report a failed write only when the file is
+  closed. The file has its mark by then, so it can be continued once the
+  entry in memory, which knows better, has ended.
