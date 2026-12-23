@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
-	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
 // previewFS is the file system as serve finds it when it computes the
@@ -29,13 +28,10 @@ func newPreviewFS(fsys FS, c *config.Config) FS {
 	p := previewFS{FS: fsys, created: map[string]uint64{}}
 	for _, name := range sortedKeys(c.Mounts) {
 		m := c.Mounts[name]
-		if !m.Create {
+		if !m.Create || slices.Contains(c.Unavailable, name) {
 			continue
 		}
-		dir := filepath.Clean(m.Path)
-		if filepath.Base(dir) == vfs.UserPlaceholder {
-			dir = filepath.Dir(dir)
-		}
+		dir, _ := mountDir(m)
 		existing, missing, ok := p.lookup(dir)
 		if !ok || missing == "" {
 			continue

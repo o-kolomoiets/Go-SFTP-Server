@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"io/fs"
 	"slices"
 	"testing"
 
@@ -59,5 +60,90 @@ func TestPreviewFS(t *testing.T) {
 		if _, err := pfs.Stat(native(path)); err == nil {
 			t.Errorf("Stat(%s) found a directory that serve does not create", path)
 		}
+	}
+}
+
+// silentFS is a file system with a directory whose disk does not answer:
+// who looks at it, or below it, would wait for ever.
+type silentFS struct {
+	FS
+	t   *testing.T
+	dir string
+}
+
+func (f silentFS) look(path string) error {
+	if beneath(path, f.dir) {
+		f.t.Errorf("%s is looked at", path)
+		return fs.ErrInvalid
+	}
+	return nil
+}
+
+func (f silentFS) Lstat(path string) (Info, error) {
+	if err := f.look(path); err != nil {
+		return Info{}, err
+	}
+	return f.FS.Lstat(path)
+}
+
+func (f silentFS) Stat(path string) (Info, error) {
+	if err := f.look(path); err != nil {
+		return Info{}, err
+	}
+	return f.FS.Stat(path)
+}
+
+func (f silentFS) ReadDir(path string) ([]string, error) {
+	if err := f.look(path); err != nil {
+		return nil, err
+	}
+	return f.FS.ReadDir(path)
+}
+
+func (f silentFS) EvalSymlinks(path string) (string, error) {
+	if err := f.look(path); err != nil {
+		return "", err
+	}
+	return f.FS.EvalSymlinks(path)
+}
+
+// TestUnavailableNotLookedAt: the directory of an unavailable mount is not
+// looked at, wherever it lies, since its disk may not answer. It counts as
+// an entry that is not gosftpd's.
+func TestUnavailableNotLookedAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mount string // the mount's path
+		rules       []string
+		warnings    []string
+	}{
+		{
+			"next to the configuration", "/etc/gosftpd/nas",
+			[]string{"file /etc/gosftpd/config.toml " + rfile, "dir /var/log/gosftpd " + waudit},
+			[]string{"configuration: Landlock covers only the file config.toml in /etc/gosftpd, which holds nas" + shared},
+		},
+		{
+			"next to the audit log", "/var/log/gosftpd/nas",
+			[]string{"dir /etc/gosftpd " + ro, "file /var/log/gosftpd/audit.jsonl " + wfile},
+			[]string{"audit.output: Landlock covers only the file audit.jsonl in /var/log/gosftpd, which holds nas: " + rotWarn},
+		},
+		{
+			"next to rotated logs, with a copy's name", "/var/log/gosftpd/old/audit.jsonl.2",
+			[]string{"dir /etc/gosftpd " + ro, "file /var/log/gosftpd/audit.jsonl " + wfile},
+			[]string{"audit.output: Landlock covers only the file audit.jsonl in /var/log/gosftpd, which holds old: " + rotWarn},
+		},
+		{"elsewhere", "/mnt/nas", []string{"dir /etc/gosftpd " + ro, "dir /var/log/gosftpd " + waudit}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMemFS(t).files("/etc/gosftpd/config.toml", "/var/log/gosftpd/audit.jsonl", "/var/log/gosftpd/old/audit.jsonl.1").dirs(tc.mount)
+			c := config.Default()
+			c.File, c.Files = native("/etc/gosftpd/config.toml"), []string{native("/etc/gosftpd/config.toml")}
+			c.Audit.Output = native("/var/log/gosftpd/audit.jsonl")
+			c.AddMount("nas", native(tc.mount+"/{user}")).Create = true
+			c.Unavailable = []string{"nas"}
+			fsys := silentFS{m, t, native(tc.mount)}
+			checkPlan(t, compute(t, Input{Config: c, FS: newPreviewFS(fsys, c), ProcSelfFD: -1}), tc.rules, tc.warnings...)
+		})
 	}
 }
