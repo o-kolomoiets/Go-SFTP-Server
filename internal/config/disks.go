@@ -23,6 +23,9 @@ type Disks struct {
 	// Look looks at a directory; nil for what the checks of a mount do
 	// (tests replace it).
 	Look func(dir string)
+	// Recovered, if set, gets the value of a panic in a look, which then
+	// counts as an answer. Without it a panic ends the process.
+	Recovered func(v any)
 
 	mu   sync.Mutex
 	dirs map[string]*looks
@@ -124,22 +127,38 @@ func (d *Disks) ask(path string) question {
 		look = lookAt
 	}
 	go func() {
+		defer d.contain()
+		defer d.looked(dir, l, q)
 		look(dir)
-		took := time.Since(q.since)
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		close(q.answer)
-		l.open--
-		if q.answer == l.last.answer { // else another one says how it is now
-			if l.late = 0; took >= d.Patience {
-				l.late = took
-			}
-		}
-		if l.open == 0 && l.late == 0 {
-			delete(d.dirs, dir)
-		}
 	}()
 	return q
+}
+
+// contain is to be deferred by a look (ADR 0016).
+func (d *Disks) contain() {
+	if d.Recovered == nil {
+		return
+	}
+	if v := recover(); v != nil {
+		d.Recovered(v)
+	}
+}
+
+// looked notes that the look q at dir has returned.
+func (d *Disks) looked(dir string, l *looks, q question) {
+	took := time.Since(q.since)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	close(q.answer)
+	l.open--
+	if q.answer == l.last.answer { // else another one says how it is now
+		if l.late = 0; took >= d.Patience {
+			l.late = took
+		}
+	}
+	if l.open == 0 && l.late == 0 {
+		delete(d.dirs, dir)
+	}
 }
 
 // waits reports whether the newest look has not returned.

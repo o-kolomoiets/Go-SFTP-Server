@@ -369,16 +369,23 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if was := r.pprof.Swap(c.Metrics.Pprof); r.metrics != nil && was != c.Metrics.Pprof {
 		r.log.InfoContext(ctx, "pprof changed", "enabled", c.Metrics.Pprof)
 	}
-	r.replaced = nil
-	for _, t := range replaced {
-		_ = t.Close()
-	}
+	r.closeReplaced()
 	hostKeys.logChanges(ctx, r.log, oldKeys)
 	select {
 	case r.reloaded <- struct{}{}:
 	default:
 	}
 	return restart, disconnected, "", nil
+}
+
+// closeReplaced drops the references to the tables before the current one;
+// r.mu must be held.
+func (r *running) closeReplaced() {
+	for len(r.replaced) > 0 {
+		t := r.replaced[0]
+		r.replaced = r.replaced[1:]
+		_ = t.Close()
+	}
 }
 
 // awaitDisks reloads once more when a disk that did not answer does: the
@@ -488,9 +495,8 @@ func (r *running) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.mounts != nil {
-		for _, t := range append(r.replaced, r.mounts) {
-			_ = t.Close()
-		}
-		r.mounts, r.replaced = nil, nil
+		r.closeReplaced()
+		_ = r.mounts.Close()
+		r.mounts = nil
 	}
 }

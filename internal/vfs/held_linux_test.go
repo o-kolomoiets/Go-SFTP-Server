@@ -51,3 +51,38 @@ func TestHeldDirMismatch(t *testing.T) {
 		t.Errorf("Open = %v", err)
 	}
 }
+
+// A reload that panics closes the directories it opened before. Not
+// parallel: it replaces openHeld.
+func TestReloadPanicClosesMounts(t *testing.T) {
+	t1, base := reloadFixture(t)
+	defer t1.Close()
+	orig := openHeld
+	defer func() { openHeld = orig }()
+	first, second := filepath.Join(base, "moved"), filepath.Join(base, "new")
+	if err := os.Mkdir(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	openHeld = func(root *os.Root) (*os.File, error) {
+		if root.Name() == second {
+			panic("test")
+		}
+		return orig(root)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("nothing panicked")
+			}
+		}()
+		_, _, _ = t1.Reload([]MountSpec{
+			spec("a", filepath.Join(base, "keep"), ConflictRename), spec("b", first, ConflictRename), spec("c", second, ConflictRename),
+		}, Options{})
+	}()
+	if len(t1.dirs) != 2 || t1.dirs[first] != nil {
+		t.Errorf("open directories: %v", t1.dirs)
+	}
+	if n := t1.dirs[filepath.Join(base, "keep")].refs; n != 1 {
+		t.Errorf("keep has %d references, want 1", n)
+	}
+}

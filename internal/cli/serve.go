@@ -635,6 +635,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	if !injected {
 		disks = &config.Disks{Patience: diskPatience}
 	}
+	disks.Recovered = func(v any) { metrics.Recovered(log, v, taskPanicked) }
 	r := &running{
 		flags: flags, opts: o, getenv: getenv, log: log, level: level, out: out, al: al, srv: srv,
 		metrics: metrics, hooks: dispatcher, c: c, mounts: mounts, tables: []*vfs.Table{mounts}, keys: keyFiles,

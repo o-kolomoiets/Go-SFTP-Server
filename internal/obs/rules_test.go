@@ -142,7 +142,6 @@ func TestGoroutinesContainPanics(t *testing.T) {
 	t.Parallel()
 	// What cannot panic, by the function that starts it.
 	except := map[string]string{
-		"internal/config ask":   "asks the system about a directory, with stat and statfs",
 		"internal/sftpd settle": "wakes what waits for an answer",
 		"internal/server Serve": "closes the listener",
 	}
@@ -209,7 +208,8 @@ var harmless = regexp.MustCompile(`^(` + strings.Join([]string{
 
 // contained reports whether no panic gets out of the function run: before
 // anything that could panic it defers Contain, or what recovers for the methods
-// of a session, or it does nothing but call such functions.
+// of a session or for a look at a disk, or it does nothing but call such
+// functions.
 func (s *source) contained(run ast.Expr, depth int) bool {
 	body := s.body(run)
 	if body == nil || depth > 3 {
@@ -222,7 +222,7 @@ func (s *source) contained(run ast.Expr, depth int) bool {
 		switch st := st.(type) {
 		case *ast.DeferStmt:
 			sel, ok := st.Call.Fun.(*ast.SelectorExpr)
-			return ok && slices.Contains([]string{"Contain", "guard", "end"}, sel.Sel.Name)
+			return ok && slices.Contains([]string{"Contain", "contain", "guard", "end"}, sel.Sel.Name)
 		case *ast.ExprStmt:
 			if call, ok := st.X.(*ast.CallExpr); ok && s.contained(call.Fun, depth+1) {
 				continue

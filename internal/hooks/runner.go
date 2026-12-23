@@ -71,13 +71,11 @@ func newRunner(d *Dispatcher, s *Spec) *runner {
 func (r *runner) startWorkers(n int) {
 	for r.workers < n {
 		r.workers++
-		r.d.wg.Add(1)
-		go r.work()
+		r.d.wg.Go(r.work)
 	}
 }
 
 func (r *runner) work() {
-	defer r.d.wg.Done()
 	defer r.d.metrics.Contain(r.d.log, "internal error in a worker of a hook, which ends; the server goes on", nil)
 	for {
 		it, ok := r.next()
@@ -282,28 +280,32 @@ func (r *runner) update(s *Spec) {
 	r.spec.Store(s)
 	// A smaller queue refuses new events until it is below its size; it
 	// drops none that wait.
-	kept := r.queue[:0]
+	kept := make([]*item, 0, len(r.queue))
 	var bytes int64
-	dropped := 0
 	for _, it := range r.queue {
 		if s.matchesEvent(it.ev) {
 			kept = append(kept, it)
 			bytes += it.size
-			continue
 		}
-		dropped++
 	}
-	clear(r.queue[len(kept):])
+	dropped := len(r.queue) - len(kept)
 	r.queue, r.bytes = kept, bytes
+	r.startWorkers(s.Concurrency)
+	r.signalChange()
 	for range dropped {
 		r.count(resultDropped)
 	}
 	if dropped > 0 {
 		r.d.log.Warn("hook changed: pending events dropped", "hook", r.name, "dropped", dropped)
 	}
-	r.startWorkers(s.Concurrency)
-	close(r.changed)
+}
+
+// signalChange wakes the workers, also those that wait through a delay;
+// r.mu is held.
+func (r *runner) signalChange() {
+	before := r.changed
 	r.changed = make(chan struct{})
+	close(before)
 	r.cond.Broadcast()
 }
 
@@ -317,20 +319,18 @@ func (r *runner) remove() {
 	defer r.mu.Unlock()
 	r.removed = true
 	close(r.gone)
-	r.warnDropsLocked(r.spec.Load())
-	if n := len(r.queue); n > 0 {
-		for range n {
-			r.count(resultDropped)
-		}
-		r.d.log.Warn("hook removed: pending events dropped", "hook", r.name, "dropped", n)
-	}
-	clear(r.queue)
+	dropped := len(r.queue)
 	r.queue, r.bytes = nil, 0
-	close(r.changed)
-	r.changed = make(chan struct{})
-	r.cond.Broadcast()
+	r.signalChange()
 	if r.workers == 0 {
 		r.d.untrack(r)
+	}
+	r.warnDropsLocked(r.spec.Load())
+	for range dropped {
+		r.count(resultDropped)
+	}
+	if dropped > 0 {
+		r.d.log.Warn("hook removed: pending events dropped", "hook", r.name, "dropped", dropped)
 	}
 }
 

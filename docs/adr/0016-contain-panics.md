@@ -27,7 +27,7 @@ else goes on, and the panic is reported.
 | A background task: removing old temporary files, checking a failed audit log, watching host certificates | This run of the task |
 | A request to the admin listener | The request, with status 500 |
 | Accepting a connection | Nothing: the server tries again, as after any error of the listener. |
-| The loop of a hook's worker or of the admin listener, between two events or requests: a few lines that do nothing else | The worker or the admin listener, until a restart |
+| The loop of a hook's worker, of the admin listener or of the reloads, between two events, requests or signals: a few lines that do nothing else | The worker, the admin listener or the reloads, until a restart |
 
 ### How a session ends
 

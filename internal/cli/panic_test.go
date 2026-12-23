@@ -270,6 +270,38 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 	}
 }
 
+// Looking at a disk may panic too: that counts as an answer, and the reload
+// goes on.
+func TestReloadDiskPanic(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "share"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "gosftpd.toml"), `config_version = 1
+[server]
+listen = ["127.0.0.1:0"]
+host_keys = ["host_key"]
+host_key_auto_generate = true
+[mounts.share]
+path = "`+filepath.ToSlash(filepath.Join(dir, "share"))+`"
+[users.alice]
+authorized_keys = ["`+authorizedKey(newSigner(t))+`"]
+access = { share = "full" }
+`)
+	disks := &config.Disks{Patience: diskPatience, Look: func(string) { panic("test") }}
+	ts := startRunWith(t, func(ctx context.Context) context.Context { return context.WithValue(ctx, disksKey{}, disks) },
+		"serve", "--allow-root", "--config", filepath.Join(dir, "gosftpd.toml"))
+	ts.panics = true
+	if ev := ts.reload(t, ts.stdout.String); ev["result"] != "ok" {
+		t.Errorf("server.reload = %v", ev)
+	}
+	if log := ts.stderr.String(); strings.Count(log, taskPanicked+`" panic=test`) != 1 || strings.Contains(log, "does not answer") {
+		t.Errorf("want one report of the panic, and no silent disk:\n%s", log)
+	}
+}
+
 // panicWriter fails at the first write, panics at the second and works then.
 type panicWriter struct {
 	lockedBuffer

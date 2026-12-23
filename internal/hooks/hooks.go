@@ -243,11 +243,12 @@ func (d *Dispatcher) Update(specs []Spec) {
 	if d.closed {
 		return
 	}
+	before := d.runners
 	next := make(map[string]*runner, len(specs))
 	set := make([]*runner, 0, len(specs))
 	for i := range specs {
 		s := specs[i] // a copy the runner owns
-		r, ok := d.runners[s.Name]
+		r, ok := before[s.Name]
 		if ok && r.kind == s.Kind() {
 			r.update(&s)
 		} else {
@@ -256,13 +257,13 @@ func (d *Dispatcher) Update(specs []Spec) {
 		next[s.Name] = r
 		set = append(set, r)
 	}
-	for name, r := range d.runners {
-		if next[name] != r {
-			r.remove()
-		}
-	}
 	d.runners = next
 	d.set.Store(&set)
+	for name, r := range before {
+		if next[name] != r {
+			defer r.remove() // each of them, should one panic
+		}
+	}
 }
 
 // Close stops taking events, skips pending delays and lets the hooks
