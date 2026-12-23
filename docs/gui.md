@@ -255,7 +255,9 @@ of it is there.) The person can go on in two ways:
   - keep both: the whole file arrives next to the piece, as `film (1).mov`.
     Delete the piece;
   - refuse the upload: delete the piece first, or the new upload is refused;
-  - replace the old file: the whole file takes the place of the piece;
+  - replace the old file: the whole file takes the place of the piece. Not
+    for people who may only upload, who cannot replace a file: they are
+    refused until you delete the piece;
   - replace it and keep a version: the same, and the piece goes to
     `.versions`. When you had a file of that name, it is still there and
     there is no piece.
@@ -497,7 +499,9 @@ key, which people's programs will warn about.
 - **"The disk of the folder … does not answer"**, a warning under
   **Activity**: the folder is on a network drive whose server is gone, or on
   a disk that fails. The other folders stay shared, and what you change
-  applies as always. People can use the folder again once its disk answers.
+  applies as always. People can use the folder again once its disk answers:
+  gosftpd then looks at it by itself, and the warning goes away. **Stop
+  sharing** can take longer meanwhile.
 - **"gosftpd does not answer"** after a change: it is saved, but gosftpd did
   not say within 20 seconds that it uses it. **Stop now**, then **Start
   sharing**, applies it.

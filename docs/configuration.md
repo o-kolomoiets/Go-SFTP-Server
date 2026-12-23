@@ -995,10 +995,11 @@ gives that user no keys (so deleting the file, or linking it to `/dev/null`,
 revokes them), and a mount that fails its checks (a disk that is not
 mounted with `require_mountpoint`, a missing directory, a missing `--dir`)
 is unavailable until the next reload. A mount whose disk does not answer
-stays as it was ([A disk that does not
-answer](operations.md#a-disk-that-does-not-answer)). Only a pipe, such as that of
-`--authorized-keys <(...)`, which can be read once, keeps the keys read
-from it before. Likewise a missing or unsafe `auth.trusted_user_ca_keys_file`
+stays as it was, or is left out when it is new, and gosftpd reloads once
+more by itself when the disk answers ([A disk that does not
+answer](operations.md#a-disk-that-does-not-answer)). Only a pipe, such as
+that of `--authorized-keys <(...)`, which can be read once, keeps the keys
+read from it before. Likewise a missing or unsafe `auth.trusted_user_ca_keys_file`
 trusts no CA. The revocation list is the exception: a
 `revoked_keys_file` that cannot be read or parsed fails the reload, since
 reading less of it would un-revoke keys.

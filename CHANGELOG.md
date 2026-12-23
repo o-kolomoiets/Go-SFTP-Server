@@ -196,11 +196,16 @@ RSA host key, a monitor that keeps connections open, or a script that runs
   gone, held up a reload, a start and a stop for as long as the disk was
   silent: a user you had disabled stayed connected, and only SIGKILL ended
   gosftpd. Now a reload gives the disks 5 seconds, leaves such a mount as it
-  is and applies everything else; a new mount on such a disk is left out and
-  served once the disk answers. A stop goes on without the connections that
-  the disk holds up, 2 seconds after it closed them. A start and `gosftpd
-  config validate --check-fs` fail after 30 seconds and name the mount
+  is, or out if it is new, and applies everything else; when the disk
+  answers, gosftpd reads its configuration again by itself (`server.reload`
+  with `trigger` `disk` in the audit log). A stop goes on without the
+  connections that the disk holds up, but waits for a slow one that still
+  stores uploads. A start and `gosftpd config validate --check-fs` fail after
+  30 seconds and name the mount
   ([docs/operations.md](docs/operations.md#a-disk-that-does-not-answer)).
+- SIGTERM and SIGHUP could be held up, for as long as a disk took to answer
+  one of gosftpd's calls: with uploads on a slow disk, about one signal in
+  seven.
 - `gosftpd_mounts_unavailable` did not count a mount that a reload had to
   leave out because its directory, though it passed the checks, could not be
   opened.

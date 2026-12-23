@@ -86,23 +86,52 @@ reload in progress.
 
 - So before a reload touches a mount it asks all mount directories at once,
   each in a goroutine of its own, and waits at most 5 seconds for them
-  together. The time counts from when a disk was first asked: while it stays
-  silent, later reloads do not wait for it again, and it has one goroutine,
-  not one per reload.
+  together. The time counts from when a disk was asked: a reload that comes
+  meanwhile does not ask it again.
+- One that is known to be silent is asked again, as another disk may be
+  mounted there by now or the old one detached, but gets a fifth of the time;
+  at most 32 such questions wait at a time, each holds a thread. One that did
+  answer, but later than that, gets twice the time it took, 15 seconds at
+  most: otherwise every look at a disk that needs 6 seconds failed, and
+  every answer caused another look.
 - A silent mount whose directory the running table has open keeps it, and
   gets its new options: a permission taken away must not wait for the disk.
   One that is not open is unavailable. Neither its checks nor the open are
-  tried. gosftpd reloads once more when the disk of a mount it left out
-  answers; nobody else would tell it.
+  tried, nor anything else that would look through the open directory: that
+  may be a disk detached with `umount -l`, which never answers.
+- Under Landlock a silent mount keeps the rights it has: whether the ruleset
+  covers more can only be seen on the disk.
+- gosftpd reloads by itself when a silent disk answers, for a mount that it
+  left out and for one that it kept: neither was looked at, and nobody else
+  would tell it. The event of such a reload has `trigger` `disk`, so that
+  who waits for the result of a SIGHUP does not take this one for it.
 - "Trusted files outside mounts" compares a silent mount by its path alone,
   without following links or bind mounts. Refusing the reload would keep the
   old configuration, and with it the logins it was to revoke.
 - A start and `config validate --check-fs` wait 30 seconds, then fail: a
   network disk may still be coming up, and at a start there is nothing
   running to protect.
-- A stop goes on 2 seconds after it closed the connections, without those a
-  disk holds up: they have no `session.end`. Waiting for them left the end to
-  systemd's SIGKILL, and then `server.stop` was missing too.
+- gosftpd's own files (configuration, keys, audit log) are read without such
+  a question: it cannot go on without them. A reload that waits for one
+  holds up all later ones.
+
+**The stop** has to end while a disk does not answer, and must not cut what
+a slow one still stores (added 2026-12-23, review findings).
+
+- It waits 6 seconds for a reload in progress, then goes on without it.
+  Logins are refused from the signal on, not from the end of that wait.
+- Once it has closed the connections, it waits until what they were doing
+  has ended: over a network `close` writes back everything that has arrived,
+  and a client that sent the last byte takes the upload for done. It asks
+  the disks every 5 seconds meanwhile, and goes on without the connections
+  that are left, which have no `session.end`, after a minute, or once a disk
+  is silent and no upload is being closed on one that answers. A fixed limit
+  of 2 seconds cut uploads that had arrived completely; none at all left the
+  end to systemd's SIGKILL, and then `server.stop` was missing too.
+- The main thread belongs to `main`, which waits for no disk once gosftpd
+  serves. The kernel gives SIGTERM and SIGHUP to the main thread first, and
+  while that waits inside a call to a disk, no other thread takes them: with
+  uploads on a slow disk, one signal in seven came only after its answer.
 
 A request of a client on such a disk is not given up: it holds its
 goroutine, and the connection its place in the limits, until the disk
@@ -139,7 +168,7 @@ answers. A time limit on every request would cut slow disks that work.
    the old table.
 4. Audit `server.reload` with `result`, `duration_ms`, and `reason`
    (`config`, `mounts`, `audit_output`) or `restart_required` and
-   `disconnected`. The error text goes only to the operational log: it can
+   `disconnected`, and `trigger` when no SIGHUP caused it. The error text goes only to the operational log: it can
    name host paths, which the audit log never does.
 
 Everything that can fail happens in step 2, and nothing in step 2 changes

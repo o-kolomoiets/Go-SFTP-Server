@@ -368,7 +368,8 @@ Otherwise the environment could:
     it was moved, deleted or replaced by another one at the same path. The
     window compares the directory it finds with the one gosftpd opened, and
     has it reload when they differ, also when a folder is back. Not when the
-    folder's disk does not answer: then a reload changes nothing.
+    folder's disk does not answer: then a reload changes nothing, and
+    gosftpd makes one by itself when it does.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give
@@ -378,6 +379,10 @@ Otherwise the environment could:
     host paths.
   - On a failure gosftpd keeps the running configuration, and the GUI
     says so in plain words.
+  - An event with a `trigger` is of a reload that gosftpd made by itself,
+    because a disk that did not answer does (ADR 0005). It is not the answer
+    to a SIGHUP, but what it says about restarts and warnings counts as
+    from any other.
   - When no event comes within 20 s, the GUI says that the change is saved
     but may not apply yet, and what ends people's connections all the same:
     **Stop now**. A reload itself waits at most 5 s for the disks of the
