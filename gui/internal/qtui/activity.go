@@ -36,7 +36,9 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	w.actFilter.SetPlaceholderText("Filter by person, file or what happened")
 	w.actFilter.OnTextChanged(func(string) { w.showActivity(true) })
 	w.actClear = qt.NewQPushButton3("Clear activity")
-	w.actClear.SetAccessibleDescription("Hides what is listed now. The activity log keeps every entry")
+	clears := "Hides every entry so far, also those that the filter leaves out. The activity log keeps them"
+	w.actClear.SetAccessibleDescription(clears)
+	w.actClear.SetToolTip(clears)
 	w.actClear.OnClicked(w.clearActivity)
 	row.AddWidget(w.actFilter.QWidget)
 	row.AddWidget(w.actClear.QWidget)
@@ -69,15 +71,24 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	return box
 }
 
-// pollActivity reads what gosftpd wrote to the audit log since the last
+// readActivity reads what gosftpd wrote to the audit log since the last
 // time: who is connected, and the activity.
-func (w *Window) pollActivity() {
+func (w *Window) readActivity() {
 	snap, err := w.app.Activity()
 	if err != nil {
 		w.actState.SetText("The activity log cannot be read: " + err.Error())
 		return
 	}
 	w.snap = snap
+	has := map[string]map[string]string{}
+	for _, s := range snap.Connected {
+		access, known := w.has[s.ConnID]
+		if !known {
+			access, _ = effective(w.cur, s.User)
+		}
+		has[s.ConnID] = access
+	}
+	w.has = has
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who
@@ -179,9 +190,9 @@ func (w *Window) clearActivity() {
 		w.fail("Could not keep where the activity was cleared", err.Error())
 		return
 	}
-	w.pollActivity()
+	w.readActivity()
 	w.showActivity(true)
-	w.setStatus("Cleared the activity view. The activity log keeps every entry.")
+	w.setStatus("Cleared the activity view, also of what the filter left out. The activity log keeps every entry.")
 }
 
 // stateText is the server's state in plain words.

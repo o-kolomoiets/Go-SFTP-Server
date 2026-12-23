@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func init() { runtime.LockOSThread() } // Qt's main thread is the process's
 
 // TestMain runs the tests while the main thread runs Qt's event loop, on
 // the offscreen platform: the tests change widgets through mainthread.
+// There they use t.Error, never t.Fatal, which would end the main thread.
 func TestMain(m *testing.M) {
 	bin, clean, err := gosftpdtest.Build(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -61,44 +63,146 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// newWindow opens a window on an empty state directory and returns it with
+// its App and a folder to share, Inbox.
 func newWindow(t *testing.T, opts Options) (*Window, *app.App, string) {
 	t.Helper()
 	gosftpdtest.SkipRoot(t)
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	share := filepath.Join(dir, "Inbox")
-	if err := os.Mkdir(share, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirs(t, share)
 	a := &app.App{G: supervisor.Gosftpd{Bin: testBin, Layout: supervisor.Layout{Dir: filepath.Join(dir, "state")}}}
-	w := on(func() *Window { w := New(a, opts); w.quit = func() {}; w.Show(); return w })
+	return open(t, a, opts), a, share
+}
+
+// open opens a window for a. A question that the test does not expect
+// fails it, and is answered with No.
+func open(t *testing.T, a *app.App, opts Options) *Window {
+	t.Helper()
+	w := on(func() *Window {
+		w := New(a, opts)
+		w.quit = func() {}
+		w.confirm = func(question, text string) bool { t.Errorf("asked %q: %s", question, text); return false }
+		w.askFolder = func(title string) string { t.Errorf("asked for a folder: %s", title); return "" }
+		w.askAccess = func(name string, _ []supervisor.Folder, _ map[string]string, _ bool) (map[string]string, bool) {
+			t.Errorf("asked what %s may do", name)
+			return nil, false
+		}
+		w.Show()
+		return w
+	})
 	t.Cleanup(func() {
 		if a.Sharing() {
 			a.StopNow()
-			<-a.Done()
+			// The window hears of the exit before it goes.
+			waitFor(t, "the stop", func() bool { return w.state == idle || !w.poll.IsActive() })
 		}
+		mainthread.Wait(w.poll.Stop)
+		waitFor(t, "the window's own work", func() bool { return !w.busy && !w.checking })
 		mainthread.Wait(func() { w.win.Hide(); w.win.DeleteLater() })
 	})
-	waitFor(t, "the configuration to be read", func() bool { return w.state == idle })
-	return w, a, share
+	waitFor(t, "the configuration to be read", func() bool { return w.state != loading })
+	return w
+}
+
+func mkdirs(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func status(w *Window) string { return on(w.status.Text) }
+
+// settled waits until no change runs and the window is in the state s.
+func settled(t *testing.T, w *Window, what string, s state) {
+	t.Helper()
+	waitFor(t, what, func() bool { return !w.busy && w.state == s })
+}
+
+// share has w share folders, which the person partner may use as a new one
+// may use a single folder. It returns the file of partner's key.
+func share(t *testing.T, w *Window, folders ...string) (key string) {
+	t.Helper()
+	key, pub := gosftpdtest.KeyPair(t)
+	port := gosftpdtest.FreePort(t)
+	mainthread.Wait(func() {
+		ask := w.askAccess
+		w.askAccess = func(_ string, folders []supervisor.Folder, _ map[string]string, _ bool) (map[string]string, bool) {
+			return app.FullAccess(folders), true
+		}
+		for _, f := range folders {
+			w.AddFolder(f)
+		}
+		w.name.SetText("partner")
+		w.useKey.SetChecked(true)
+		w.key.SetText(pub)
+		w.port.SetValue(port)
+		w.start.Click()
+		w.askAccess = ask
+	})
+	started(t, w)
+	return key
+}
+
+// started waits until w shares, or fails the test with what went wrong.
+func started(t *testing.T, w *Window) {
+	t.Helper()
+	waitFor(t, "sharing", func() bool { return w.state == sharing || w.state == idle && !w.busy })
+	if on(func() state { return w.state }) != sharing {
+		t.Fatalf("not sharing: %s\n%s", status(w), on(w.more.ToPlainText))
+	}
+}
+
+func stop(t *testing.T, w *Window) {
+	t.Helper()
+	mainthread.Wait(func() { w.stop.Click() })
+	settled(t, w, "the stop", idle)
+}
+
+// connect opens an SFTP session of user, which end closes, and waits until
+// w shows them as connected.
+func connect(t *testing.T, w *Window, user, key string) (end func()) {
+	t.Helper()
+	d := on(func() supervisor.Details { return w.shown })
+	end = gosftpdtest.Session(t, gosftpdtest.Reachable(t, d.Host, d.Addresses), d.Port, d.KnownHosts, user, key)
+	waitFor(t, user+" to be connected", func() bool { return slices.Contains(w.who, user) })
+	return end
+}
+
+// sftp runs the batch commands as user.
+func sftp(t *testing.T, w *Window, user, key, batch string) (out string, err error) {
+	t.Helper()
+	d := on(func() supervisor.Details { return w.shown })
+	return gosftpdtest.TrySFTP(t, gosftpdtest.Reachable(t, d.Host, d.Addresses), d.Port, d.KnownHosts, user, key, batch)
 }
 
 // Every input control and every Copy button has an accessible name
 // (ADR 0013, "Look and behaviour").
 func TestAccessibleNames(t *testing.T) {
-	w, _, share := newWindow(t, Options{})
+	w, _, inbox := newWindow(t, Options{})
 	mainthread.Wait(func() {
-		w.AddFolder(share)
+		w.AddFolder(inbox)
 		controls := map[string]*qt.QWidget{
 			"name": w.name.QWidget, "password": w.password.QWidget, "generate": w.generate.QWidget,
-			"key": w.key.QWidget, "port": w.port.QWidget,
+			"key": w.key.QWidget, "port": w.port.QWidget, "on_conflict": w.onConflict.QWidget,
 			"access": w.folders[0].access.QWidget, "remove": w.folders[0].remove.QWidget,
+			"user": w.userBox.QWidget, "copy all": w.copyAll.QWidget, "find": w.folders[0].find.QWidget,
+			"page": w.scroll.QWidget, "more": w.more.QWidget,
 		}
 		for k, f := range w.fields {
 			controls[k] = f.QWidget
 		}
-		controls["user"] = w.userBox.QWidget
-		controls["find"] = w.folders[0].find.QWidget
 		for what, c := range controls {
 			if c.AccessibleName() == "" {
 				t.Errorf("%s has no accessible name", what)
@@ -110,32 +214,100 @@ func TestAccessibleNames(t *testing.T) {
 	})
 }
 
-func TestShareAndStop(t *testing.T) {
-	w, a, share := newWindow(t, Options{})
-
-	// Start with nothing filled in: refused, with the reason.
-	mainthread.Wait(func() { w.start.Click() })
-	if s := on(func() string { return w.status.Text() }); !strings.Contains(s, "choose a folder") || on(func() state { return w.state }) != idle {
-		t.Fatalf("an empty form: %q", s)
-	}
-
-	_, pub := gosftpdtest.KeyPair(t)
-	port := gosftpdtest.FreePort(t)
+// The mouse wheel changes no setting that is under it, in the page or in a
+// dialog: the setting passes it on, and the page scrolls. Qt passes on only
+// a wheel of the system, so here it is enough that the setting refuses it.
+func TestWheel(t *testing.T) {
+	w, _, inbox := newWindow(t, Options{})
 	mainthread.Wait(func() {
-		w.AddFolder(share)
-		w.AddFolder(share) // once only
-		w.name.SetText("partner")
-		w.useKey.SetChecked(true)
-		w.key.SetText(pub)
-		w.port.SetValue(port)
-		w.start.Click()
+		w.AddFolder(inbox)
+		w.onConflict.SetCurrentIndex(1)
+		w.folders[0].access.SetCurrentIndex(accessRead)
+		w.port.SetValue(3000)
+		w.userBox.AddItems([]string{"amy", "bob"})
+		w.userBox.SetEnabled(true)
 	})
-	waitFor(t, "sharing", func() bool {
-		return w.state == sharing || w.state == idle && strings.HasPrefix(w.status.Text(), "Error")
+	form := on(func() *accessForm {
+		return w.newAccessForm("amy", []supervisor.Folder{{Name: "In"}, {Name: "Docs"}}, map[string]string{"In": "upload", "Docs": "read"}, false)
 	})
-	if s := on(func() string { return w.status.Text() }); on(func() state { return w.state }) != sharing {
-		t.Fatalf("not sharing: %s\n%s", s, on(func() string { return w.more.ToPlainText() }))
+	defer mainthread.Wait(form.dlg.DeleteLater)
+	boxes := map[string]*qt.QComboBox{
+		"on_conflict": w.onConflict, "the access of a folder": w.folders[0].access, "User": w.userBox, "the access of a person": form.combos[0],
 	}
+	wheel := func(what string, c *qt.QWidget, delta int) {
+		pos := qt.NewQPointF3(5, 5)
+		defer pos.Delete()
+		global := qt.NewQPointF3(5, 5)
+		defer global.Delete()
+		pixels, angle := qt.NewQPoint2(0, 0), qt.NewQPoint2(0, delta)
+		defer pixels.Delete()
+		defer angle.Delete()
+		ev := qt.NewQWheelEvent(pos, global, *pixels, *angle, qt.NoButton, qt.NoModifier, qt.NoScrollPhase, false)
+		defer ev.Delete()
+		qt.QCoreApplication_SendEvent(c.QObject, ev.QEvent)
+		if ev.IsAccepted() {
+			t.Errorf("%s keeps the wheel from the page", what)
+		}
+	}
+	mainthread.Wait(func() {
+		for what, c := range boxes {
+			was := c.CurrentIndex()
+			c.SetFocus()
+			wheel(what, c.QWidget, -120)
+			wheel(what, c.QWidget, 120)
+			wheel(what, c.QWidget, 120)
+			if c.CurrentIndex() != was || c.FocusPolicy()&qt.WheelFocus == qt.WheelFocus {
+				t.Errorf("the wheel changed %s from %d to %d, or gives it the focus", what, was, c.CurrentIndex())
+			}
+		}
+		wheel("the port", w.port.QWidget, 120)
+		if w.port.Value() != 3000 || w.port.FocusPolicy()&qt.WheelFocus == qt.WheelFocus {
+			t.Errorf("the wheel changed the port to %d, or gives it the focus", w.port.Value())
+		}
+	})
+}
+
+// The field that is wrong gets the focus, and the name says beside its
+// field which names may be used.
+func TestRefused(t *testing.T) {
+	w, _, inbox := newWindow(t, Options{})
+	refused := func(what, want string, focus *qt.QWidget) {
+		t.Helper()
+		mainthread.Wait(func() {
+			w.start.Click()
+			if s := w.status.Text(); !strings.HasPrefix(s, "Error: ") || !strings.Contains(s, want) || w.state != idle {
+				t.Errorf("Start sharing %s: %q, want %q", what, s, want)
+			}
+			if got := w.win.FocusWidget(); got == nil || got.UnsafePointer() != focus.UnsafePointer() {
+				t.Errorf("Start sharing %s does not go to the field", what)
+			}
+		})
+	}
+	refused("with nothing filled in", "choose a folder", w.addFolder.QWidget)
+	mainthread.Wait(func() { w.AddFolder(inbox) })
+	refused("without a person", "add a person", w.name.QWidget)
+	mainthread.Wait(func() {
+		if got := w.nameNote.Text(); got != "A name has "+supervisor.NameRule+"." {
+			t.Errorf("beside an empty name: %q", got)
+		}
+		w.name.SetText("Ben Miller")
+		if got := w.nameNote.Text(); !strings.HasPrefix(got, "This name cannot be used.") || !strings.HasSuffix(got, " Try ben.miller.") || w.name.AccessibleDescription() != got {
+			t.Errorf("beside Ben Miller: %q", got)
+		}
+		w.password.SetText("correct horse")
+	})
+	refused("with a name gosftpd does not take", "ben.miller", w.name.QWidget)
+	mainthread.Wait(func() { w.name.SetText("ben.miller"); w.password.SetText("") })
+	refused("without a password", "a password or their public key", w.password.QWidget)
+	mainthread.Wait(func() { w.useKey.SetChecked(true); w.key.SetText("no key") })
+	refused("with something else than a key", "", w.key.QWidget)
+}
+
+func TestShareAndStop(t *testing.T) {
+	w, a, inbox := newWindow(t, Options{})
+	mainthread.Wait(func() { w.AddFolder(inbox) }) // once only
+	share(t, w, inbox)
+	port := on(w.port.Value)
 	mainthread.Wait(func() {
 		if len(w.folders) != 1 {
 			t.Errorf("%d folders listed, want 1", len(w.folders))
@@ -166,43 +338,55 @@ func TestShareAndStop(t *testing.T) {
 		if more := w.more.ToPlainText(); strings.Contains(more, "no users") {
 			t.Errorf("a stale warning after the start: %q", more)
 		}
+		w.copyAll.Click()
+		if got := qt.QGuiApplication_Clipboard().Text(); got != detailsText(w.shown, person(w, "partner").p) {
+			t.Errorf("Copy all copied %q", got)
+		}
+		if s := w.status.Text(); s != "Copied what partner needs to connect: paste it into a message to them." {
+			t.Errorf("status after Copy all: %q", s)
+		}
 	})
 	if !a.Sharing() {
 		t.Fatal("the app does not share")
 	}
-
-	mainthread.Wait(func() { w.stop.Click() })
-	waitFor(t, "the stop", func() bool { return w.state == idle })
-	if s := on(func() string { return w.status.Text() }); s != "Sharing stopped." {
+	stop(t, w)
+	if s := status(w); s != "Sharing stopped." {
 		t.Errorf("status after Stop: %q", s)
 	}
 	if on(func() bool { return w.details.IsVisible() || !w.start.IsEnabled() }) {
 		t.Error("details shown or Start disabled after the stop")
 	}
+
+	// A port typed for the next start outlasts another change, and is
+	// written by the start.
+	mainthread.Wait(func() {
+		w.port.SetValue(port + 1)
+		w.toggle(person(w, "partner").p)
+	})
+	settled(t, w, "partner to be disabled", idle)
+	mainthread.Wait(func() {
+		if w.port.Value() != port+1 || w.cur.Port() != port {
+			t.Errorf("the port shown is %d and the one of the configuration %d after another change", w.port.Value(), w.cur.Port())
+		}
+	})
 }
 
 // A second window on the same state directory shows what was shared and
-// starts sharing at launch with --start-sharing.
+// starts sharing at launch with --start-sharing. What it has to say about
+// settings made by hand stays with the start.
 func TestStartSharingAtLaunch(t *testing.T) {
-	w, a, share := newWindow(t, Options{})
-	_, pub := gosftpdtest.KeyPair(t)
-	port := gosftpdtest.FreePort(t)
+	w, a, inbox := newWindow(t, Options{})
 	mainthread.Wait(func() {
-		w.AddFolder(share)
+		w.AddFolder(inbox)
 		w.folders[0].access.SetCurrentIndex(accessRead)
-		w.name.SetText("partner")
-		w.useKey.SetChecked(true)
-		w.key.SetText(pub)
-		w.port.SetValue(port)
-		w.start.Click()
 	})
-	waitFor(t, "sharing", func() bool { return w.state == sharing })
-	mainthread.Wait(func() { w.stop.Click() })
-	waitFor(t, "the stop", func() bool { return w.state == idle })
+	share(t, w)
+	port := on(w.port.Value)
+	stop(t, w)
+	byHand(t, a, func(s string) string { return s + "\n[limits]\nmax_connections = 50\n" })
 
-	again := on(func() *Window { w := New(a, Options{StartSharing: true}); w.Show(); return w })
-	t.Cleanup(func() { mainthread.Wait(func() { again.win.Hide(); again.win.DeleteLater() }) })
-	waitFor(t, "sharing at launch", func() bool { return again.state == sharing })
+	again := open(t, a, Options{StartSharing: true})
+	started(t, again)
 	mainthread.Wait(func() {
 		if len(again.folders) != 1 || again.folders[0].access.CurrentIndex() != accessRead || again.port.Value() != port {
 			t.Errorf("the second window shows %d folders, port %d", len(again.folders), again.port.Value())
@@ -210,47 +394,31 @@ func TestStartSharingAtLaunch(t *testing.T) {
 		if again.userBox.CurrentText() != "partner" {
 			t.Errorf("user = %q", again.userBox.CurrentText())
 		}
+		if more := again.more.ToPlainText(); !strings.Contains(more, "made by hand: limits.max_connections") {
+			t.Errorf("the start hides the settings made by hand: %q", more)
+		}
+		again.stopSharing(true)
 	})
-	mainthread.Wait(func() { again.stopSharing(true) })
-	waitFor(t, "the stop", func() bool { return again.state == idle })
-	if s := on(func() string { return again.status.Text() }); s != "Sharing stopped." {
+	settled(t, again, "the stop", idle)
+	if s := status(again); s != "Sharing stopped." {
 		t.Errorf("status after Stop now: %q", s)
 	}
-
-	// Once shared, folders change at once. Another folder never takes the
-	// name of one in the configuration; the last folder cannot go.
-	other := filepath.Join(t.TempDir(), "Inbox")
-	if err := os.Mkdir(other, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mainthread.Wait(func() {
-		again.confirm = func(string, string) bool { return true }
-		again.AddFolder(other)
-	})
-	waitFor(t, "the folder to be added", func() bool { return !again.busy })
-	mainthread.Wait(func() {
-		if got := folderNames(again); got != "Inbox,Inbox 2" || again.folders[0].access.CurrentIndex() != accessRead {
-			t.Errorf("folders after adding another Inbox: %q", got)
-		}
-		again.folders[0].remove.Click()
-	})
-	waitFor(t, "the folder to be removed", func() bool { return !again.busy })
-	mainthread.Wait(func() {
-		if got := folderNames(again); got != "Inbox 2" || again.folders[0].remove.IsEnabled() {
-			t.Errorf("folders after removing Inbox: %q, Remove enabled %v", got, again.folders[0].remove.IsEnabled())
-		}
-		if again.userBox.CurrentText() != "partner" || len(again.peopleRows) != 1 || len(again.cur.People[0].Access) != 0 {
-			t.Errorf("partner kept a removed folder: %+v", again.cur.People)
-		}
-	})
 }
 
-func folderNames(w *Window) string {
-	var names []string
-	for _, r := range w.folders {
-		names = append(names, r.folder.Name)
+// byHand edits config.toml, as a person with an editor would.
+func byHand(t *testing.T, a *app.App, edit func(string) string) {
+	t.Helper()
+	data, err := os.ReadFile(a.G.Layout.Config())
+	if err != nil {
+		t.Fatal(err)
 	}
-	return strings.Join(names, ",")
+	after := edit(string(data))
+	if after == string(data) {
+		t.Fatalf("nothing to edit in the configuration:\n%s", data)
+	}
+	if err := os.WriteFile(a.G.Layout.Config(), []byte(after), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A configuration that cannot be read leaves the window unable to change
@@ -266,9 +434,7 @@ func TestUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &app.App{G: supervisor.Gosftpd{Bin: testBin, Layout: supervisor.Layout{Dir: state}}}
-	w := on(func() *Window { w := New(a, Options{StartSharing: true}); w.Show(); return w })
-	t.Cleanup(func() { mainthread.Wait(func() { w.win.Hide(); w.win.DeleteLater() }) })
-	waitFor(t, "the configuration to be read", func() bool { return w.state != loading })
+	w := open(t, a, Options{StartSharing: true})
 	mainthread.Wait(func() {
 		if w.state != broken || w.start.IsEnabled() || w.addFolder.IsEnabled() || w.name.IsEnabled() {
 			t.Errorf("state %d, Start enabled %v", w.state, w.start.IsEnabled())
@@ -279,5 +445,94 @@ func TestUnreadable(t *testing.T) {
 	})
 	if a.Sharing() {
 		t.Error("sharing with --start-sharing over an unreadable configuration")
+	}
+}
+
+// A start that failed says why in plain words.
+func TestStartFailed(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	for message, want := range map[string]string{
+		"listen tcp :22: bind: permission denied":        "This system keeps ports below 1024 for itself: choose a higher one, such as 2022.",
+		"listen tcp :2022: bind: address already in use": "Another program may use this port: choose another one.",
+	} {
+		mainthread.Wait(func() {
+			w.startFailed(&supervisor.StartError{Kind: "listen", Address: ":22", Message: message}, "", "")
+			if s := w.status.Text(); !strings.HasSuffix(s, message+". "+want) {
+				t.Errorf("status %q, want %q", s, want)
+			}
+		})
+	}
+	mainthread.Wait(func() {
+		w.startFailed(&supervisor.VersionError{}, "Before. ", "")
+		if s := w.status.Text(); !strings.HasPrefix(s, "Error: Before. This gosftpd-gui and its gosftpd come from different releases") {
+			t.Errorf("status with another version's gosftpd: %q", s)
+		}
+	})
+}
+
+// What gosftpd wrote takes the room it needs below the page, and not more
+// than leaves the page usable.
+func TestMoreHeight(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		line := w.more.FontMetrics().LineSpacing()
+		w.showMore("one line")
+		one := w.more.Height()
+		w.showMore("one line\nand another")
+		if two := w.more.Height(); one < line || one > 3*line || two != one+line {
+			t.Errorf("one line takes %d pixels, two take %d, and a line has %d", one, two, line)
+		}
+		w.showMore(strings.Repeat("word ", 100))
+		if long := w.more.Height(); long < one+3*line {
+			t.Errorf("a line that wraps takes %d pixels", long)
+		}
+		w.showMore(strings.Repeat("line\n", 100))
+		if most := w.more.Height(); most != 120 || !w.more.IsVisible() {
+			t.Errorf("100 lines take %d pixels, visible %v", most, w.more.IsVisible())
+		}
+		w.showMore("")
+		if w.more.IsVisible() {
+			t.Error("an empty pane is shown")
+		}
+	})
+}
+
+// Names and messages never become markup.
+func TestPlainText(t *testing.T) {
+	w, _, inbox := newWindow(t, Options{})
+	const name = `<img src="file:///etc/passwd"> & co`
+	mainthread.Wait(func() {
+		w.AddFolder(inbox)
+		w.cur.People = []supervisor.Person{{Name: "bob", Status: "active"}}
+		w.showPeople()
+		for what, l := range map[string]*qt.QLabel{
+			"status": w.status, "connected": w.connected, "activity": w.actState, "folder": w.folders[0].label, "people": w.people,
+			"waiting": w.waiting, "name": w.nameNote,
+		} {
+			if l.TextFormat() != qt.PlainText {
+				t.Errorf("the label %s takes markup", what)
+			}
+		}
+		box := w.question("Remove <b>bob</b>?", "<b>x</b>")
+		defer box.DeleteLater()
+		if box.TextFormat() != qt.PlainText || box.Text() != "Remove <b>bob</b>?\n\n<b>x</b>" {
+			t.Errorf("a question takes markup, or does not stand in the box: %q", box.Text())
+		}
+		if no := box.Button(qt.QMessageBox__No); !same(box.DefaultButton().QWidget, no.QWidget) {
+			t.Error("Enter does not answer No")
+		}
+		// People who connect choose the names of files.
+		w.snap = app.Snapshot{Entries: []app.Entry{{Time: time.Now(), User: "bob", What: "Uploaded", File: name}}}
+		w.showActivity(true)
+		file := w.actTable.Item(0, len(activityColumns)-1)
+		if file.Text() != name || file.ToolTip() != plainToolTip(name) {
+			t.Errorf("the table shows %q with the tooltip %q", file.Text(), file.ToolTip())
+		}
+	})
+	if got := plainToolTip(name); got != "<p style='white-space:pre-wrap'>&lt;img src=&#34;file:///etc/passwd&#34;&gt; &amp; co</p>" {
+		t.Errorf("plainToolTip = %q", got)
+	}
+	if got := plainToolTip(""); got != "" {
+		t.Errorf("plainToolTip of nothing = %q", got)
 	}
 }

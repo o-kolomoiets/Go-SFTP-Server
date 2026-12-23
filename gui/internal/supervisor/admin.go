@@ -5,12 +5,10 @@ package supervisor
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
-	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +21,26 @@ type Folder struct {
 	Name     string
 	Path     string
 	ReadOnly bool
+	// Create is set when gosftpd makes the folder if it is missing: only
+	// by hand, and Write does not keep it.
+	Create bool
+}
+
+// UserPlaceholder as the last part of a folder's path stands for the
+// person who connects: each has a directory of their own there.
+const UserPlaceholder = "{user}"
+
+// PerPerson reports whether the folder is one directory per person, which
+// only a hand edit of the configuration makes.
+func (f Folder) PerPerson() bool { return filepath.Base(f.Path) == UserPlaceholder }
+
+// Dir is the directory that must be there for the folder to be shared:
+// its path, or the directory that holds those of the people.
+func (f Folder) Dir() string {
+	if f.PerPerson() {
+		return filepath.Dir(f.Path)
+	}
+	return f.Path
 }
 
 // Settings are what the GUI writes with init --force. The configuration
@@ -89,29 +107,41 @@ type Person struct {
 // for the GUI to show.
 type Admin struct {
 	G Gosftpd
-	// ByHand are the settings made by hand (Read) that the person was
-	// told of. A change that would write the configuration again without
-	// others fails with a *ByHandError, before it changes anything.
-	ByHand []string
+	// Seen is what the person saw when they decided on the change. A
+	// change that replaces what was changed in the files since fails with
+	// a *ChangedError, before it changes anything. Without it the files
+	// are taken as they are, and settings made by hand are never dropped.
+	Seen *Seen
 }
 
-// ByHandError is a change that was not made: it writes config.toml again,
-// and would have dropped settings which were made by hand after the GUI
-// read the file.
-type ByHandError struct{ Keys []string }
+// Seen is the configuration as the window showed it.
+type Seen struct {
+	Settings Settings
+	People   []Person
+	// Drop are the settings made by hand (Read) that the person agreed to
+	// lose with this change, which writes config.toml again.
+	Drop []string
+}
 
-func (e *ByHandError) Error() string {
-	return "config.toml was changed by hand meanwhile (" + strings.Join(e.Keys, ", ") +
-		"), and this change writes the file again without that. Nothing was changed: try again to go on"
+// ChangedError is a change that was not made: the files are not as the
+// person saw them any more, and it would undo what was changed there.
+type ChangedError struct {
+	What string // what was changed meanwhile, as the start of a sentence
+}
+
+func (e *ChangedError) Error() string {
+	return e.What + " changed meanwhile, outside this window, so nothing was changed now"
 }
 
 func (a Admin) config() string { return a.G.Layout.Config() }
 
 // Write writes the configuration of s with init --force, as the GUI writes
-// it: no user of init's own, folders that must exist, the people's
-// connections closed when they are disabled or removed, and the audit log
-// in the state directory. init refuses an invalid configuration and then
-// leaves the old file as it was.
+// it: no user of init's own, folders that gosftpd never creates, the
+// people's connections closed when they are disabled or removed, and the
+// audit log in the state directory. A folder that is missing now is written
+// all the same, with a warning: gosftpd does not start until it is back.
+// init refuses an invalid configuration and then leaves the old file as it
+// was.
 func (a Admin) Write(ctx context.Context, s Settings) (warnings string, err error) {
 	if len(s.Folders) == 0 {
 		return "", errors.New("share at least one folder")
@@ -122,7 +152,7 @@ func (a Admin) Write(ctx context.Context, s Settings) (warnings string, err erro
 	l := a.G.Layout
 	args := []string{
 		"init", "--force", "--out", l.Config(), "--state-dir", l.Dir,
-		"--no-user", "--no-create", "--disconnect-removed-users", "--audit-output", l.AuditLog(),
+		"--no-user", "--no-create", "--allow-missing", "--disconnect-removed-users", "--audit-output", l.AuditLog(),
 	}
 	onConflict := s.OnConflict
 	if onConflict == "" {
@@ -171,7 +201,7 @@ func (a Admin) Read(ctx context.Context) (s Settings, byHand []string, err error
 	s.PasswordLogins = slices.Contains(shown.Auth.Methods, "password")
 	for _, name := range slices.Sorted(maps.Keys(shown.Mounts)) {
 		m := shown.Mounts[name]
-		s.Folders = append(s.Folders, Folder{Name: name, Path: m.Path, ReadOnly: m.ReadOnly})
+		s.Folders = append(s.Folders, Folder{Name: name, Path: m.Path, ReadOnly: m.ReadOnly, Create: m.Create})
 	}
 	return s, setByHand(shown, a.G.Layout), nil
 }
@@ -229,14 +259,28 @@ func mountKey(mount, key string) string {
 	return "mounts." + mount + "." + key
 }
 
-// mayDrop refuses to drop settings made by hand that the person was not
-// told of.
-func (a Admin) mayDrop(byHand []string) error {
-	untold := slices.DeleteFunc(slices.Clone(byHand), func(k string) bool { return slices.Contains(a.ByHand, k) })
-	if len(untold) > 0 {
-		return &ByHandError{Keys: untold}
+// mayWrite refuses to write config.toml again when that would undo what
+// was changed in it by hand: settings that are not the ones the person
+// saw, or made by hand and not among those they agreed to lose.
+func (a Admin) mayWrite(now Settings, byHand []string) error {
+	var drop []string
+	if a.Seen != nil {
+		if !settingsEqual(now, a.Seen.Settings) {
+			return &ChangedError{What: "The settings were"}
+		}
+		drop = a.Seen.Drop
+	}
+	if i := slices.IndexFunc(byHand, func(k string) bool { return !slices.Contains(drop, k) }); i >= 0 {
+		return &ChangedError{What: "The setting " + byHand[i] + " was"}
 	}
 	return nil
+}
+
+// Validate is config validate --check-fs: whether gosftpd would start
+// with the configuration as it is.
+func (a Admin) Validate(ctx context.Context) error {
+	_, _, err := a.G.run(ctx, nil, "config", "validate", "--check-fs", "--config", a.config())
+	return err
 }
 
 // People is user list --json.
@@ -282,7 +326,7 @@ func CheckKey(key string) error {
 	case strings.Contains(key, "BEGIN SSH2 PUBLIC KEY"):
 		return errors.New("that is a public key in another format: ask for the one-line form, " +
 			"which PuTTYgen shows as the key for pasting into OpenSSH, or ssh-keygen -i -f FILE prints")
-	case strings.ContainsFunc(key, unicode.IsControl):
+	case strings.ContainsFunc(key, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }):
 		return errors.New("the public key holds a line break: paste one key, which is one line")
 	}
 	if !slices.ContainsFunc(strings.Fields(key), func(f string) bool {
@@ -293,12 +337,65 @@ func CheckKey(key string) error {
 	return nil
 }
 
-// GeneratePassword returns 16 URL-safe characters from crypto/rand: 96
-// bits.
+// passwordChars are the characters of a generated password: 32, none of
+// which looks like another (no l, 1, o or 0).
+const passwordChars = "abcdefghijkmnpqrstuvwxyz23456789"
+
+// GeneratePassword returns 20 of passwordChars from crypto/rand, 100 bits,
+// in groups of four, which are easy to read out and to type.
 func GeneratePassword() string {
-	var b [12]byte
+	var b [20]byte
 	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
-	return base64.RawURLEncoding.EncodeToString(b[:])
+	var out strings.Builder
+	for i, c := range b {
+		if i > 0 && i%4 == 0 {
+			out.WriteByte('-')
+		}
+		out.WriteByte(passwordChars[int(c)%len(passwordChars)]) // 256 is a multiple of 32
+	}
+	return out.String()
+}
+
+// NameRule says which names gosftpd takes.
+const NameRule = "lowercase letters, digits, dots, hyphens and underscores, at most 32, the first a letter or digit"
+
+// validName matches the names gosftpd takes (auth.ValidUserName).
+var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+// CheckName refuses a name that gosftpd does not take, and suggests one
+// that it does.
+func CheckName(name string) error {
+	if name == "" {
+		return errors.New("give the person a name")
+	}
+	if validName.MatchString(name) {
+		return nil
+	}
+	msg := fmt.Sprintf("the name %q cannot be used. A name has %s", name, NameRule)
+	if n := SuggestName(name); n != "" {
+		msg += ": for example " + n
+	}
+	return errors.New(msg)
+}
+
+// SuggestName makes name one that gosftpd takes: "Ben Miller" becomes
+// ben.miller. "" when nothing of it can be kept.
+func SuggestName(name string) string {
+	n := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		case unicode.IsSpace(r):
+			return '.'
+		}
+		return -1
+	}, strings.ToLower(strings.TrimSpace(name)))
+	n = strings.TrimLeft(n, "._-")
+	n = strings.TrimRight(n[:min(len(n), 32)], "._-")
+	if !validName.MatchString(n) {
+		return ""
+	}
+	return n
 }
 
 // errNoAccess is a person added with no folder: user add needs one.
@@ -328,12 +425,29 @@ func (a Admin) passwordLogins(ctx context.Context, on bool) (turned bool, warnin
 	if s.PasswordLogins == on {
 		return false, "", nil
 	}
-	if err := a.mayDrop(byHand); err != nil {
+	if err := a.mayWrite(s, byHand); err != nil {
 		return false, "", err
 	}
 	s.PasswordLogins = on
 	warnings, err = a.Write(ctx, s)
 	return err == nil, warnings, err
+}
+
+// passwordLoginsOff turns password logins off again after a change that
+// turned them on and then failed: they are on only while someone has a
+// password.
+func (a Admin) passwordLoginsOff(ctx context.Context) {
+	a.Seen = nil // the file is as this change left it
+	_, _, _ = a.passwordLogins(ctx, false)
+}
+
+// find returns the person named name, and whether there is one.
+func find(ps []Person, name string) (Person, bool) {
+	i := slices.IndexFunc(ps, func(p Person) bool { return p.Name == name })
+	if i < 0 {
+		return Person{}, false
+	}
+	return ps[i], true
 }
 
 // anyPassword reports whether a person has a password, enabled or not:
@@ -347,11 +461,22 @@ func anyPassword(ps []Person) bool {
 // password logins on first if nobody has a password yet. The password
 // goes to gosftpd on stdin, never as an argument.
 func (a Admin) AddWithPassword(ctx context.Context, name, password string, access map[string]string) (warnings string, err error) {
+	if err := CheckName(name); err != nil {
+		return "", err
+	}
 	if err := CheckPassword(password); err != nil {
 		return "", err
 	}
 	if len(access) == 0 {
 		return "", errNoAccess
+	}
+	// Before config.toml is written again for someone gosftpd refuses.
+	ps, err := a.People(ctx)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := find(ps, name); ok {
+		return "", fmt.Errorf("there is a person named %s already", name)
 	}
 	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
@@ -360,15 +485,16 @@ func (a Admin) AddWithPassword(ctx context.Context, name, password string, acces
 	args := append([]string{"user", "add", name, "--password-stdin", "--write", "--config", a.config()}, accessArgs(access)...)
 	_, w2, err := a.G.run(ctx, strings.NewReader(password+"\n"), args...)
 	if err != nil && turned {
-		// Password logins only while someone has a password: not after
-		// an add that gosftpd refused.
-		_, _, _ = a.passwordLogins(ctx, false)
+		a.passwordLoginsOff(ctx)
 	}
 	return w1 + w2, err
 }
 
 // AddWithKey adds a person who logs in with key, an authorized_keys line.
 func (a Admin) AddWithKey(ctx context.Context, name, key string, access map[string]string) (warnings string, err error) {
+	if err := CheckName(name); err != nil {
+		return "", err
+	}
 	key = strings.TrimSpace(key)
 	if err := CheckKey(key); err != nil {
 		return "", err
@@ -385,10 +511,35 @@ func (a Admin) AddWithKey(ctx context.Context, name, key string, access map[stri
 // none when access is empty. People who are connected keep the access
 // they had until they disconnect (ADR 0005).
 func (a Admin) SetAccess(ctx context.Context, name string, access map[string]string) (warnings string, err error) {
+	if a.Seen != nil {
+		ps, err := a.People(ctx)
+		if err != nil {
+			return "", err
+		}
+		if p, _ := find(ps, name); !a.sawAccess(name, p.Access) {
+			return "", accessChanged(name)
+		}
+	}
+	return a.setAccess(ctx, name, access)
+}
+
+func (a Admin) setAccess(ctx context.Context, name string, access map[string]string) (warnings string, err error) {
 	args := append([]string{"user", "set", name, "--config", a.config()}, accessArgs(access)...)
 	_, warnings, err = a.G.run(ctx, nil, args...)
 	return warnings, err
 }
+
+// sawAccess reports whether access is what the window showed of the
+// person named name, if it is known what it showed.
+func (a Admin) sawAccess(name string, access map[string]string) bool {
+	if a.Seen == nil {
+		return true
+	}
+	p, _ := find(a.Seen.People, name)
+	return maps.Equal(p.Access, access)
+}
+
+func accessChanged(name string) error { return &ChangedError{What: "What " + name + " may do was"} }
 
 // SetPassword gives the person a new password, turning password logins on
 // first if nobody had a password.
@@ -396,15 +547,20 @@ func (a Admin) SetPassword(ctx context.Context, name, password string) (warnings
 	if err := CheckPassword(password); err != nil {
 		return "", err
 	}
+	ps, err := a.People(ctx)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := find(ps, name); !ok {
+		return "", fmt.Errorf("there is no person named %s any more", name)
+	}
 	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
 		return w1, err
 	}
 	_, w2, err := a.G.run(ctx, strings.NewReader(password+"\n"), "user", "set", name, "--password-stdin", "--config", a.config())
 	if err != nil && turned {
-		// Password logins only while someone has a password: not after
-		// a change that gosftpd refused.
-		_, _, _ = a.passwordLogins(ctx, false)
+		a.passwordLoginsOff(ctx)
 	}
 	return w1 + w2, err
 }
@@ -430,7 +586,7 @@ func (a Admin) Remove(ctx context.Context, name string) (warnings string, err er
 	if err != nil {
 		return w1, err
 	}
-	a.ByHand = nil // removing someone does not ask about them
+	a.Seen = nil // nobody was asked about what this would drop
 	w2 := ""
 	ps, err := a.People(ctx)
 	if err == nil && !anyPassword(ps) {
@@ -438,7 +594,7 @@ func (a Admin) Remove(ctx context.Context, name string) (warnings string, err er
 	}
 	if err != nil {
 		why := err.Error()
-		if _, ok := errors.AsType[*ByHandError](err); ok {
+		if _, ok := errors.AsType[*ChangedError](err); ok {
 			why = "turning them off would drop settings made by hand in config.toml"
 		}
 		w2 += "Password logins stay on, though nobody has a password now: " + why + "\n"
@@ -454,9 +610,9 @@ func (a Admin) SetFolders(ctx context.Context, folders []Folder) (warnings strin
 
 // Change reads the settings, applies edit and writes them if they
 // changed. First it takes every folder that goes away from everyone who
-// has it, since a grant for a missing folder makes the configuration
-// invalid. It refuses to remove the last folder: a configuration needs
-// one.
+// has it, since a grant for a folder that is not shared makes the
+// configuration invalid. It refuses to remove the last folder: a
+// configuration needs one.
 func (a Admin) Change(ctx context.Context, edit func(*Settings)) (warnings string, err error) {
 	s, byHand, err := a.Read(ctx)
 	if err != nil {
@@ -472,32 +628,37 @@ func (a Admin) Change(ctx context.Context, edit func(*Settings)) (warnings strin
 	if settingsEqual(old, s) {
 		return "", nil
 	}
-	if err := a.mayDrop(byHand); err != nil {
+	if err := a.mayWrite(old, byHand); err != nil {
 		return "", err
-	}
-	keep := map[string]bool{}
-	for _, f := range s.Folders {
-		keep[f.Name] = true
-		// Write would refuse it too, once people lost their folders.
-		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("the folder %s does not exist: %s", f.Name, f.Path)
-		}
 	}
 	ps, err := a.People(ctx)
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
+	type loss struct {
+		name string
+		keep map[string]string
+	}
+	var losses []loss
 	for _, p := range ps {
-		access := maps.Clone(p.Access)
-		maps.DeleteFunc(access, func(name, _ string) bool { return !keep[name] })
-		if len(access) == len(p.Access) {
+		keep := maps.Clone(p.Access)
+		maps.DeleteFunc(keep, func(name, _ string) bool {
+			return !slices.ContainsFunc(s.Folders, func(f Folder) bool { return f.Name == name })
+		})
+		if len(keep) == len(p.Access) {
 			continue
 		}
-		w, err := a.SetAccess(ctx, p.Name, access)
+		if !a.sawAccess(p.Name, p.Access) {
+			return "", accessChanged(p.Name)
+		}
+		losses = append(losses, loss{p.Name, keep})
+	}
+	var b strings.Builder
+	for _, l := range losses {
+		w, err := a.setAccess(ctx, l.name, l.keep)
 		b.WriteString(w)
 		if err != nil {
-			return b.String(), fmt.Errorf("taking the removed folders from %s: %w", p.Name, err)
+			return b.String(), fmt.Errorf("taking the removed folders from %s: %w", l.name, err)
 		}
 	}
 	w, err := a.Write(ctx, s)

@@ -40,6 +40,9 @@ func TestDescribe(t *testing.T) {
 		{supervisor.Event{Name: "fs.denied", Op: "chown", Path: "/x", Reason: "unsupported"}, "Refused (chown): unsupported", "/x", true},
 		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: the folder cannot be opened", "Inbox", true},
 		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "file exists (on_conflict=reject)"}, "Refused to upload: a file of this name exists", "/r.pdf", true},
+		{supervisor.Event{Name: "auth.failure", RemoteAddr: "192.0.2.7:4022", Attempts: 3}, "Could not sign in: wrong password or key", "from 192.0.2.7", true},
+		{supervisor.Event{Name: "auth.failure", RemoteAddr: "[2001:db8::7]:4022", Reason: "disabled", Attempts: 1, Times: 12}, "Could not sign in: they are disabled (12 times)", "from 2001:db8::7", true},
+		{supervisor.Event{Name: "auth.failure", RemoteAddr: "192.0.2.7:4022", Reason: "some_new_one", Attempts: 1}, "Could not sign in: some new one", "from 192.0.2.7", true},
 	} {
 		en := Describe(tc.e)
 		if en.What != tc.what || en.File != tc.file || en.Failed != tc.failed {
@@ -54,7 +57,10 @@ func TestFilter(t *testing.T) {
 		{User: "bob", What: "Downloaded", File: "/Docs/plan.odt"},
 		{User: "bob", What: "Refused to write: read only", File: "/Docs/x", Failed: true},
 	}
-	for text, want := range map[string]int{"": 3, "BOB": 2, "report": 1, "refused": 1, "/docs": 2, "nobody": 0} {
+	for text, want := range map[string]int{
+		"": 3, " ": 3, "BOB": 2, "report": 1, "refused": 1, "/docs": 2, "nobody": 0,
+		"alice report": 1, "report  Alice": 1, "bob /docs refused": 1, "alice plan": 0,
+	} {
 		if got := Filter(es, text); len(got) != want {
 			t.Errorf("Filter(%q) = %d entries, want %d", text, len(got), want)
 		}
@@ -67,6 +73,9 @@ func TestPlainRecord(t *testing.T) {
 	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "banning source after repeated login failures", Attrs: map[string]any{"source": "192.0.2.7"}}); !strings.HasSuffix(got, "repeated failed logins: 192.0.2.7.") {
 		t.Errorf("ban: %q", got)
+	}
+	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable for this session", Attrs: map[string]any{"user": "bob", "mount": "Docs", "err": "open /srv/docs: no such file or directory"}}); got != "bob could not use the folder Docs: it cannot be opened." {
+		t.Errorf("a session without a folder: %q", got)
 	}
 	for _, tc := range []struct{ detail, want string }{
 		{"users.bob.access (/st/users.d/bob.toml): no mounts: the user can log in but sees nothing", "bob may use no folder"},
@@ -119,14 +128,8 @@ func TestActivity(t *testing.T) {
 		t.Fatalf("before the first share: %+v, %v", s, err)
 	}
 	key, pub := gosftpdtest.KeyPair(t)
-	if _, err := a.Apply(ctx, Current{}, Form{Folders: []supervisor.Folder{{Name: "Inbox", Path: inbox}}, Port: gosftpdtest.FreePort(t), Person: NewPerson{Name: "partner", Key: pub}}); err != nil {
-		t.Fatal(err)
-	}
-	d, err := a.Start(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.StopNow(); <-a.Done(); _ = a.Exited() })
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	d := start(t, a)
 	file := filepath.Join(t.TempDir(), "report.pdf")
 	if err := os.WriteFile(file, []byte("report"), 0o600); err != nil {
 		t.Fatal(err)
@@ -198,7 +201,7 @@ func TestActivity(t *testing.T) {
 	if err := os.Rename(a.G.Layout.AuditLog(), a.G.Layout.AuditLog()+".1"); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := a.SetOnConflict(ctx, "rename"); err != nil || !c.Reloaded {
+	if c, err := a.Recheck(ctx); err != nil || !c.Reloaded {
 		t.Fatalf("reload: %+v, %v", c, err)
 	}
 	upload("three.pdf")

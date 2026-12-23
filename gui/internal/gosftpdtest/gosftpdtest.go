@@ -76,6 +76,20 @@ func KeyPair(tb testing.TB) (file, pub string) {
 	return file, strings.TrimSpace(string(data))
 }
 
+// Reachable is a name of the server on all interfaces that its known_hosts
+// line lists: host, the machine's name, if it resolves, else one of its
+// addresses. Loopback addresses are not listed.
+func Reachable(tb testing.TB, host string, addresses []string) string {
+	tb.Helper()
+	if _, err := net.DefaultResolver.LookupHost(tb.Context(), host); err == nil {
+		return host
+	}
+	if len(addresses) == 0 {
+		tb.Skip("the server has no name or address to connect to")
+	}
+	return addresses[0]
+}
+
 // sftp is OpenSSH sftp, reading a batch of commands from its stdin, as
 // user with key on host and port. It checks the host key against the
 // knownHosts line.
@@ -141,11 +155,18 @@ func SlowUpload(tb testing.TB, host string, port int, knownHosts, user, key, nam
 // host and port, checking the host key against the knownHosts line.
 func SFTP(tb testing.TB, host string, port int, knownHosts, user, key, batch string) string {
 	tb.Helper()
-	cmd := sftp(tb, host, port, knownHosts, user, key)
-	cmd.Stdin = strings.NewReader(batch)
-	out, err := cmd.CombinedOutput()
+	out, err := TrySFTP(tb, host, port, knownHosts, user, key, batch)
 	if err != nil {
 		tb.Fatalf("sftp: %v\n%s", err, out)
 	}
-	return string(out)
+	return out
+}
+
+// TrySFTP is SFTP that may fail: a login refused, a command.
+func TrySFTP(tb testing.TB, host string, port int, knownHosts, user, key, batch string) (out string, err error) {
+	tb.Helper()
+	cmd := sftp(tb, host, port, knownHosts, user, key)
+	cmd.Stdin = strings.NewReader(batch)
+	b, err := cmd.CombinedOutput()
+	return string(b), err
 }

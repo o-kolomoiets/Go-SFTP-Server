@@ -104,16 +104,54 @@ func TestPasswords(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	re := regexp.MustCompile(`^[A-Za-z0-9_-]{16}$`)
+	// Five groups of four characters that are not mistaken for others.
+	re := regexp.MustCompile(`^[a-km-np-z2-9]{4}(-[a-km-np-z2-9]{4}){4}$`)
 	a, b := GeneratePassword(), GeneratePassword()
-	if !re.MatchString(a) || a == b {
+	if !re.MatchString(a) || a == b || CheckPassword(a) != nil {
 		t.Errorf("GeneratePassword: %q, %q", a, b)
+	}
+	seen := map[rune]bool{}
+	for range 200 {
+		for _, r := range GeneratePassword() {
+			seen[r] = true
+		}
+	}
+	if len(seen) != len(passwordChars)+1 { // and the hyphen
+		t.Errorf("200 passwords have %d different characters, want %d", len(seen), len(passwordChars)+1)
+	}
+}
+
+func TestCheckName(t *testing.T) {
+	for name, want := range map[string]string{ // "" for a name that is fine
+		"anna": "", "ben.miller": "", "7up": "", "a_b-c": "", strings.Repeat("x", 32): "",
+		"":                      "give the person a name",
+		"Anna":                  "for example anna",
+		"Ben Miller":            "for example ben.miller",
+		" -Zoë K-":              "for example zo.k",
+		strings.Repeat("x", 33): "for example " + strings.Repeat("x", 32),
+		"_x":                    "for example x",
+	} {
+		if err := CheckName(name); (want == "") != (err == nil) || err != nil && !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("CheckName(%q) = %v, want %q", name, err, want)
+		}
+	}
+	if err := CheckName("Оля"); err == nil || strings.Contains(err.Error(), "for example") {
+		t.Errorf("a name with nothing to keep: %v", err)
+	}
+}
+
+func TestFolderDir(t *testing.T) {
+	for path, want := range map[string]string{"/srv/in": "/srv/in", "/srv/homes/{user}": "/srv/homes", "/srv/{user}/in": "/srv/{user}/in"} {
+		if got := (Folder{Path: path}).Dir(); got != want {
+			t.Errorf("Dir of %s = %s, want %s", path, got, want)
+		}
 	}
 }
 
 func TestCheckKey(t *testing.T) {
 	for _, k := range []string{
 		"ssh-ed25519 AAAA",
+		"ssh-ed25519\tAAAA\tbob",
 		"ssh-rsa AAAAB3Nza bob@laptop",
 		"ecdsa-sha2-nistp256 AAAA bob",
 		"sk-ssh-ed25519@openssh.com AAAA",

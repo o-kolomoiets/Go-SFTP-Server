@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -36,6 +37,10 @@ type Event struct {
 	RestartRequired string    `json:"restart_required"`
 	Disconnected    int       `json:"disconnected"`
 	Landlock        string    `json:"landlock"`
+	Attempts        int       `json:"attempts"`
+
+	// Times is how many events in a row Activity put together in this one.
+	Times int `json:"-"`
 }
 
 // ReloadResult is a server.reload event.
@@ -208,10 +213,14 @@ type Activity struct {
 	Landlock  string // server.start's landlock: v2 to v5, off, unavailable, ...
 	Sessions  map[string]Session
 	Transfers []Event
+	// Known are the people of the configuration. Failed logins of others
+	// are not listed: anyone who finds the server tries names.
+	Known map[string]bool
 }
 
 // transferEvents are the events Activity lists: finished transfers and
-// changes, and what was refused.
+// changes, and what was refused. It lists the failed logins of people it
+// knows too.
 var transferEvents = map[string]bool{
 	"fs.upload": true, "fs.download": true, "fs.rename": true, "fs.remove": true,
 	"fs.mkdir": true, "fs.rmdir": true, "fs.setstat": true, "fs.denied": true,
@@ -242,12 +251,44 @@ func (a *Activity) Apply(e Event) {
 				delete(a.Sessions, k)
 			}
 		}
-	case transferEvents[e.Name]:
-		a.Transfers = slices.Insert(a.Transfers, 0, e)
-		if len(a.Transfers) > MaxTransfers {
-			a.Transfers = a.Transfers[:MaxTransfers]
+	case e.Name == "auth.failure":
+		// With no attempt, whoever it was left before they tried.
+		if !a.Known[e.User] || e.Attempts == 0 {
+			return
 		}
+		// Programs try again and again: one entry for a series from one
+		// address, so that it does not push the transfers out.
+		if len(a.Transfers) > 0 && sameLogin(a.Transfers[0], e) {
+			e.Times = max(a.Transfers[0].Times, 1) + 1
+			a.Transfers[0] = e
+			return
+		}
+		a.list(e)
+	case transferEvents[e.Name]:
+		a.list(e)
 	}
+}
+
+// list adds e to the transfers, which keep the newest.
+func (a *Activity) list(e Event) {
+	a.Transfers = slices.Insert(a.Transfers, 0, e)
+	if len(a.Transfers) > MaxTransfers {
+		a.Transfers = a.Transfers[:MaxTransfers]
+	}
+}
+
+// sameLogin reports whether two events are failed logins of one person
+// from one address for one reason.
+func sameLogin(x, y Event) bool {
+	return x.Name == y.Name && x.User == y.User && x.Reason == y.Reason && x.RemoteHost() == y.RemoteHost()
+}
+
+// RemoteHost is the address of the one who connected, without the port.
+func (e Event) RemoteHost() string {
+	if host, _, err := net.SplitHostPort(e.RemoteAddr); err == nil {
+		return host
+	}
+	return e.RemoteAddr
 }
 
 // Exited is gosftpd's exit: nobody is connected any more, also after a
@@ -261,8 +302,7 @@ func (a *Activity) Exited() {
 // Reset forgets everything: the log became another file or shorter, and
 // Poll reads it again from its start.
 func (a *Activity) Reset() {
-	running := a.Running
-	*a = Activity{Running: running}
+	*a = Activity{Running: a.Running, Known: a.Known}
 }
 
 // Connected returns the sessions, the oldest first.

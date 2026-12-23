@@ -27,15 +27,25 @@ type Entry struct {
 	Time   time.Time
 	User   string
 	What   string // what happened, in plain words
-	File   string // the path the person saw; for a rename, from → to
+	File   string // the path the person saw; for a rename, from → to; for a failed login, the address it came from
 	Bytes  int64  // uploads and downloads
 	Failed bool   // a refusal, or a result other than ok
+	Times  int    // how many failed logins in a row it stands for
 }
 
 // Describe puts an audit event of a transfer or change in plain words.
 func Describe(e supervisor.Event) Entry {
-	en := Entry{Time: e.Time, User: e.User, File: e.Path}
+	en := Entry{Time: e.Time, User: e.User, File: e.Path, Times: max(e.Times, 1)}
 	switch e.Name {
+	case "auth.failure":
+		why, ok := loginReasons[e.Reason]
+		if !ok {
+			why = plainReason(e.Reason)
+		}
+		en.What, en.File, en.Failed = "Could not sign in: "+why, "from "+e.RemoteHost(), true
+		if en.Times > 1 {
+			en.What += fmt.Sprintf(" (%d times)", en.Times)
+		}
 	case "fs.upload":
 		en.Bytes = e.Bytes
 		if e.FinalPath != "" {
@@ -84,7 +94,7 @@ func Describe(e supervisor.Event) Entry {
 		en.What = e.Name
 	}
 	switch {
-	case e.Result == "" || e.Result == "ok" || e.Name == "fs.denied":
+	case e.Result == "" || e.Result == "ok" || en.Failed:
 	case e.Name == "fs.upload":
 		en.What, en.Failed = failedUpload(e), true
 	default:
@@ -153,6 +163,22 @@ var plainReasons = map[string]string{
 	"mount_unavailable":                   "the folder cannot be opened",
 }
 
+// loginReasons say why a login failed (auth.failure's reason): with one,
+// the password or key was right.
+var loginReasons = map[string]string{
+	"":                   "wrong password or key",
+	"disabled":           "they are disabled",
+	"expired":            "their access has expired",
+	"address":            "not allowed from this address",
+	"key_expired":        "their key has expired",
+	"key_revoked":        "their key was revoked",
+	"cert_expired":       "their certificate has expired",
+	"cert_not_yet_valid": "their certificate is not valid yet",
+	"cert_principal":     "their certificate is for someone else",
+	"cert_invalid":       "their certificate cannot be used",
+	"removed":            "what they sign in with was just changed",
+}
+
 // opVerbs say what a refused operation (fs.denied's op) would have done.
 var opVerbs = map[string]string{
 	"upload": "upload", "download": "download", "remove": "delete", "rename": "rename",
@@ -160,17 +186,18 @@ var opVerbs = map[string]string{
 	"list": "list a folder", "stat": "look at a file", "write": "write", "read": "read",
 }
 
-// Filter keeps the entries whose person, file or description contains
-// text, ignoring case; all of them for an empty text.
+// Filter keeps the entries that contain every word of text in their
+// person, file or description, ignoring case; all of them for an empty
+// text.
 func Filter(entries []Entry, text string) []Entry {
-	text = strings.ToLower(strings.TrimSpace(text))
-	if text == "" {
+	words := strings.Fields(strings.ToLower(text))
+	if len(words) == 0 {
 		return entries
 	}
 	var out []Entry
 	for _, e := range entries {
-		if strings.Contains(strings.ToLower(e.User), text) || strings.Contains(strings.ToLower(e.File), text) ||
-			strings.Contains(strings.ToLower(e.What), text) {
+		all := strings.ToLower(e.User + "\n" + e.File + "\n" + e.What)
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(all, w) }) {
 			out = append(out, e)
 		}
 	}
@@ -206,23 +233,44 @@ func (a *App) Activity() (Snapshot, error) {
 	for _, e := range a.activity.Transfers {
 		s.Entries = append(s.Entries, Describe(e))
 	}
-	for _, e := range a.logTail {
-		if e.seq > a.cleared {
-			s.Warnings = addWarning(s.Warnings, e)
-		}
+	for _, w := range a.warnings {
+		s.Warnings = append(s.Warnings, w.Warning)
 	}
 	return s, err
 }
 
-// addWarning adds e at the end of ws. A text that is there already moves
-// to the end: each is shown once, at its last time.
-func addWarning(ws []Warning, e logEntry) []Warning {
-	w := Warning{Time: e.at, Text: e.plain, Times: 1}
-	if i := slices.IndexFunc(ws, func(o Warning) bool { return o.Text == w.Text }); i >= 0 {
-		w.Times += ws[i].Times
-		ws = slices.Delete(ws, i, i+1)
+// warning is a Warning and what a reload does with it.
+type warning struct {
+	Warning
+	seq   int  // the number of the last line of the log that said it
+	state bool // about the configuration: every reload says it again while it holds
+}
+
+// maxWarnings is how many warnings the App keeps, each once.
+const maxWarnings = 50
+
+// warnLocked takes in a line of the log as a warning. One that is there
+// already moves to the end: each is shown once, at its last time. a.mu is
+// held.
+func (a *App) warnLocked(at time.Time, r supervisor.LogRecord) {
+	w := warning{Warning: Warning{Time: at, Text: PlainRecord(r), Times: 1}, seq: a.logSeq, state: a.repeated(r)}
+	if i := slices.IndexFunc(a.warnings, func(o warning) bool { return o.Text == w.Text }); i >= 0 {
+		if !w.state { // said again, not come again
+			w.Times += a.warnings[i].Times
+		}
+		a.warnings = slices.Delete(a.warnings, i, i+1)
 	}
-	return append(ws, w)
+	a.warnings = append(a.warnings, w)
+	if len(a.warnings) > maxWarnings {
+		a.warnings = a.warnings[len(a.warnings)-maxWarnings:]
+	}
+}
+
+// repeated reports whether a reload that succeeds logs r again while it
+// holds. What gosftpd says of Landlock when it starts holds until it stops,
+// and is said only then.
+func (a *App) repeated(r supervisor.LogRecord) bool {
+	return aboutConfiguration(r) || r.Msg == "landlock" && a.reloaded
 }
 
 // ClearActivity hides the entries shown so far, here and in later runs
@@ -234,7 +282,7 @@ func (a *App) ClearActivity() error {
 	f := a.followerLocked()
 	pos := f.Position()
 	a.activity.Transfers = nil
-	a.cleared = a.logSeq
+	a.warnings = nil
 	a.mu.Unlock()
 	if a.PrefsPath == "" {
 		return nil
@@ -351,7 +399,7 @@ var plainWarnings = []struct{ prefix, text string }{
 // now, not about something that happened: a reload that succeeds logs such
 // a warning again while it holds.
 func aboutConfiguration(r supervisor.LogRecord) bool {
-	return r.Msg == "configuration" || r.Msg == "landlock" || slices.ContainsFunc([]string{
+	return r.Msg == "configuration" || slices.ContainsFunc([]string{
 		"mount unavailable", "this setting changes only at restart", "host keys cannot be used", "cannot reopen the audit log",
 	}, func(prefix string) bool { return strings.HasPrefix(r.Msg, prefix) })
 }
@@ -374,8 +422,11 @@ var plainDetails = []struct {
 // is a known one, else as FormatRecord shows it.
 func PlainRecord(r supervisor.LogRecord) string {
 	detail, _ := r.Attrs["detail"].(string)
-	if r.Msg == "mount unavailable" {
+	switch r.Msg {
+	case "mount unavailable":
 		detail, _ = r.Attrs["err"].(string)
+	case "mount unavailable for this session":
+		return fmt.Sprintf("%v could not use the folder %v: it cannot be opened.", r.Attrs["user"], r.Attrs["mount"])
 	}
 	if detail != "" {
 		for _, d := range plainDetails {

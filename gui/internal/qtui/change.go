@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build unix
+
+package qtui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
+)
+
+// Once a folder was shared, every change is a gosftpd command, run at
+// once, and read by gosftpd at once while it shares (ADR 0013,
+// "Lifecycle"). What it cannot apply at once the window names until it
+// does: settings that need a restart, and the access of people who are
+// connected (ADR 0013, "Restarts").
+
+// change is a change of the configuration.
+type change struct {
+	done     string // what it did, to say once it is done
+	rewrites bool   // it writes config.toml again, without what was set there by hand
+	run      func(ctx context.Context, cur app.Current) (app.Change, error)
+	then     func() // called once it succeeded; may be nil
+}
+
+// quiet reports whether nothing is under way that the window's own checks
+// would disturb.
+func (w *Window) quiet() bool {
+	return !w.busy && w.dialogs == 0 && !w.quitDone && (w.state == idle || w.state == sharing)
+}
+
+// do runs a change off the main thread, reads the configuration again and
+// shows both. It asks first when the change drops settings made by hand.
+func (w *Window) do(c change) {
+	if w.busy || w.state != idle && w.state != sharing {
+		// gosftpd stopped or started again while a question was open.
+		w.showConfig()
+		w.fail("Nothing was changed: the server was stopping or starting. Try again now.", "")
+		return
+	}
+	cur := w.cur
+	if c.rewrites && len(cur.ByHand) > 0 {
+		if !w.mayRewrite() {
+			w.showConfig()
+			return
+		}
+		cur.Drop = true
+	}
+	w.readActivity() // the people connected have the access of before
+	w.busy = true
+	wasSharing := w.state == sharing
+	w.updateEnabled()
+	w.setStatus("Saving…")
+	w.run(func(ctx context.Context) func() {
+		did, err := c.run(ctx, cur)
+		after, loadErr := w.app.Load(ctx)
+		return func() {
+			w.busy = false
+			w.readActivity() // those who connected meanwhile, too
+			before := w.cur
+			if loadErr == nil {
+				w.show(after)
+			}
+			if err == nil && c.then != nil {
+				c.then()
+			}
+			w.changed(c.done, before, did, firstError(err, loadErr), wasSharing)
+			w.afterChange()
+		}
+	})
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mayRewrite asks before a change that writes config.toml again, which
+// would drop settings made by hand.
+func (w *Window) mayRewrite() bool {
+	if w.confirm("Drop the settings made by hand?", fmt.Sprintf("%s has settings made by hand: %s. "+
+		"This change writes the file again without them. To keep them, press No, quit gosftpd-gui and make the change in the file.",
+		w.app.G.Layout.Config(), strings.Join(w.cur.ByHand, ", "))) {
+		return true
+	}
+	w.setStatus("Nothing was changed: the settings made by hand stay.")
+	return false
+}
+
+// afterChange closes the window if it was closed while the change ran.
+func (w *Window) afterChange() {
+	if !w.quitDone {
+		return
+	}
+	switch w.state {
+	case sharing:
+		w.stopSharing(false) // gosftpd's exit quits
+	case idle:
+		w.setState(idle) // quits
+	case loading, working, stopping, restarting, broken:
+		// A start, stop or restart under way quits when it ends.
+	}
+}
+
+// changed shows what a change did: an error, a reload gosftpd refused, or
+// done, with who has it only later. before is the configuration it
+// changed; wasSharing is whether gosftpd shared when it began.
+func (w *Window) changed(done string, before app.Current, c app.Change, err error, wasSharing bool) {
+	if c.Reloaded {
+		w.pending, w.held = c.RestartRequired, false
+	}
+	w.updateEnabled()
+	if wasSharing && w.state != sharing {
+		// gosftpd stopped, or stops, during the change: the status says
+		// so, and stays.
+		note := "Saved meanwhile: " + done + " It applies when sharing starts again."
+		if err != nil {
+			note = "The change made meanwhile failed: " + err.Error()
+		}
+		w.appendMore(joinNonEmpty(note, c.Warnings))
+		return
+	}
+	if err != nil {
+		text := summary(err)
+		w.held = true // or a restart would wipe the error out
+		switch {
+		case c.Reloaded:
+			text += " gosftpd read what was saved before the error, and uses it already."
+		case c.ReloadFailed != "":
+			text += fmt.Sprintf(" gosftpd also refused to read the configuration (%s) and keeps sharing as before.", c.ReloadFailed)
+		}
+		w.fail(text, joinNonEmpty(commandOf(err), c.Warnings, c.ReloadDetail))
+		return
+	}
+	if c.ReloadFailed != "" {
+		w.fail(fmt.Sprintf("%s But gosftpd refused to read its configuration (%s), and shares as before: this applies when sharing starts again.", done, c.ReloadFailed),
+			joinNonEmpty(c.ReloadDetail, c.Warnings))
+		return
+	}
+	w.showMore(c.Warnings)
+	switch c.Disconnected {
+	case 0:
+	case 1:
+		done += " Their connection ended."
+	default:
+		done += fmt.Sprintf(" %d connections ended.", c.Disconnected)
+	}
+	if w.state == sharing {
+		if later := w.gain(before); len(later) > 0 {
+			done += fmt.Sprintf(" %s connected: they have it once they connect again.", isAre(later))
+		}
+	}
+	w.setStatus(done)
+	if w.restartDue() {
+		w.restart(done)
+	}
+}
+
+// summary says what went wrong with a change of the configuration, as a
+// sentence.
+func summary(err error) string {
+	text := strings.TrimSuffix(err.Error(), ".") + "."
+	if _, ok := errors.AsType[*supervisor.ChangedError](err); ok {
+		text += " This is how things are now: make the change again if you still want it."
+	}
+	return text
+}
+
+// commandOf is the gosftpd command that failed with err, for whoever
+// looks into it; "" when it was not one.
+func commandOf(err error) string {
+	if ce, ok := errors.AsType[*supervisor.CommandError](err); ok {
+		return ce.Command()
+	}
+	return ""
+}
+
+// includes reports whether permissions a allow at least what b does, for
+// gosftpd's presets: full covers all, readwrite covers read and upload.
+func includes(a, b string) bool {
+	switch {
+	case a == b, b == "":
+		return true
+	case a == "full":
+		return slices.Contains([]string{"read", "upload", "readwrite"}, b)
+	case a == "readwrite":
+		return b == "read" || b == "upload"
+	}
+	return false
+}
+
+// narrows reports whether access after takes anything away that before
+// gave.
+func narrows(before, after map[string]string) bool {
+	for folder, p := range before {
+		if !includes(after[folder], p) {
+			return true
+		}
+	}
+	return false
+}
+
+// effective is what the person named name may do with cur, folder name to
+// permissions: in a read-only folder no more than read it. ok is false for
+// someone who may not sign in.
+func effective(cur app.Current, name string) (access map[string]string, ok bool) {
+	i := slices.IndexFunc(cur.People, func(p supervisor.Person) bool { return p.Name == name })
+	if i < 0 || cur.People[i].Status != "active" {
+		return nil, false
+	}
+	access = maps.Clone(cur.People[i].Access)
+	for _, f := range cur.Settings.Folders {
+		if perm, has := access[f.Name]; has && f.ReadOnly {
+			switch perm {
+			case "read":
+			case "readwrite", "full":
+				access[f.Name] = "read"
+			case "upload":
+				delete(access, f.Name)
+			default: // by hand
+				access[f.Name] = "read only: " + perm
+			}
+		}
+	}
+	return access, true
+}
+
+// keepers are the people who are connected and may do more on a
+// connection than the configuration gives them now: a connection keeps the
+// access it began with (ADR 0005).
+func (w *Window) keepers() []string {
+	// A reload ends the connections of people who may not sign in any
+	// more, unless that was turned off by hand.
+	ends := !slices.Contains(w.cur.ByHand, "reload.disconnect_removed_users")
+	var names []string
+	for _, s := range w.snap.Connected {
+		now, ok := effective(w.cur, s.User)
+		if !ok && ends || slices.Contains(names, s.User) {
+			continue
+		}
+		if narrows(w.has[s.ConnID], now) {
+			names = append(names, s.User)
+		}
+	}
+	return names
+}
+
+// gain are the people who are connected and may do more now than with
+// before, once they connect again.
+func (w *Window) gain(before app.Current) []string {
+	var names []string
+	for _, name := range w.who {
+		had, _ := effective(before, name)
+		if now, _ := effective(w.cur, name); narrows(now, had) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// waits is what of the configuration does not apply yet, and what stands in
+// the way.
+type waits struct {
+	pending []string // the settings that need a restart
+	keep    []string // the people who keep more access than they have now
+	who     []string // the people connected
+	missing []string // the folders not found, without which gosftpd does not start
+	held    bool     // it does not restart by itself
+}
+
+// text says what waits, and until when; "" when nothing does.
+func (n waits) text() string {
+	var out []string
+	if len(n.pending) > 0 {
+		out = append(out, "The server has to start again to "+restartDoes(n.pending)+".")
+		switch {
+		case len(n.missing) > 0:
+			out = append(out, fmt.Sprintf("It cannot while %s missing: find or remove what is missing first.", foldersAre(n.missing)))
+		case n.held:
+			out = append(out, "Press Restart now to have it do so.")
+		case len(n.who) > 0:
+			out = append(out, fmt.Sprintf("It does so by itself once nobody is connected. %s connected now: Restart now does not wait, and may cut their transfers.", isAre(n.who)))
+		}
+	}
+	if len(n.keep) > 0 {
+		out = append(out, fmt.Sprintf("%s keep%s the access they had until they disconnect.", listed(n.keep), s(n.keep)))
+		if len(n.pending) == 0 && len(n.missing) == 0 {
+			out = append(out, "Restart now ends their connections.")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// mountKey matches a mount's key: $1 or $2 is the mount's name, $3 the key.
+var mountKey = regexp.MustCompile(`^mounts\.(?:"(.+)"|(.+))\.([a-z_]+)$`)
+
+// restartDoes says what a restart applies, for the keys of the
+// configuration that gosftpd names (restart_required).
+func restartDoes(keys []string) string {
+	var share, upload, other []string
+	for _, k := range keys {
+		m := mountKey.FindStringSubmatch(k)
+		switch {
+		case m != nil && m[3] == "path":
+			share = append(share, m[1]+m[2])
+		case m != nil && m[3] == "read_only":
+			upload = append(upload, m[1]+m[2])
+		default:
+			other = append(other, k)
+		}
+	}
+	var out []string
+	if len(share) > 0 {
+		out = append(out, "share "+folderNamed(share))
+	}
+	if len(upload) > 0 {
+		out = append(out, "let people upload to "+listed(upload))
+	}
+	if len(other) > 0 {
+		out = append(out, "use the new "+listed(other))
+	}
+	return listed(out)
+}
+
+// folderNamed is "the folder a", or "the folders a and b".
+func folderNamed(names []string) string {
+	if len(names) == 1 {
+		return "the folder " + names[0]
+	}
+	return "the folders " + listed(names)
+}
+
+// foldersAre is "the folder a is", or "the folders a and b are".
+func foldersAre(names []string) string {
+	if len(names) == 1 {
+		return folderNamed(names) + " is"
+	}
+	return folderNamed(names) + " are"
+}
+
+// isAre is "a is", or "a and b are".
+func isAre(names []string) string {
+	if len(names) == 1 {
+		return names[0] + " is"
+	}
+	return listed(names) + " are"
+}
+
+// restartDue reports whether the server can start again now to apply
+// something, and disturbs nobody.
+func (w *Window) restartDue() bool {
+	return w.state == sharing && len(w.pending) > 0 && len(w.who) == 0 && len(w.cur.Missing) == 0 && !w.held && w.quiet()
+}
+
+// offersRestart reports whether Restart now would do something, and can.
+func (w *Window) offersRestart() bool {
+	return w.state == sharing && len(w.cur.Missing) == 0 && (len(w.pending) > 0 || len(w.keepers()) > 0)
+}
+
+// showWaiting shows what does not apply yet, and Restart now when it helps
+// or ends the wait of a restart under way.
+func (w *Window) showWaiting() {
+	text := ""
+	if w.state == sharing && !w.busy && !w.restartDue() { // else it is on its way
+		text = waits{w.pending, w.keepers(), w.who, w.cur.Missing, w.held}.text()
+	}
+	if text != w.waiting.Text() {
+		w.waiting.SetText(text)
+		w.waiting.SetVisible(text != "")
+		if text != "" {
+			announce(w.waiting.QObject)
+		}
+	}
+	w.restartNow.SetVisible(w.hurry != nil && len(w.who) > 0 || w.offersRestart())
+	w.restartNow.SetEnabled(!w.busy)
+}
+
+// restartClicked is Restart now: with people connected it asks first and
+// names them. Pressed again while the restart waits for them, it cuts them
+// off.
+func (w *Window) restartClicked() {
+	if w.hurry != nil {
+		close(w.hurry)
+		w.hurry = nil
+		w.showWaiting()
+		w.setStatus("Restarting now…")
+		return
+	}
+	if len(w.who) > 0 && !w.confirm("Restart now?",
+		isAre(w.who)+" connected. The server waits up to 30 s for them to finish, then cuts their transfers.") {
+		return
+	}
+	if w.state != sharing || w.busy { // gosftpd exited while the question was open
+		return
+	}
+	w.restart("")
+}
+
+// restart stops gosftpd and starts it again. done is what the change did
+// that it applies, "" for one made earlier.
+func (w *Window) restart(done string) {
+	now := make(chan struct{})
+	w.hurry = now
+	w.setState(restarting)
+	if len(w.who) > 0 {
+		w.setStatus(fmt.Sprintf("Restarting: waiting up to 30 s for %s to disconnect. Restart now ends their connections.", listed(w.who)))
+	} else {
+		w.setStatus("Restarting the server…")
+	}
+	user := w.user
+	w.run(func(ctx context.Context) func() {
+		d, err := w.app.Restart(ctx, now)
+		return func() { w.restarted(d, user, done, err) }
+	})
+}
+
+// restarted shows how a restart ended.
+func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
+	w.hurry = nil
+	if err == nil {
+		msg := "The server started again with the changes."
+		if done != "" {
+			msg = done + " The server started again to apply it."
+		}
+		w.started(d, user, msg)
+		return
+	}
+	if _, ok := errors.AsType[*app.KeptError](err); ok {
+		w.held = true // until the next change
+		const kept = "The server was not restarted, and shares as before"
+		if me, ok := errors.AsType[*app.MissingError](err); ok {
+			w.setMissing(me.Names)
+			w.fail(kept+". "+notFound(w.cur.Settings.Folders, me.Names), "")
+		} else {
+			w.fail(kept+": "+err.Error(), commandOf(err))
+		}
+		w.setState(sharing)
+		w.afterChange()
+		return
+	}
+	if w.app.Sharing() {
+		w.setState(stopping)
+		select {
+		case <-w.app.Done(): // it exited before the restart began
+			w.exited()
+		default:
+			w.fail("The server still waits for connections to end, and does not start again by itself: press Stop now, then Start sharing.", err.Error())
+		}
+		return
+	}
+	w.who = nil
+	fmt.Fprintln(os.Stderr, "gosftpd-gui: restart:", err)
+	w.setState(idle)
+	w.startFailed(err, "The server stopped to restart and did not start again. ", "")
+}

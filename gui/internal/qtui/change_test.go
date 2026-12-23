@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build unix
+
+package qtui
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mappu/miqt/qt6/mainthread"
+
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
+)
+
+func TestNarrows(t *testing.T) {
+	for _, tc := range []struct {
+		before, after map[string]string
+		narrows       bool
+	}{
+		{map[string]string{"A": "read"}, map[string]string{"A": "read", "B": "upload"}, false},
+		{map[string]string{"A": "read"}, map[string]string{"A": "readwrite"}, false},
+		{map[string]string{"A": "upload"}, map[string]string{"A": "full"}, false},
+		{map[string]string{"A": "readwrite"}, map[string]string{"A": "read"}, true},
+		{map[string]string{"A": "read"}, map[string]string{"A": "upload"}, true},
+		{map[string]string{"A": "read"}, map[string]string{}, true},
+		{map[string]string{"A": "list,read"}, map[string]string{"A": "full"}, true}, // set by hand: any change counts
+	} {
+		if got := narrows(tc.before, tc.after); got != tc.narrows {
+			t.Errorf("narrows(%v, %v) = %v", tc.before, tc.after, got)
+		}
+	}
+}
+
+// Who keeps an access they have no more, and who has one only later, for
+// the changes that take or give any.
+func TestKeepersAndGain(t *testing.T) {
+	in, docs := supervisor.Folder{Name: "In"}, supervisor.Folder{Name: "Docs"}
+	readOnly := in
+	readOnly.ReadOnly = true
+	config := func(byHand []string, folders []supervisor.Folder, status string, access map[string]string) app.Current {
+		return app.Current{ByHand: byHand, Settings: supervisor.Settings{Folders: folders}, People: []supervisor.Person{{Name: "amy", Status: status, Access: access}}}
+	}
+	both := map[string]string{"In": "upload", "Docs": "read"}
+	for _, tc := range []struct {
+		what       string
+		now        app.Current
+		keep, gain bool
+	}{
+		{"nothing", config(nil, []supervisor.Folder{in, docs}, "active", both), false, false},
+		{"less access", config(nil, []supervisor.Folder{in, docs}, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
+		{"more access", config(nil, []supervisor.Folder{in, docs}, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
+		{"a folder taken away", config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
+		{"a folder made read-only", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
+		{"disabled", config(nil, []supervisor.Folder{in, docs}, "disabled", both), false, false}, // the reload ends it
+		{"disabled, and the reload ends nothing", config([]string{"reload.disconnect_removed_users"}, []supervisor.Folder{in, docs}, "disabled", both), true, false},
+	} {
+		before := config(nil, []supervisor.Folder{in, docs}, "active", both)
+		had, _ := effective(before, "amy")
+		w := &Window{
+			cur: tc.now, who: []string{"amy"}, has: map[string]map[string]string{"c1": had, "c2": had},
+			snap: app.Snapshot{Connected: []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}},
+		}
+		if got := slices.Equal(w.keepers(), []string{"amy"}); got != tc.keep {
+			t.Errorf("%s: keepers %q", tc.what, w.keepers())
+		}
+		if got := slices.Equal(w.gain(before), []string{"amy"}); got != tc.gain {
+			t.Errorf("%s: gain %q", tc.what, w.gain(before))
+		}
+	}
+}
+
+func TestWaits(t *testing.T) {
+	path, upload := []string{"mounts.Docs.path"}, []string{`mounts."My files".read_only`, "mounts.In.path", "mounts.Docs.path", "metrics.listen"}
+	for _, tc := range []struct {
+		n    waits
+		want string
+	}{
+		{waits{}, ""},
+		{waits{who: []string{"amy"}, missing: []string{"In"}}, ""},
+		{waits{pending: path}, "The server has to start again to share the folder Docs."},
+		{waits{pending: path, who: []string{"amy", "bob"}}, "The server has to start again to share the folder Docs. It does so by itself once nobody is connected. " +
+			"amy and bob are connected now: Restart now does not wait, and may cut their transfers."},
+		{waits{pending: path, held: true}, "The server has to start again to share the folder Docs. Press Restart now to have it do so."},
+		{waits{pending: upload, missing: []string{"In"}}, "The server has to start again to share the folders In and Docs, let people upload to My files and use the new metrics.listen. " +
+			"It cannot while the folder In is missing: find or remove what is missing first."},
+		{waits{keep: []string{"amy"}, who: []string{"amy"}}, "amy keeps the access they had until they disconnect. Restart now ends their connections."},
+		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect."},
+	} {
+		if got := tc.n.text(); got != tc.want {
+			t.Errorf("%+v:\n got %s\nwant %s", tc.n, got, tc.want)
+		}
+	}
+}
+
+// A change that would drop settings made by hand names them and asks; No
+// changes nothing, in the files and in the window.
+func TestSettingsByHand(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, docs)
+	_, a := shared(t, inbox)
+	byHand(t, a, func(s string) string { return s + "\n[limits]\nmax_connections = 50\n" })
+	config := func() string {
+		data, err := os.ReadFile(a.G.Layout.Config())
+		if err != nil {
+			t.Error(err)
+		}
+		return string(data)
+	}
+	edited := config()
+
+	w := open(t, a, Options{})
+	var asked []string
+	answer := false
+	port := on(w.port.Value)
+	mainthread.Wait(func() {
+		if more := w.more.ToPlainText(); !strings.Contains(more, "limits.max_connections") {
+			t.Errorf("the window does not name the setting: %q", more)
+		}
+		w.confirm = func(_, text string) bool { asked = append(asked, text); return answer }
+		bob := func(name, password string) {
+			w.name.SetText(name)
+			w.usePassword.SetChecked(true)
+			w.password.SetText(password)
+		}
+		for what, change := range map[string]func(){
+			"Add folder…":                     func() { w.AddFolder(docs) },
+			"on_conflict":                     func() { w.onConflict.SetCurrentIndex(1); w.setOnConflict(1) },
+			"Read only":                       func() { w.folders[0].access.SetCurrentIndex(accessRead); w.folderAccessChanged(w.folders[0]) },
+			"Password…":                       func() { w.applyPassword(person(w, "partner").p, "correct horse") },
+			"Add person":                      func() { bob("bob", "correct horse"); w.addPersonB.Click(); bob("", "") },
+			"Start sharing with a new person": func() { bob("bob", "correct horse"); w.start.Click(); bob("", "") },
+			"Start sharing on another port":   func() { w.port.SetValue(port + 1); w.start.Click() },
+		} {
+			asked = nil
+			change()
+			if len(asked) != 1 || !strings.Contains(asked[0], "limits.max_connections") || w.busy || w.state != idle {
+				t.Errorf("%s: asked %q, busy %v, state %d", what, asked, w.busy, w.state)
+				return
+			}
+			if s := w.status.Text(); !strings.HasPrefix(s, "Nothing was changed") {
+				t.Errorf("%s: status after No: %q", what, s)
+			}
+			if folderNames(w) != "Inbox" || w.onConflict.CurrentIndex() != 0 || w.folders[0].access.CurrentIndex() != accessUpload || w.port.Value() != port {
+				t.Errorf("%s: after No the window shows folders %s, on_conflict %d, access %d, port %d", what, folderNames(w), w.onConflict.CurrentIndex(), w.folders[0].access.CurrentIndex(), w.port.Value())
+			}
+		}
+		asked = nil
+		w.start.Click() // changes nothing: no question
+	})
+	started(t, w)
+	if len(asked) != 0 || config() != edited {
+		t.Errorf("a start that changes nothing asked %q, or changed the configuration", asked)
+	}
+	mainthread.Wait(func() {
+		answer = true
+		w.AddFolder(docs)
+	})
+	settled(t, w, "Docs to be shared", sharing)
+	if len(asked) != 1 || strings.Contains(config(), "max_connections = 50") || on(func() int { return len(w.cur.ByHand) }) != 0 || on(func() string { return folderNames(w) }) != "Docs,Inbox" {
+		t.Errorf("after Yes: asked %q\n%s", asked, config())
+	}
+}
+
+// What was changed in the files while the window was open is not undone:
+// the change is refused, the window shows the files, and the change can be
+// made again.
+func TestChangedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs, pics := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs"), filepath.Join(dir, "Pics")
+	mkdirs(t, inbox, docs, pics)
+	w, a := shared(t, inbox)
+	byHand(t, a, func(s string) string { return s + "\n[mounts.Docs]\npath = '" + docs + "'\n" })
+	mainthread.Wait(func() { w.AddFolder(pics) })
+	settled(t, w, "the change to be refused", idle)
+	mainthread.Wait(func() {
+		s := w.status.Text()
+		if !strings.HasPrefix(s, "Error: ") || !strings.Contains(s, "changed meanwhile") || !strings.HasSuffix(s, "This is how things are now: make the change again if you still want it.") {
+			t.Errorf("status: %q", s)
+		}
+		if got := folderNames(w); got != "Docs,Inbox" {
+			t.Errorf("the window shows %s", got)
+		}
+		w.AddFolder(pics)
+	})
+	settled(t, w, "Pics to be shared", idle)
+	if got := on(func() string { return folderNames(w) }); got != "Docs,Inbox,Pics" {
+		t.Errorf("folders %s (status %q)", got, status(w))
+	}
+
+	// A start with another port does not undo one made in the file.
+	port := on(w.port.Value)
+	byHand(t, a, func(s string) string {
+		return s + "\n[limits]\nmax_connections = 50\n"
+	})
+	mainthread.Wait(func() {
+		w.port.SetValue(port + 1)
+		w.start.Click()
+	})
+	settled(t, w, "the start to be refused", idle)
+	if s := status(w); !strings.Contains(s, "changed meanwhile") || a.Sharing() || on(func() []string { return w.cur.ByHand })[0] != "limits.max_connections" {
+		t.Errorf("status after a start over a new setting: %q", s)
+	}
+}
+
+// A change that ends after gosftpd stopped leaves the stop's message, and
+// offers no restart.
+func TestChangedAfterExit(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		w.state = idle
+		w.setStatus("Error: gosftpd stopped unexpectedly: signal: killed")
+		w.changed("Uploads to an existing file: refuse the upload.", app.Current{}, app.Change{Reloaded: true, RestartRequired: []string{"mounts.Docs.path"}}, nil, true)
+		if s := w.status.Text(); s != "Error: gosftpd stopped unexpectedly: signal: killed" || w.restartNow.IsVisible() || w.waiting.IsVisible() || w.state != idle {
+			t.Errorf("status %q, Restart now visible %v, state %d", s, w.restartNow.IsVisible(), w.state)
+		}
+		if !strings.Contains(w.more.ToPlainText(), "applies when sharing starts again") {
+			t.Errorf("details: %q", w.more.ToPlainText())
+		}
+		w.changed("Added bob.", app.Current{}, app.Change{ReloadFailed: "config", ReloadDetail: "ERROR no"}, nil, false)
+		if s := w.status.Text(); s != "Error: Added bob. But gosftpd refused to read its configuration (config), and shares as before: this applies when sharing starts again." || w.more.ToPlainText() != "ERROR no" {
+			t.Errorf("status after a reload that failed: %q", s)
+		}
+	})
+}
+
+// Restart now does nothing when gosftpd exited while its question was
+// open.
+func TestRestartAfterQuestion(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		w.poll.Stop()
+		w.state, w.who = sharing, []string{"partner"}
+		w.confirm = func(string, string) bool { w.state = idle; return true }
+		w.restartClicked()
+		if w.state != idle {
+			t.Errorf("state %d after the question", w.state)
+		}
+	})
+}
+
+// Closing the window during a change closes it once the change is done,
+// not half-way through.
+func TestCloseDuringChange(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "Inbox")
+	mkdirs(t, inbox)
+	w, _ := shared(t, inbox)
+	quits := 0
+	mainthread.Wait(func() {
+		w.quit = func() { quits++ }
+		w.setOnConflict(2)
+		if !w.busy || w.win.Close() {
+			t.Error("the window closed during a change")
+		}
+	})
+	waitFor(t, "the change and the quit", func() bool { return !w.busy && quits > 0 })
+	if got := on(func() string { return w.cur.Settings.OnConflict }); got != "overwrite" {
+		t.Errorf("on_conflict = %q", got)
+	}
+}

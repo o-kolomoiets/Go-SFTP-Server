@@ -29,13 +29,15 @@ type CommandError struct {
 }
 
 func (e *CommandError) Error() string {
-	msg := strings.TrimSpace(e.Stderr)
-	msg = strings.TrimPrefix(msg, "Error: ")
+	msg := strings.TrimPrefix(strings.TrimSpace(e.Stderr), "Error: ")
 	if msg == "" {
-		msg = fmt.Sprintf("exit status %d", e.Code)
+		return fmt.Sprintf("%s: exit status %d", e.Command(), e.Code)
 	}
-	return fmt.Sprintf("gosftpd %s: %s", strings.Join(e.Args, " "), msg)
+	return msg
 }
+
+// Command is the command line, for whoever looks into the error.
+func (e *CommandError) Command() string { return "gosftpd " + strings.Join(e.Args, " ") }
 
 // childEnv is env without what would change the gosftpd the GUI starts:
 // the GOSFTPD_* variables (GOSFTPD_LISTEN overrides where it listens) and
