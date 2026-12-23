@@ -54,6 +54,10 @@ type Config struct {
 	// file.
 	File  string   `toml:"-"`
 	Files []string `toml:"-"`
+	// SetInFile are the keys that File itself sets, sorted, without the
+	// tables that hold them: limits.max_connections, mounts.inbox.path.
+	// The keys below users and hooks appear only as "users" and "hooks".
+	SetInFile []string `toml:"-"`
 	// AnyUser is set in zero-config mode (serve --dir): every SSH user name
 	// is accepted with these keys and gets full access to every mount.
 	AnyUser *ZeroConfigUser `toml:"-"`
@@ -440,6 +444,7 @@ func Load(path string) (*Config, error) {
 	for _, k := range md.Keys() {
 		c.defined[k.String()] = true
 	}
+	c.SetInFile = setKeys(md)
 	if c.Users == nil {
 		c.Users = map[string]*User{}
 	}
@@ -522,6 +527,21 @@ func printable(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// setKeys are the keys that a file sets, for Config.SetInFile.
+func setKeys(md toml.MetaData) []string {
+	var keys []string
+	for _, k := range md.Keys() {
+		switch {
+		case k[0] == "users" || k[0] == "hooks":
+			keys = append(keys, k[0])
+		case md.Type(k...) != "Hash": // not a table, whose keys follow
+			keys = append(keys, k.String())
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 func unknownKeys(file string, md toml.MetaData) error {

@@ -129,6 +129,53 @@ access = { a = "full", b = "read" }
 	}
 }
 
+// TestSetInFile: every way TOML writes a key gives its dotted name once;
+// tables, also empty ones, are not keys; users, hooks and included files
+// stay out.
+func TestSetInFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "more.toml"), []byte("[users.carol]\npassword_hash = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(writeConfig(t, dir, `config_version = 1
+include = ["more.toml"]
+log.level = "warn"
+limits = { max_connections = 50, "max_auth_tries" = 5 }
+[server]
+listen = [":2022"]
+[audit]
+[mounts]
+inline = { path = "/a" }
+[mounts."With space"]
+path = "/b"
+compound_extensions = []
+[users.alice]
+access = { inline = "read" }
+[users.bob]
+disabled = true
+[[hooks]]
+name = "a"
+on = ["fs.upload"]
+webhook = { url = "https://example.com/token" }
+[[hooks]]
+name = "b"
+on = ["fs.upload"]
+exec = { argv = ["/bin/true"] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"config_version", "hooks", "include", "limits.max_auth_tries", "limits.max_connections", "log.level",
+		`mounts."With space".compound_extensions`, `mounts."With space".path`, "mounts.inline.path", "server.listen", "users",
+	}
+	if !slices.Equal(c.SetInFile, want) {
+		t.Errorf("SetInFile = %q\nwant %q", c.SetInFile, want)
+	}
+}
+
 func TestUnknownKeys(t *testing.T) {
 	t.Parallel()
 

@@ -98,12 +98,14 @@ $GOSFTPD_LISTEN, $GOSFTPD_LOG_LEVEL and $GOSFTPD_LOG_FORMAT override. Exit
 code 2 means the configuration is invalid.
 
 With --json, print one JSON object instead, with the path of the file and
-these keys under their names in the file: the mounts (path, read_only,
-create, on_conflict), server.listen, server.host_keys, auth.methods,
-defaults.on_conflict, audit.output and reload.disconnect_removed_users.
-It leaves out the users and the hooks, and so every password hash, key and
-webhook URL; gosftpd user list --json lists the users. Later versions may
-add keys, never remove or rename one.`,
+these keys under their names in the file: include, server.listen,
+server.host_keys, server.host_key_auto_generate, auth.methods,
+defaults.on_conflict, the mounts (path, read_only, create, on_conflict),
+audit.output and reload.disconnect_removed_users. set_in_file names every
+key that the file sets, without its value. The users and the hooks are left
+out, and so every password hash, key and webhook URL; gosftpd user list
+--json lists the users. Later versions may add keys, never remove or rename
+one.`,
 		Example: `  gosftpd config show
   gosftpd config show --json --config /etc/gosftpd/config.toml`,
 		Args: noArgs,
@@ -142,10 +144,12 @@ add keys, never remove or rename one.`,
 // password hash, key or allow_from is printed. The hooks are left out
 // too: a webhook URL or an exec argument can hold a token.
 type configShowJSON struct {
-	File   string `json:"file"`
-	Server struct {
-		Listen   []string `json:"listen"`
-		HostKeys []string `json:"host_keys"`
+	File    string   `json:"file"`
+	Include []string `json:"include"`
+	Server  struct {
+		Listen              []string `json:"listen"`
+		HostKeys            []string `json:"host_keys"`
+		HostKeyAutoGenerate bool     `json:"host_key_auto_generate"`
 	} `json:"server"`
 	Auth struct {
 		Methods []string `json:"methods"`
@@ -160,6 +164,7 @@ type configShowJSON struct {
 	Reload struct {
 		DisconnectRemovedUsers bool `json:"disconnect_removed_users"`
 	} `json:"reload"`
+	SetInFile []string `json:"set_in_file"`
 }
 
 // configShowMount is a mount of configShowJSON. OnConflict is the mount's
@@ -176,8 +181,10 @@ func newConfigShowJSON(c *config.Config) configShowJSON {
 	var j configShowJSON
 	j.File = c.File
 	// Copies that are never nil, so that an empty list is [], not null.
+	j.Include = append([]string{}, c.Include...)
 	j.Server.Listen = append([]string{}, c.Server.Listen...)
 	j.Server.HostKeys = append([]string{}, c.Server.HostKeys...)
+	j.Server.HostKeyAutoGenerate = c.Server.HostKeyAutoGenerate
 	j.Auth.Methods = append([]string{}, c.Auth.Methods...)
 	j.Defaults.OnConflict = c.Defaults.OnConflict
 	j.Mounts = make(map[string]configShowMount, len(c.Mounts))
@@ -186,6 +193,7 @@ func newConfigShowJSON(c *config.Config) configShowJSON {
 	}
 	j.Audit.Output = c.Audit.Output
 	j.Reload.DisconnectRemovedUsers = c.Reload.DisconnectRemovedUsers
+	j.SetInFile = append([]string{}, c.SetInFile...)
 	return j
 }
 
@@ -214,8 +222,11 @@ func checkShowUTF8(j configShowJSON) error {
 		}
 		return configError{fmt.Errorf("config show --json: %s %q is not valid UTF-8, which JSON cannot carry; use config show", field, v)}
 	}
-	fields := make([][2]string, 0, 2+len(j.Server.Listen)+len(j.Server.HostKeys)+2*len(j.Mounts))
+	fields := make([][2]string, 0, 2+len(j.Include)+len(j.Server.Listen)+len(j.Server.HostKeys)+2*len(j.Mounts))
 	fields = append(fields, [2]string{"file", j.File}, [2]string{"audit.output", j.Audit.Output})
+	for _, v := range j.Include {
+		fields = append(fields, [2]string{"include", v})
+	}
 	for _, v := range j.Server.Listen {
 		fields = append(fields, [2]string{"server.listen", v})
 	}
