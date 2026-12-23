@@ -8,256 +8,202 @@ Incompatible changes are prefixed with **BREAKING:**.
 
 ## [Unreleased]
 
+A desktop app, `gosftpd-gui`, that shares folders from your own computer
+without a terminal ([docs/gui.md](docs/gui.md)). Uploads with OpenSSH's
+`sftp` about twice as fast, and a quarter less CPU time for many small files
+([docs/benchmarks.md](docs/benchmarks.md)). And fixes for what a check of
+the code against the security checklist found
+([docs/security/self-assessment.md](docs/security/self-assessment.md)):
+uploads already open can no longer fill the disk, and connections that
+never log in can no longer keep others out for good. An existing v0.5.0
+configuration needs no change, but read Upgrading below if you have an old
+RSA host key or a monitor that keeps connections open.
+
 ### Added
 
+- `gosftpd-gui`, a desktop app for Linux and macOS. It runs the gosftpd it
+  comes with while its window is open, and changes the configuration only
+  through gosftpd's commands ([ADR 0013](docs/adr/0013-desktop-gui.md)). In
+  its window you:
+  - choose the folders to share, each one open to uploads or read only, the
+    port, and what happens to an upload with the name of an existing file;
+  - add people with a password, typed or generated and shown once, or with
+    their public key, and say what each may do in each folder: read, upload,
+    read and write, or full;
+  - start sharing and copy the connection details to send them: host, port,
+    user, the host key's fingerprint, the `known_hosts` line and the `sftp`
+    command;
+  - see under Activity who is connected and the latest finished uploads,
+    downloads and changes, with the time, the person, the size and the
+    file, a filter, and gosftpd's warnings in plain words;
+  - change a password, or disable or remove someone, which ends their
+    connections at once.
+
+  Changes apply while sharing. A connected person gets a changed access
+  when they connect again, and the app says so before a change that moves
+  someone's paths. When a change needs a restart of gosftpd (under Landlock,
+  a new folder), the app restarts it if nobody is connected, and otherwise
+  offers to. Closing the window stops sharing, after asking when someone is
+  connected. The app refuses to run as root.
+- The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
+  later, an rpm for Fedora 44 and later, an rpm for EL 9 with EPEL, and an
+  Arch package, which use the system's Qt 6; and for macOS 14.4 or later on
+  Apple silicon a `.dmg` with its own Qt. The macOS app is not notarized, so
+  macOS asks once before its first start (System Settings, Privacy &
+  Security, Open Anyway). The release lists them with an SBOM of each in the
+  signed `checksums.txt`, next to the source of the Qt that the `.dmg`
+  carries, after checking that the gosftpd in each is the release's own,
+  byte for byte. `make gui-packages` and, on a Mac, `make gui-macos` build
+  them; two builds of a commit give the same Linux packages, and
+  [docs/install.md](docs/install.md) says how to build a release's again.
+- For the app, and for other programs that run gosftpd or change its
+  configuration:
+  - `gosftpd serve --print-details` prints the connection details as one
+    JSON line on stdout once it serves, instead of the banner: `host`,
+    `port`, `host_key_fingerprint`, `known_hosts`, `pid` and `version` as
+    with `--ephemeral`, plus `listen`, `host_keys` and `addresses`. For a
+    server listening on all interfaces, `host` is the machine's name, and
+    `known_hosts` names it and every address. A start that fails prints
+    `{"error", "kind", "address"}` instead, where `kind` is `listen` (such
+    as a port in use), `config`, `sandbox` or `other`. The audit log must
+    then go to a file.
+  - `gosftpd serve --stop-on-stdin-eof` stops as SIGTERM does when its
+    stdin, a pipe or a socket, reaches end of file. When the program that
+    started gosftpd exits, even when killed, gosftpd drains and writes
+    `server.stop` instead of serving on unseen.
+  - `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
+    `--on-conflict`, `--audit-output` (it creates the file's directory, mode
+    0700), `--read-only MOUNT`, `--password-logins`,
+    `--disconnect-removed-users`, `--no-user` and `--no-create`.
+  - `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
+    replaces a user's access in its included file, keeping comments, after
+    checking the configuration. `user add` and `user set` take
+    `--password-stdin` (the first line of standard input, hashed as
+    `hash-password` does), so neither the password nor its hash is an
+    argument.
+  - `gosftpd user list --json` and `gosftpd config show --json` print the
+    users, and the part of the configuration the app reads, as JSON. No
+    password hash, key or webhook URL is printed.
+- [docs/gui.md](docs/gui.md), the app's guide: installing it, sharing a
+  folder, what the other person does, letting in people from another
+  network, people and folders, the activity, and what to do when people
+  cannot connect.
 - [docs/compatibility.md](docs/compatibility.md) says what the version
   number promises from 1.0: which interfaces are stable (the command line,
   exit codes, JSON output, environment variables, configuration schema 1,
   audit schema 1, metrics, hooks, the SFTP extensions, file names in the
-  mounts, the state directory, the container image and the packages), how
-  a name is deprecated, and which versions get fixes.
+  mounts, the state directory, the container image and the packages), how a
+  name is deprecated, and which versions get fixes.
+- [docs/security/self-assessment.md](docs/security/self-assessment.md)
+  checks every item of the security checklist against the code: where it is
+  enforced, which test notices if it stops, and what is still open.
 - [docs/benchmarks.md](docs/benchmarks.md) compares gosftpd with OpenSSH's
   `internal-sftp` (large files, many small files, a large listing, 32
-  clients at once) and says where gosftpd spends its time; `make bench`
-  runs the comparison (`test/bench`).
-- [docs/security/self-assessment.md](docs/security/self-assessment.md)
-  checks every item of the security checklist against the code: where it
-  is enforced, which test notices if it stops, and what is still open.
+  clients at once) and says where gosftpd spends its time; `make bench` runs
+  the comparison (`test/bench`).
 - Manual checklists for FileZilla and Cyberduck in
   [docs/interop.md](docs/interop.md), next to WinSCP's.
 - [docs/architecture.md](docs/architecture.md) explains how the code is
-  organized and how a connection and a request pass through it;
-  [docs/development.md](docs/development.md) how to build and test it, and
-  what CI runs.
-
-For the new desktop app, `gosftpd-gui`, which runs gosftpd as a child
-process and changes the configuration only through its commands
-([ADR 0013](docs/adr/0013-desktop-gui.md)):
-
-- `gosftpd serve --print-details` prints the connection details as one
-  JSON line on stdout once it serves, instead of the banner: `host`,
-  `port`, `host_key_fingerprint`, `known_hosts`, `pid` and `version` as
-  with `--ephemeral`, plus `listen`, `host_keys` and `addresses`. For a
-  server listening on all interfaces, `host` is the machine's name, and
-  `known_hosts` names it and every address. A start that fails prints
-  `{"error", "kind", "address"}` instead, where `kind` is `listen` (such
-  as a port in use), `config`, `sandbox` or `other`. The audit log must
-  then go to a file.
-- `gosftpd serve --stop-on-stdin-eof` stops as SIGTERM does when its
-  stdin, a pipe or a socket, reaches end of file. When the program that
-  started gosftpd exits, even when killed, gosftpd drains and writes
-  `server.stop` instead of serving on unseen.
-- `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
-  `--on-conflict`, `--audit-output` (it creates the file's directory,
-  mode 0700), `--read-only MOUNT`, `--password-logins`,
-  `--disconnect-removed-users`, `--no-user` and `--no-create`.
-- `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
-  replaces a user's access in its included file, keeping comments, after
-  checking the configuration. `user add` and `user set` take
-  `--password-stdin` (the first line of standard input, hashed as
-  `hash-password` does), so neither the password nor its hash is an
-  argument.
-- `gosftpd user list --json` and `gosftpd config show --json` print the
-  users, and the part of the configuration the GUI reads, as JSON. No
-  password hash, key or webhook URL is printed.
-- `gosftpd-gui` itself, in the `gui/` module, with its first screen,
-  "Share a folder" (the release has packages for Linux and an app for
-  macOS; `make gui` builds it from source with the Qt 6 development
-  files):
-  - choose one or more folders, each one that people may upload to or
-    only read;
-  - add a person with a password, typed or generated and shown once, or
-    with their public key;
-  - choose the port, then start and stop sharing;
-  - copy the connection details: host, port, user, the host key
-    fingerprint, the `known_hosts` line and the `sftp` command.
-
-  The GUI runs the gosftpd shipped with it and changes the configuration
-  only through gosftpd's commands. Closing the window stops sharing,
-  after asking when someone is connected. It refuses to run as root and
-  runs only on Qt's `xcb`, `wayland` and `cocoa` platforms.
-- In `gosftpd-gui`, once a folder is shared, people and folders change
-  at once, also while sharing; gosftpd reads each change at once (a
-  reload):
-  - the people are listed with how they sign in and what they may do in
-    each folder. Each has Access… (read, upload, read and write, or full,
-    per folder), Password…, Disable or Enable, and Remove;
-  - a person is added with Add person;
-  - folders are added, removed, and made read-only or open to uploads;
-    the people lose the folders that go away;
-  - what an upload with the name of an existing file does (`on_conflict`).
-
-  Disabling or removing a person ends their connections. A person
-  connected keeps their old access until they disconnect, as with a
-  reload of gosftpd. Before a change that moves a person's paths (a
-  person with one folder sees its files at the top, one with more sees a
-  directory per folder), the GUI says so. When a change applies only
-  once gosftpd starts again (under Landlock, a new folder), the GUI
-  restarts it when nobody is connected, and otherwise offers Restart
-  now, which names the people connected first.
-- An Activity section in `gosftpd-gui`, also while not sharing: whether
-  gosftpd shares and whether Landlock confines it, who is connected and
-  since when, and the latest finished uploads, downloads and changes of
-  the audit log (time, person, what happened in plain words, size,
-  file), with a filter. Clear activity hides what is listed, also for
-  later runs of the GUI: the place in the audit log is kept in
-  `gosftpd-gui.conf`, and a log rotated or truncated since is shown from
-  its start. At launch the GUI reads the last 4 MiB of the log at most.
-  The audit log itself is never changed. Known warnings of gosftpd's
-  operational log are shown in plain words, others as gosftpd wrote them.
-- `make gui-packages` builds the Linux packages of `gosftpd-gui` for
-  amd64 into `out/gui`, each with its own gosftpd, built as the release
-  builds it: a deb for Debian 12 and later and Ubuntu 24.04, an rpm for
-  Fedora 44 and later, an rpm for EL 9 with EPEL (where its Qt 6 comes
-  from) and an Arch package. They depend on the system's Qt 6, which the
-  GUI links dynamically (LGPL-3.0; the notices are in
-  `/usr/share/doc/gosftpd-gui`, on Arch in `/usr/share/licenses/gosftpd-gui`).
-  The build images and versions are
-  pinned, and two builds of a commit give the same packages. From v0.6.0
-  the release carries them, with an SBOM of each, in `checksums.txt`,
-  which cosign signs and the build provenance covers; the release
-  workflow checks that the gosftpd in each package is the release's own,
-  byte for byte. docs/install.md says how to rebuild them.
-- `make gui-macos` builds `gosftpd-gui.app` for Apple silicon (macOS
-  14.4 or later) in a `.dmg` into `out/gui-macos`, on a Mac with Xcode
-  26: it bundles qtbase of Qt's official build (LGPL-3.0, pinned by
-  version and digest) and gosftpd as the release builds it for
-  darwin/arm64. The app is ad-hoc signed and not notarized, so macOS
-  asks once before the first start (System Settings, Privacy & Security,
-  Open Anyway). The app carries the notices of the third-party code in
-  Qt (`THIRD_PARTY_LICENSES.qt`: PCRE2, HarfBuzz, libpng, libjpeg-turbo
-  and others). From v0.6.0 the release carries the `.dmg` with its SBOM,
-  and qtbase's source of the bundled version, in `checksums.txt`; the
-  release workflow checks that the gosftpd in the app is the release's
-  own, byte for byte.
-- [docs/gui.md](docs/gui.md), the desktop app's guide: installing it on
-  Linux and macOS (with the one-time Open Anyway step), sharing a folder,
-  people and folders, the activity view, stopping, where the app keeps
-  its files and the gosftpd command behind each action, and
-  troubleshooting. The README's first screen and the quickstart point to
-  it.
-- In `gosftpd-gui`, the window's scrolling page has an accessible name,
-  "Share a folder", since it takes the keyboard focus for scrolling.
+  organized and how a connection and a request pass through it,
+  [docs/development.md](docs/development.md) how to build and test it and
+  what CI runs, and [docs/docs-checklist.md](docs/docs-checklist.md) when
+  and how the whole documentation is brought up to date.
 
 ### Changed
 
-- gosftpd allocates 8 MiB at start that it never uses, a heap ballast, so
-  that Go's garbage collector lets 8 MiB more garbage pile up between
-  collections ([ADR 0014](docs/adr/0014-gc-ballast.md)): in the
-  benchmarks a 1 GiB transfer took 10–44% less CPU time, most of them about
-  a fifth, and an upload with `sftp`'s defaults and
-  `aes128-gcm@openssh.com` went from 466 to 617 MiB/s. The ballast
-  takes no physical memory on Linux and macOS (on Windows it is committed
-  memory) but counts in `go_memstats_heap_alloc_bytes` and
-  `go_memstats_sys_bytes`; a transfer took 7–10 MiB more memory. With
-  `GOGC` set in the environment there is no ballast
-  ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
-
-- OpenSSH's `sftp` uploads to gosftpd in requests of 255 KiB instead of
-  32 KiB without `-B`: gosftpd answers `limits@openssh.com`
+- OpenSSH's `sftp` uploads to gosftpd in requests of 255 KiB instead of 32
+  KiB without `-B`: gosftpd answers `limits@openssh.com`
   ([ADR 0004](docs/adr/0004-limits-extension.md)), as OpenSSH's own server
   does, with WRITEs of up to 261 120 bytes, READs of 32 KiB and the
   session's `max_open_handles`. With `aes128-gcm@openssh.com`, a 1 GiB
   upload went from 289 to 466 MiB/s with 37% less CPU time; 32 uploads at
-  once took about 2 MiB more memory each. OpenSSH's `sftp` without `-R`
-  also keeps at most `max_open_handles` requests in flight, so a value
-  under 64 slows its transfers.
-
-- `gosftpd init --force` checks the new file with the users it includes,
-  as `config validate --check-fs` does, and writes it only if it is
-  valid; otherwise it prints the problems, exits with 2 and leaves the
-  old file as it was. It replaces the old file through a temporary file
-  and a rename instead of truncating it. With `--force`, a user without
-  an authorized_keys file and a symbolic link at `--out` are refused.
-
-- Dependencies: `github.com/spf13/pflag` v1.1.0 and `golang.org/x/sys`
-  v0.50.0. With pflag 1.1, `--help` shows a boolean flag as
-  `--name[=true|false]`, for example `--read-only[=true|false]`. The flags
-  are given as before; an invalid value such as `--read-only=yes` now says
-  that it must be true or false.
-
-- Dependencies: `golang.org/x/crypto` v0.59.0, `golang.org/x/term`
-  v0.48.0 and `github.com/landlock-lsm/go-landlock` v0.11.2. With x/crypto
-  v0.59, keys that a client offers and the server refuses, as an SSH agent
-  tries its keys, count toward `limits.max_auth_tries` only once there
-  have been that many of them, so a client with several keys is cut off
-  later than before. A user certificate without principals, or with only
-  an empty one, is still refused with its reason (`cert_principal`,
-  `cert_invalid`), although x/crypto no longer verifies the signature of
-  such a certificate itself.
-
+  once took about 2 MiB more memory each. OpenSSH's `sftp` without `-R` also
+  keeps at most `max_open_handles` requests in flight, so a value under 64
+  slows its transfers.
+- gosftpd allocates 8 MiB at start that it never uses, a heap ballast, so
+  that Go's garbage collector lets 8 MiB more garbage pile up between
+  collections ([ADR 0014](docs/adr/0014-gc-ballast.md)): in the benchmarks a
+  1 GiB transfer took 10–44% less CPU time, most of them about a fifth, and
+  the upload above went from 466 to 617 MiB/s. The ballast takes no physical
+  memory on Linux and macOS (on Windows it is committed memory) but counts
+  in `go_memstats_heap_alloc_bytes` and `go_memstats_sys_bytes`; a transfer
+  took 7–10 MiB more memory. With `GOGC` set in the environment there is no
+  ballast ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
+- Faster with many small files, lighter with large directories. Once a user
+  had 4096 recorded uploads of their own, every new file scanned the whole
+  record for the oldest entry: 12% of the CPU time of uploading 10 000 files
+  of 4 KiB. That record and the one of stat redirects now find it at once,
+  and the upload takes 25% less CPU time. A directory listing no longer
+  keeps the entries it has sent until the client closes it: listing 100 000
+  entries took 58 MiB, now 19 MiB, which the idle process kept too.
+- `gosftpd init --force` checks the new file with the users it includes, as
+  `config validate --check-fs` does, and writes it only if it is valid;
+  otherwise it prints the problems, exits with 2 and leaves the old file as
+  it was. It replaces the old file through a temporary file and a rename
+  instead of truncating it. With `--force`, a user without an
+  authorized_keys file and a symbolic link at `--out` are refused.
+- With `server.landlock = "off"` the operational log says `landlock: not
+  applied`, not only `server.start` in the audit log.
 - Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
-  `golang.org/x/term` v0.49.0 and `github.com/pkg/sftp` v1.13.13. Nothing
-  changes for gosftpd's clients: x/crypto v0.60 changes its own client,
-  which calls its host key check on a re-key only when the host key
-  changed.
-
-- CI's coverage floors for `internal/vfs`, `internal/config` and
-  `internal/sftpd` rise from 85% to 90%, the target for v1.0, as for
-  `internal/auth`.
-
-- Faster with many small files, lighter with large directories. Once a
-  user had 4096 recorded uploads of their own, every new file scanned the
-  whole record for the oldest entry: 12% of the CPU time of uploading
-  10 000 files of 4 KiB. That record and the one of stat redirects now find
-  it at once, and the upload takes 25% less CPU time. A directory listing no
-  longer keeps the entries it has sent until the client closes it: listing
-  100 000 entries took 58 MiB, now 19 MiB, which the idle process kept too.
-  [docs/benchmarks.md](docs/benchmarks.md) has the new measurements.
-
-- The on-demand Bench workflow runs on GitHub's runners: gosftpd had
-  refused the client key there, as a file owned by another user, and
-  exited.
+  `golang.org/x/term` v0.49.0, `github.com/pkg/sftp` v1.13.13,
+  `github.com/spf13/pflag` v1.1.0 and
+  `github.com/landlock-lsm/go-landlock` v0.11.2. With them:
+  - keys that a client offers and the server refuses, as an SSH agent tries
+    its keys, count toward `limits.max_auth_tries` only once there have been
+    that many of them, so a client with several keys is cut off later than
+    before;
+  - `--help` shows a boolean flag as `--name[=true|false]`, for example
+    `--password-logins[=true|false]`. The flags are given as before; an
+    invalid value such as `--password-logins=yes` now says that it must be
+    true or false.
 
 ### Security
 
-Found by the self-assessment against the security checklist (ROADMAP §7.2).
+Found by the check against the security checklist
+([docs/security/self-assessment.md](docs/security/self-assessment.md)).
 
-- A FIFO in a mount, where a request named a directory (a listing of it, or
-  a rename, removal or upload into it), blocked the session until someone
-  wrote to the FIFO; the connection kept its slot and a stop waited for it.
-  Such requests now fail at once ("not a directory"). Clients cannot create
-  FIFOs; a local user of the host who can write to a served directory can.
-- Closing a download or a listing that failed (an I/O error on a network
-  filesystem) sent the client the error's text, which names the host path;
-  it now gets "operation failed", as for other errors.
-- With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
-  client took while it was written went through the conflict policy at
-  close: it replaced that file under `overwrite`, or landed under another
-  name. It now fails with "file already exists" and leaves the other file
-  alone.
-- The cleanup of temporary upload files left by a crash removed those of
-  uploads still open, if they had written nothing for 24 hours; such an
-  upload then failed when it was closed.
+- **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
+  keys already did; gosftpd refuses to start with a smaller one. See
+  Upgrading.
+- The time connections hold a slot before login without logging in counts
+  toward a ban, one failure per `handshake_timeout` of it summed over the
+  source's connections, at most one per connection, less the time gosftpd
+  spends on them itself (checking credentials, writing the audit log): four
+  addresses could hold every slot before login, again and again, whether
+  their connections waited for the timeout or left just before it. A health
+  check takes milliseconds of it.
+- An IPv6 /48 is banned too, after 4 × `auth.ban.after_failures` failures
+  within `within` from at least four of its /64s, the time held before login
+  summed over the /48: a client could move to another /64 and was never
+  banned. `source` in `auth.ban` can then be a /48.
 - `min_free_space` was checked only when a file was opened for writing, so
   uploads already open could fill the filesystem, and with the audit log on
   it and `on_error = "fail-closed"` stop service for everyone. It is now
   checked again after each MiB the uploads on a filesystem write together,
   at once for a write or truncation that grows a file by a MiB or more
   (against the limit plus the growth), and before every write there once a
-  check found too little; the uploads
-  that find too little have their further writes refused ("not enough free
-  space on the server", one `fs.denied`). An upload through a temporary
-  file is discarded; a file written in place is cut where the first refused
-  write began, so a resume leaves no gap. The check at open now looks at
-  the file's directory, and then at the opened file, which can be on
-  another filesystem than the mount's root.
-- **BREAKING:** an RSA host key needs at least 2048 bits, as user and CA
-  keys already did; gosftpd refuses to start with a smaller one. See
-  Upgrading.
-- With `server.landlock = "off"` the operational log says
-  `landlock: not applied`, not only `server.start` in the audit log.
-- The time connections hold a slot before login without logging in
-  counts toward a ban, one failure per `handshake_timeout` of it summed
-  over the source's connections, at most one per connection, less the
-  time gosftpd spends on them itself (checking credentials, writing the
-  audit log): four addresses could hold every slot before login, again
-  and again, whether their connections waited for the timeout or left
-  just before it. A health check takes milliseconds of it.
-- An IPv6 /48 is banned too, after 4 × `auth.ban.after_failures` failures
-  within `within` from at least four of its /64s, the time held before
-  login summed over the /48: a client could move to another /64 and was
-  never banned. `source` in `auth.ban` can then be a /48.
+  check found too little; the uploads that find too little have their
+  further writes refused ("not enough free space on the server", one
+  `fs.denied`). An upload through a temporary file is discarded; a file
+  written in place is cut where the first refused write began, so a resume
+  leaves no gap. The check at open now looks at the file's directory, and
+  then at the opened file, which can be on another filesystem than the
+  mount's root.
+- A FIFO in a mount, where a request named a directory (a listing of it, or
+  a rename, removal or upload into it), blocked the session until someone
+  wrote to the FIFO; the connection kept its slot and a stop waited for it.
+  Such requests now fail at once ("not a directory"). Clients cannot create
+  FIFOs; a local user of the host who can write to a served directory can.
+- With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
+  client took while it was written went through the conflict policy at close:
+  it replaced that file under `overwrite`, or landed under another name. It
+  now fails with "file already exists" and leaves the other file alone.
+- The cleanup of temporary upload files left by a crash removed those of
+  uploads still open, if they had written nothing for 24 hours; such an
+  upload then failed when it was closed.
+- Closing a download or a listing that failed (an I/O error on a network
+  filesystem) sent the client the error's text, which names the host path;
+  it now gets "operation failed", as for other errors.
 - The release signs `digests.txt`, which names the image's digest, as it
   signs `checksums.txt`: `digests.txt.sigstore.json`. The verification in
   [docs/install.md](docs/install.md#verify-a-release) checks it before it
@@ -268,15 +214,15 @@ Found by the self-assessment against the security checklist (ROADMAP §7.2).
 - An RSA host key of fewer than 2048 bits stops the new version from
   starting, and its `gosftpd hostkey rotate` cannot load it either. Rotate
   to a new key with the version you run now (`gosftpd hostkey rotate`, see
-  [configuration.md](docs/configuration.md#host-keys)) before upgrading, so clients
-  learn the new key first. `ssh-keygen` has made 3072-bit RSA keys by
-  default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
+  [configuration.md](docs/configuration.md#host-keys)) before upgrading, so
+  clients learn the new key first. `ssh-keygen` has made 3072-bit RSA keys
+  by default since OpenSSH 8.0, so only a key made with `-b` below 2048 is
   affected.
 - A monitor that connects and waits for `handshake_timeout`, rather than
-  closing at once, now counts toward a ban, and so does every connection
-  of a client that keeps them open without logging in: list such
-  monitors in `auth.ban.exempt`. Clients that share an IPv6 /48 can now
-  ban one another, as clients behind one NAT address could.
+  closing at once, now counts toward a ban, and so does every connection of
+  a client that keeps them open without logging in: list such monitors in
+  `auth.ban.exempt`. Clients that share an IPv6 /48 can now ban one another,
+  as clients behind one NAT address could.
 
 ## [0.5.0] - 2026-11-03
 

@@ -501,7 +501,8 @@ numbers are the release candidate v0.6.0-rc.2's:
   digest, is signed too. CI builds the archives and packages of every change
   twice, from cold caches, and fails if any checksum differs; you can
   [rebuild a release](docs/install.md#rebuild-a-release) from its tag and
-  get the same 12 archives and packages.
+  get the same files, byte for byte: the server's 12 archives and packages
+  and, from v0.6.0, the app's four Linux packages.
 - **Decisions written down.** A [threat model](docs/security/threat-model.md),
   a [hardening guide](docs/security/hardening.md) and 14
   [design records](docs/adr/).
