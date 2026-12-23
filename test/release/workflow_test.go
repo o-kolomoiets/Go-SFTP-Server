@@ -217,9 +217,7 @@ func TestReleaseLatest(t *testing.T) {
 			for _, fail := range tt.fail {
 				f.failOn(fail[0], fail[1])
 			}
-			if err := os.WriteFile(filepath.Join(f.bin, "docker"), []byte(fakeDocker), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			writeCommand(t, filepath.Join(f.bin, "docker"), fakeDocker)
 			// The checkout, as far as the step uses it: the scripts and
 			// dist/digests.txt.
 			dir := t.TempDir()
