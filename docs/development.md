@@ -196,3 +196,8 @@ The other workflows:
 - A new dependency follows the rules of [DEPENDENCIES.md](DEPENDENCIES.md).
 - Errors that reach a client never name a host path; the audit log names
   only virtual paths.
+- A panic ends as little as possible (ADR 0016): every goroutine defers
+  `obs.Metrics.Contain`, and every lock is released by a `defer` right after
+  it is taken (`internal/obs/rules_test.go`). A test that starts a server
+  gives it a log from `testutil.NoPanics`, which fails the test on a panic
+  that the server survived.

@@ -548,9 +548,7 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 			return nil, errors.New(NoAnswer(path))
 		}
 		m.dir, m.root = kept.mounts[i].dir, kept.mounts[i].root
-		t.dmu.Lock()
-		m.dir.refs++
-		t.dmu.Unlock()
+		t.hold(m.dir)
 		return m, nil
 	}
 	if d := t.share(path, m.home); d != nil {
@@ -577,30 +575,46 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 		return nil, err
 	}
 	d := &dir{path: path, home: m.home, root: root, info: info, held: held, dev: dev, ino: ino, refs: 1}
-	t.dmu.Lock()
-	t.dirs[path] = d
-	t.dmu.Unlock()
+	t.opened(d)
 	m.dir, m.root = d, root
 	return m, nil
+}
+
+// opened makes d the directory that openings of its path share.
+func (t *Table) opened(d *dir) {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	t.dirs[d.path] = d
+}
+
+// hold takes a reference to d.
+func (t *Table) hold(d *dir) {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	d.refs++
 }
 
 // share takes a reference to the open directory at path, if some
 // generation still uses it and path still names it.
 func (t *Table) share(path string, home bool) *dir {
+	d := t.shared(path, home)
+	if d == nil || d.current() {
+		return d
+	}
 	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	_ = t.releaseDir(d)
+	return nil
+}
+
+func (t *Table) shared(path string, home bool) *dir {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
 	d := t.dirs[path]
 	if d == nil || d.home != home {
-		t.dmu.Unlock()
 		return nil
 	}
 	d.refs++
-	t.dmu.Unlock()
-	if !d.current() {
-		t.dmu.Lock()
-		_ = t.releaseDir(d)
-		t.dmu.Unlock()
-		return nil
-	}
 	return d
 }
 

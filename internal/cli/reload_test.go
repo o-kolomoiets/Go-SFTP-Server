@@ -30,6 +30,7 @@ type testServer struct {
 	hup            chan os.Signal
 	cancel         context.CancelFunc
 	done           chan int
+	panics         bool // something panics, as the test wants it to
 }
 
 func startServe(t *testing.T, args ...string) *testServer {
@@ -56,7 +57,12 @@ func startRunWith(t *testing.T, with func(context.Context) context.Context, args
 	ctx = context.WithValue(ctx, hupKey{}, (<-chan os.Signal)(hup))
 	ts := &testServer{stdout: &lockedBuffer{}, stderr: &lockedBuffer{}, hup: hup, cancel: cancel, done: make(chan int, 1)}
 	go func() { ts.done <- run(ctx, args, ts.stdout, ts.stderr) }()
-	t.Cleanup(func() { ts.stop(t) })
+	t.Cleanup(func() {
+		ts.stop(t)
+		if log := ts.stderr.String(); !ts.panics && strings.Contains(log, "internal error") {
+			t.Errorf("something panicked:\n%s", log)
+		}
+	})
 
 	addrRE := regexp.MustCompile(`listen:\s+(127\.0\.0\.1:\d+|\[::1\]:\d+)`)
 	// A minute: under -race, beside the package's parallel tests, a loaded

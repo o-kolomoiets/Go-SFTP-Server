@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -83,7 +84,11 @@ const (
 	reloadConfig      = "config"       // the configuration cannot be read or is invalid
 	reloadMounts      = "mounts"       // the mount table cannot be built
 	reloadAuditOutput = "audit_output" // a new audit.output cannot be opened
+	reloadInternal    = "internal"     // a panic, which is a bug
 )
+
+// reloadPanicked is what the log says about a panic in a reload (ADR 0016).
+const reloadPanicked = "internal error in a reload, which fails; the server goes on"
 
 // hupKey carries a channel that triggers reloads instead of SIGHUP, and
 // disksKey the *config.Disks to use (tests).
@@ -104,6 +109,7 @@ const triggerDisk = "disk"
 // until ctx is done. A signal that arrives during a reload triggers one
 // more (hup has a buffer of one). With noReload it only logs the signal.
 func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
+	defer r.metrics.Contain(r.log, taskPanicked, nil)
 	for {
 		trigger := ""
 		select {
@@ -113,24 +119,37 @@ func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 		case <-r.again:
 			trigger = triggerDisk
 		}
-		if r.noReload != "" {
-			r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
-			continue
-		}
-		if trigger == triggerDisk {
-			r.log.InfoContext(ctx, "a disk that did not answer does now; reading the configuration again")
-		}
-		// The timestamp is taken after the signal, as systemd requires.
-		if err := sdnotify.Reloading(); err != nil {
-			r.log.DebugContext(ctx, "sd_notify", "err", err)
-		}
-		// systemctl reload cannot fail under Type=notify-reload: the
-		// result is in the status line of systemctl status (ADR 0011).
-		ok, restart := r.reload(ctx, trigger)
+		r.reloadNow(ctx, trigger)
+	}
+}
+
+// reloadNow reloads, and tells systemd.
+func (r *running) reloadNow(ctx context.Context, trigger string) {
+	defer r.metrics.Contain(r.log, reloadPanicked, nil)
+	if r.noReload != "" {
+		r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
+		return
+	}
+	if trigger == triggerDisk {
+		r.log.InfoContext(ctx, "a disk that did not answer does now; reading the configuration again")
+	}
+	// The timestamp is taken after the signal, as systemd requires.
+	if err := sdnotify.Reloading(); err != nil {
+		r.log.DebugContext(ctx, "sd_notify", "err", err)
+	}
+	// systemctl reload cannot fail under Type=notify-reload: the result is
+	// in the status line of systemctl status (ADR 0011). It waits for this
+	// notice, so that has to come after a panic too.
+	var (
+		ok      bool
+		restart []string
+	)
+	defer func() {
 		if err := sdnotify.Reloaded(ok, restart); err != nil {
 			r.log.DebugContext(ctx, "sd_notify", "err", err)
 		}
-	}
+	}()
+	ok, restart = r.reload(ctx, trigger)
 }
 
 // reload reopens the audit log, then applies the configuration file again.
@@ -185,8 +204,13 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 }
 
 // apply builds the new configuration and switches to it. Everything that
-// can fail comes first; the switch cannot fail.
+// can fail comes first; the switch cannot fail. A panic is a failure too: one
+// that comes during the switch may leave some of the new settings in use,
+// which the next reload completes.
 func (r *running) apply(ctx context.Context) (restart []string, disconnected int, reason string, err error) {
+	defer r.metrics.Contain(r.log, reloadPanicked, func() {
+		restart, disconnected, reason, err = nil, 0, reloadInternal, errors.New("internal error")
+	})
 	c, masked, err := buildConfig(r.flags, r.opts, r.getenv, true)
 	if err != nil {
 		return nil, 0, reloadConfig, r.ruleset.Explain(err, sandbox.ReadFile)
@@ -333,6 +357,7 @@ func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs
 		}
 		answer := r.disks.Answer(s.Path)
 		go func() {
+			defer r.metrics.Contain(r.log, taskPanicked, nil)
 			select {
 			case <-ctx.Done():
 				return

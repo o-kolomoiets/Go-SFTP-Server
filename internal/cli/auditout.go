@@ -72,9 +72,7 @@ func (a *auditOutput) Write(p []byte) (int, error) {
 // is closed all the same: a rotated file may be compressed and deleted, and
 // lines written to it would be lost without an error.
 func (a *auditOutput) reopen() error {
-	a.mu.Lock()
-	dest := a.dest
-	a.mu.Unlock()
+	dest := a.destination()
 	f, err := openAuditFile(dest)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -89,6 +87,12 @@ func (a *auditOutput) reopen() error {
 	}
 	a.f = f
 	return err
+}
+
+func (a *auditOutput) destination() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dest
 }
 
 // use switches to dest, opened with openAuditFile.

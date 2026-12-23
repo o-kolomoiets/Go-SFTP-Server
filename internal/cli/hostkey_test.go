@@ -561,7 +561,7 @@ func TestWatchHostCerts(t *testing.T) {
 	reloaded := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
-		watchHostCerts(ctx, func() []hostCert { return []hostCert{{"k-cert.pub", c}} }, reloaded, log, time.Millisecond)
+		watchHostCerts(ctx, func() []hostCert { return []hostCert{{"k-cert.pub", c}} }, reloaded, log, nil, time.Millisecond)
 		close(done)
 	}()
 	waitFor(t, func() bool { return count() == 1 })
@@ -596,7 +596,7 @@ func TestWatchHostCerts(t *testing.T) {
 	done = make(chan struct{})
 	log = slog.New(slog.NewTextHandler(buf, nil))
 	go func() {
-		watchHostCerts(ctx, func() []hostCert { return []hostCert{{"s-cert.pub", short}} }, nil, log, 10*time.Millisecond)
+		watchHostCerts(ctx, func() []hostCert { return []hostCert{{"s-cert.pub", short}} }, nil, log, nil, 10*time.Millisecond)
 		close(done)
 	}()
 	waitFor(t, func() bool { return strings.Contains(buf.String(), "level=ERROR msg=\"host certificate expired") })

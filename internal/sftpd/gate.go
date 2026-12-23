@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 // SFTP v3 packet types the gate looks at.
@@ -88,10 +89,12 @@ type Gate struct {
 	mu       sync.Mutex
 	cond     sync.Cond
 	sent     uint64   // requests passed to the server
-	answered uint64   // answers written
+	answered uint64   // answers that the server began to write
+	written  uint64   // answers written
 	barrier  uint64   // number of the latest OPEN, OPENDIR or CLOSE (1-based)
 	limits   []uint64 // numbers of the limits@openssh.com requests not yet answered
-	closed   bool
+	ending   bool     // no more requests are passed on
+	closed   bool     // nor are any answered
 
 	handles uint64 // the open handles a session may have, for limits@openssh.com
 
@@ -102,12 +105,15 @@ type Gate struct {
 	nhdr int
 	skip int // bytes of that response after hdr
 	mode int // what is done with that response
+
+	broken   bool        // a write failed: what comes next would be no response to the client
+	panicked func(v any) // told what Write recovered from
 }
 
 // NewGate wraps rwc, for a session that may have DefaultMaxHandles open
 // handles.
 func NewGate(rwc io.ReadWriteCloser) *Gate {
-	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles}
+	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles, panicked: func(v any) { panic(v) }}
 	g.cond.L = &g.mu
 	return g
 }
@@ -116,6 +122,7 @@ func NewGate(rwc io.ReadWriteCloser) *Gate {
 func (h *Handler) Gate(rwc io.ReadWriteCloser) *Gate {
 	g := NewGate(rwc)
 	g.handles = uint64(h.maxHandles) //nolint:gosec // positive, see New
+	g.panicked = func(v any) { h.panicked(v, "", "") }
 	return g
 }
 
@@ -186,10 +193,10 @@ func (g *Gate) admit(typ byte, limits bool) error {
 	default:
 		wait = func() bool { return false }
 	}
-	for wait() && !g.closed {
+	for wait() && !g.ending && !g.closed {
 		g.cond.Wait()
 	}
-	if g.closed {
+	if g.ending || g.closed {
 		return errGateClosed
 	}
 	g.sent++
@@ -204,17 +211,53 @@ func (g *Gate) admit(typ byte, limits bool) error {
 }
 
 // Write passes the server's responses on, notes which requests they
-// answer, and makes the changes for limits@openssh.com.
-func (g *Gate) Write(p []byte) (int, error) {
-	out := g.scan(p)
-	if len(out) == 0 {
-		return len(p), nil
+// answer, and makes the changes for limits@openssh.com. pkg/sftp calls it in
+// a goroutine of its own, so it recovers from a panic (see serve.go).
+func (g *Gate) Write(p []byte) (n int, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			n, err = 0, errInternal
+			defer g.panicked(v)
+		}
+		if g.broken {
+			g.shut()
+		}
+	}()
+	if g.broken {
+		return 0, errGateClosed
 	}
-	if _, err := g.w.Write(out); err != nil {
-		g.shut()
-		return 0, err
+	g.broken = true // unless all goes well
+	if out := g.scan(p); len(out) > 0 {
+		if _, err := g.w.Write(out); err != nil {
+			return 0, err
+		}
 	}
+	if g.nhdr == 0 && g.skip == 0 {
+		g.wrote()
+	}
+	g.broken = false
 	return len(p), nil
+}
+
+// wrote notes that the answers that the server began to write are written.
+func (g *Gate) wrote() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.written = g.answered
+	g.cond.Broadcast()
+}
+
+// settle passes no more requests on, and waits until those passed on are
+// answered, but not longer than d.
+func (g *Gate) settle(d time.Duration) {
+	defer time.AfterFunc(d, g.shut).Stop()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ending = true
+	g.cond.Broadcast()
+	for g.written < g.sent && !g.closed {
+		g.cond.Wait()
+	}
 }
 
 // scan notes the responses in p and returns what to write in its place: p
@@ -316,9 +359,9 @@ func (g *Gate) limitsReply(id []byte) []byte {
 
 func (g *Gate) shut() {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.closed = true
 	g.cond.Broadcast()
-	g.mu.Unlock()
 }
 
 // Close closes the connection and releases a held packet.

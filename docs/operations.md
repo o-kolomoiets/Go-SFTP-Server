@@ -237,6 +237,32 @@ After a crash or a failure, systemd restarts gosftpd, but not after exit
 status 2, a configuration or file system error
 ([install.md](install.md#stop-and-restart)).
 
+## Internal errors
+
+A line with "internal error in" in the operational log is a bug in gosftpd or
+in a library it uses. It ends as little as possible: usually one SFTP
+session, whose client sees "Connection closed" and can connect again, or one
+connection. Everybody else goes on, and the message says what ended:
+
+```
+level=ERROR msg="internal error in an SFTP session, which ends now; the server goes on" conn_id=... remote_addr=... user=alice session_id=... op=fs.mkdir path=/inbox/new panic="assignment to entry in nil map" at="vfs.(*Session).Mkdir (session.go:430)" stack="..."
+```
+
+`stack` comes at most once a minute, so look for the first such line. An
+upload that was under way counts as interrupted, and its user can resume it.
+A rename, a removal or another change that failed this way may have been
+made all the same; the audit log has it with the result `error`.
+
+`gosftpd_panics_total` counts these errors, and there is an alert for them
+([metrics.md](metrics.md#queries-and-alerts)). Please report them with the
+stack, which has no file contents, passwords or keys:
+[SECURITY.md](../SECURITY.md) if a client can cause it at will, an issue
+otherwise.
+
+An error that no program can recover from, such as running out of memory,
+ends gosftpd. The packaged unit starts it again after two seconds, and Docker
+does with a restart policy.
+
 ## Log rotation
 
 **The operational log** goes to stderr, under systemd to the journal:

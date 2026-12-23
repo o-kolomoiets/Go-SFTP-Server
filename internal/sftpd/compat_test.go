@@ -13,9 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkg/sftp"
-
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -33,29 +32,19 @@ func advertised(t *testing.T) []string {
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), nil, 8)
-	in, client := io.Pipe()
-	resp, out := io.Pipe()
-	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
-	go func() {
-		_ = rs.Serve()
-		_ = out.Close()
-	}()
-	defer func() {
-		_ = client.Close()
-		_ = rs.Close()
-		_ = resp.Close()
-	}()
-	go func() { _, _ = client.Write(pkt(fxpInit, uint32(3))) }()
+	h := New(s, audit.Discard(), slog.New(testutil.NoPanics(t, nil)), nil, 8)
+	c := dial(h)
+	defer func() { _ = c.close(t) }()
+	go func() { _, _ = c.w.Write(pkt(fxpInit, uint32(3))) }()
 	got := make(chan []byte, 1)
 	go func() {
 		var n [4]byte
-		if _, err := io.ReadFull(resp, n[:]); err != nil {
+		if _, err := io.ReadFull(c.answers, n[:]); err != nil {
 			got <- nil
 			return
 		}
 		b := make([]byte, binary.BigEndian.Uint32(n[:]))
-		if _, err := io.ReadFull(resp, b); err != nil {
+		if _, err := io.ReadFull(c.answers, b); err != nil {
 			got <- nil
 			return
 		}

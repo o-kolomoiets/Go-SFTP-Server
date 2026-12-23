@@ -25,6 +25,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/auth"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -96,6 +97,7 @@ type startOpts struct {
 	tweak      func(*Config)
 	mount      func(*vfs.MountOptions)
 	server     func(*Server) // before it serves
+	panics     bool          // something panics, as the test wants it to
 }
 
 func startWith(t *testing.T, o startOpts) *env {
@@ -144,6 +146,13 @@ func startWith(t *testing.T, o startOpts) *env {
 	}
 	if o.tweak != nil {
 		o.tweak(&cfg)
+	}
+	if !o.panics {
+		var h slog.Handler
+		if cfg.Log != nil {
+			h = cfg.Log.Handler()
+		}
+		cfg.Log = slog.New(testutil.NoPanics(t, h))
 	}
 	srv, err := New(cfg)
 	if err != nil {
@@ -654,6 +663,7 @@ func TestUsersAndPermissions(t *testing.T) {
 		Mounts:   mounts,
 		Grants:   func(u string) []vfs.Grant { return grants[u] },
 		Audit:    audit.New(auditLog, slog.New(slog.DiscardHandler)),
+		Log:      slog.New(testutil.NoPanics(t, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

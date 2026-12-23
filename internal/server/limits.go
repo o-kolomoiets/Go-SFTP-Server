@@ -118,8 +118,8 @@ func (a *admission) takeSource(src netip.Prefix) {
 func (a *admission) authenticated() {
 	if a.preauth.CompareAndSwap(true, false) {
 		a.l.mu.Lock()
+		defer a.l.mu.Unlock()
 		a.l.preauth--
-		a.l.mu.Unlock()
 	}
 }
 
@@ -222,11 +222,13 @@ func (c activeChannel) Write(p []byte) (int, error) {
 // keepaliveMisses unanswered keepalives close a connection.
 const keepaliveMisses = 3
 
-// watch closes the connection by calling closeConn with a reason when it
-// has moved no SFTP data for idle, or when keepalive requests sent every
-// interval go unanswered keepaliveMisses times in a row. A zero idle or
-// interval disables that check. watch returns when done is closed.
-func watch(sconn ssh.Conn, act *activity, idle, interval time.Duration, done <-chan struct{}, closeConn func(reason string)) {
+// watch closes the connection, with a reason, when it has moved no SFTP data
+// for idle, or when keepalive requests sent every interval go unanswered
+// keepaliveMisses times in a row. A zero idle or interval disables that
+// check. watch returns when done is closed.
+func (s *Server) watch(lc *liveConn, act *activity, idle, interval time.Duration, done <-chan struct{}) {
+	end := func() { lc.close("error") }
+	defer s.metrics.Contain(lc.log, connPanicked, end)
 	var (
 		idleTimer *time.Timer
 		idleC     <-chan time.Time
@@ -253,7 +255,7 @@ func watch(sconn ssh.Conn, act *activity, idle, interval time.Duration, done <-c
 				idleTimer.Reset(left)
 				continue
 			}
-			closeConn("idle_timeout")
+			lc.close("idle_timeout")
 			return
 		case err := <-replies:
 			if err != nil {
@@ -263,16 +265,17 @@ func watch(sconn ssh.Conn, act *activity, idle, interval time.Duration, done <-c
 		case <-tickC:
 			if pending {
 				if missed++; missed >= keepaliveMisses {
-					closeConn("keepalive_timeout")
+					lc.close("keepalive_timeout")
 					return
 				}
 				continue
 			}
 			pending = true
 			go func() {
+				defer s.metrics.Contain(lc.log, connPanicked, end)
 				// A client that does not know the request answers with a
 				// failure, which counts as an answer.
-				_, _, err := sconn.SendRequest("keepalive@openssh.com", true, nil)
+				_, _, err := lc.sconn.SendRequest("keepalive@openssh.com", true, nil)
 				replies <- err
 			}()
 		}

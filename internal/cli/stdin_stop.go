@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
 )
 
 // serve --stop-on-stdin-eof (ADR 0013): serve stops, as on SIGTERM, when
@@ -57,7 +59,9 @@ func fileKind(m fs.FileMode) string {
 // an error, then calls stop, which stops serve as the first SIGTERM does.
 // A read of stdin cannot be interrupted, so it may last until the process
 // exits.
-func watchStdin(ctx context.Context, stdin io.Reader, log *slog.Logger, stop context.CancelFunc) {
+func watchStdin(ctx context.Context, stdin io.Reader, log *slog.Logger, m *obs.Metrics, stop context.CancelFunc) {
+	defer stop()
+	defer m.Contain(log, "internal error while watching stdin; stopping as on SIGTERM", nil)
 	_, err := io.Copy(io.Discard, stdin)
 	if ctx.Err() == nil { // not stopping already
 		if err != nil {
@@ -66,7 +70,6 @@ func watchStdin(ctx context.Context, stdin io.Reader, log *slog.Logger, stop con
 			log.InfoContext(ctx, "stdin reached end of file; stopping as on SIGTERM")
 		}
 	}
-	stop()
 }
 
 // catchSIGPIPE makes a write to a stdout or stderr whose reader has gone

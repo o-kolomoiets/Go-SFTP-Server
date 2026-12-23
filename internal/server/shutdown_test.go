@@ -190,7 +190,7 @@ func TestShutdownHeldUp(t *testing.T) {
 	t.Parallel()
 
 	var log syncBuffer
-	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) }})
+	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) { c.Log = slog.New(testutil.NoPanics(t, slog.NewTextHandler(&log, nil))) }})
 	e.srv.wg.Add(1) // a handler in a call that does not return
 	defer e.srv.wg.Done()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)

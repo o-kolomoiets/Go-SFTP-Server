@@ -103,11 +103,12 @@ a third one ends the process.
    that reads through `sftpd.Gate`. When the client ends the session, the
    server sends `exit-status` and writes `session.end`.
 
-A panic in the connection's own goroutine (handshake, login, the channel
-loop) is recovered and logged, and the connection closes. Sessions and
-`pkg/sftp`'s workers run in other goroutines, where nothing recovers: a
-panic there ends the process, with exit status 2 (ROADMAP backlog,
-item 16).
+A panic ends one session or one connection, never the server ([ADR
+0016](adr/0016-contain-panics.md)). Go lets only the goroutine that panics
+recover, so every goroutine defers `obs.Metrics.Contain`, and every method
+that `pkg/sftp` calls in its own goroutines recovers by itself
+(`sftpd/serve.go`). `obs/rules_test.go` checks the first, and that every
+lock is released by a `defer`; `TestMethodsRecover` checks the second.
 
 ## A request
 

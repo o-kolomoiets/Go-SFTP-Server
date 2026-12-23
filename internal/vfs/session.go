@@ -169,14 +169,18 @@ func (e *MountError) Unwrap() error { return e.Err }
 // Close releases the session's home directories. Open handles must be
 // closed first.
 func (s *Session) Close() error {
+	// A panic can have left an upload half open (ADR 0016): it must not keep
+	// its file busy for everybody.
+	for _, h := range s.t.claimedBy(s) {
+		_ = h.Close(true)
+	}
 	s.mu.Lock()
-	owned := s.owned
-	s.owned = nil
-	s.mu.Unlock()
-	errs := make([]error, 0, len(owned))
-	for _, r := range owned {
+	defer s.mu.Unlock()
+	errs := make([]error, 0, len(s.owned))
+	for _, r := range s.owned {
 		errs = append(errs, r.Close())
 	}
+	s.owned = nil
 	return errors.Join(errs...)
 }
 
@@ -700,25 +704,33 @@ func (s *Session) Symlink(string, string) error { return ErrUnsupported }
 func (s *Session) Link(string, string) error { return ErrUnsupported }
 
 func (s *Session) register(h *WriteHandle) {
-	s.mu.Lock()
-	s.writers[h.key] = append(s.writers[h.key], h)
-	s.mu.Unlock()
+	s.addWriter(h)
 	if h.reserved && h.id != nil {
 		s.own(h.v, h.rel, h.id, false)
 	}
 }
 
 func (s *Session) unregister(h *WriteHandle, removed bool) {
+	s.removeWriter(h)
+	if removed {
+		s.forget(h.v, h.rel)
+	}
+}
+
+func (s *Session) addWriter(h *WriteHandle) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writers[h.key] = append(s.writers[h.key], h)
+}
+
+func (s *Session) removeWriter(h *WriteHandle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	hs := slices.DeleteFunc(s.writers[h.key], func(x *WriteHandle) bool { return x == h })
 	if len(hs) == 0 {
 		delete(s.writers, h.key)
 	} else {
 		s.writers[h.key] = hs
-	}
-	s.mu.Unlock()
-	if removed {
-		s.forget(h.v, h.rel)
 	}
 }
 

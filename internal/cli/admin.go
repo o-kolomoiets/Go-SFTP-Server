@@ -17,10 +17,11 @@ import (
 
 // adminListener is the bound admin listener (ADR 0009).
 type adminListener struct {
-	ln    net.Listener
-	admin *obs.Admin
-	log   *slog.Logger
-	done  chan struct{} // closed when Serve returned; nil before start
+	ln      net.Listener
+	admin   *obs.Admin
+	metrics *obs.Metrics
+	log     *slog.Logger
+	done    chan struct{} // closed when Serve returned; nil before start
 }
 
 // listenAdmin binds metrics.listen. On a loopback address, requests must
@@ -40,7 +41,7 @@ func listenAdmin(ctx context.Context, addr string, m *obs.Metrics, h *obs.Health
 		log.WarnContext(ctx, "configuration", "detail", fmt.Sprintf("metrics.listen: %q is not a loopback address (%s): %s", addr, ln.Addr(), config.NotLoopbackRisk))
 	}
 	admin := obs.NewAdmin(obs.AdminOptions{Metrics: m, Health: h, CheckHost: loopback, Pprof: pprof, Log: log})
-	return &adminListener{ln: ln, admin: admin, log: log}, nil
+	return &adminListener{ln: ln, admin: admin, metrics: m, log: log}, nil
 }
 
 func (a *adminListener) addr() string { return a.ln.Addr().String() }
@@ -51,6 +52,7 @@ func (a *adminListener) start() {
 	a.done = make(chan struct{})
 	go func() {
 		defer close(a.done)
+		defer a.metrics.Contain(a.log, "internal error: the admin listener ends; the SFTP server keeps running", func() { _ = a.ln.Close() })
 		if err := a.admin.Serve(a.ln); err != nil {
 			a.log.Error("admin listener failed; the SFTP server keeps running", "err", err)
 		}
@@ -76,7 +78,14 @@ var auditProbeInterval = 5 * time.Second
 // done, so that the server recovers, /readyz turns ready again and
 // gosftpd_audit_log_failing returns to 0, also in fail-open mode, without
 // waiting for a client.
-func recoverAudit(ctx context.Context, al *audit.Logger, every time.Duration) {
+func recoverAudit(ctx context.Context, al *audit.Logger, every time.Duration, log *slog.Logger, m *obs.Metrics) {
+	defer m.Contain(log, taskPanicked, nil)
+	round := func() {
+		defer m.Contain(log, taskPanicked, nil)
+		if al.Failing() {
+			al.Recover()
+		}
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -84,9 +93,7 @@ func recoverAudit(ctx context.Context, al *audit.Logger, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		}
-		if al.Failing() {
-			al.Recover()
+			round()
 		}
 	}
 }

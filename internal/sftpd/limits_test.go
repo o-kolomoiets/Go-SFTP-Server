@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkg/sftp"
-
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -29,30 +28,19 @@ const (
 // without its length.
 func pipelined(t *testing.T, h *Handler, n int, ps ...[]byte) [][]byte {
 	t.Helper()
-	in, client := io.Pipe()
-	resp, out := io.Pipe()
-	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
-	go func() {
-		_ = rs.Serve()
-		_ = out.Close()
-	}()
-	defer func() {
-		_ = client.Close()
-		_ = rs.Close()
-		_ = in.CloseWithError(io.EOF)
-		_ = resp.Close()
-	}()
-	go func() { _, _ = client.Write(seq(append([][]byte{pkt(fxpInit, uint32(3))}, ps...)...)) }()
+	c := dial(h)
+	defer func() { _ = c.close(t) }()
+	go func() { _, _ = c.w.Write(seq(append([][]byte{pkt(fxpInit, uint32(3))}, ps...)...)) }()
 	got := make(chan [][]byte, 1)
 	go func() {
 		var answers [][]byte
 		for range n {
 			var l [4]byte
-			if _, err := io.ReadFull(resp, l[:]); err != nil {
+			if _, err := io.ReadFull(c.answers, l[:]); err != nil {
 				break
 			}
 			b := make([]byte, binary.BigEndian.Uint32(l[:]))
-			if _, err := io.ReadFull(resp, b); err != nil {
+			if _, err := io.ReadFull(c.answers, b); err != nil {
 				break
 			}
 			answers = append(answers, b)
@@ -116,7 +104,7 @@ func TestGateLimits(t *testing.T) {
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), nil, 10)
+	h := New(s, audit.Discard(), slog.New(testutil.NoPanics(t, nil)), nil, 10)
 
 	got := pipelined(t, h, 7,
 		pkt(fxpExtended, uint32(1), "limits@openssh.com"),

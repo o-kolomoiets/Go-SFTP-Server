@@ -259,6 +259,19 @@ func (t *Table) release(h *WriteHandle) {
 	t.writing = slices.DeleteFunc(t.writing, func(w *WriteHandle) bool { return w == h })
 }
 
+// claimedBy returns the uploads of the session s that have a file open.
+func (t *Table) claimedBy(s *Session) []*WriteHandle {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	var hs []*WriteHandle
+	for _, h := range t.writing {
+		if h.s == s {
+			hs = append(hs, h)
+		}
+	}
+	return hs
+}
+
 // store counts an upload that is being closed on the mount with a host path,
 // or, with n = -1, one that was.
 func (t *Table) store(hostPath string, n int) {
@@ -382,11 +395,17 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
+		// Until the end no other upload can change the file. What is deferred
+		// frees it after a panic too.
+		removed := false
+		defer func() { h.s.unregister(h, removed) }()
+		defer h.s.t.release(h)
+		defer h.f.Close()
 		finished := !aborted && !h.Refused() && !h.Failed()
 		if !finished {
 			h.endWhole()
 		}
-		removed := aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
+		removed = aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
 		// and the file's mark stay as they were.
 		record := h.owned && !removed && (h.reserved || h.written.Load() > 0 || h.changed.Load() || h.Failed())
@@ -402,8 +421,6 @@ func (h *WriteHandle) Close(aborted bool) error {
 		if record && st != nil {
 			h.s.closedCreated(h, st, h.arrived(aborted))
 		}
-		h.s.t.release(h) // until here no other upload could change the file
-		h.s.unregister(h, removed)
 	})
 	return h.closeErr
 }
@@ -476,8 +493,8 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	h.key = h.virtual
 	s.register(h)
 	if name != requested && v.opts().StatRedirect {
-		s.setRedirect(v, requested, name, h)
 		h.requested = requested
+		s.setRedirect(v, requested, name, h)
 	}
 	return h, nil
 }

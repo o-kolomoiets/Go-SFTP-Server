@@ -657,7 +657,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 		var stopOnEOF context.CancelFunc
 		ctx, stopOnEOF = context.WithCancel(ctx)
 		defer stopOnEOF()
-		go watchStdin(ctx, stdin, log, stopOnEOF)
+		go watchStdin(ctx, stdin, log, metrics, stopOnEOF)
 	}
 
 	var listeners []net.Listener
@@ -735,23 +735,31 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	// A disk that does not answer can hold this one up: the stop goes on
 	// without it.
 	cleaned := make(chan struct{})
-	go func() { defer close(cleaned); cleanTemp(serveCtx, r.currentMounts, log) }()
+	go func() {
+		defer close(cleaned)
+		cleanTemp(serveCtx, r.currentMounts, log, metrics)
+	}()
 	defer func() {
 		select {
 		case <-cleaned:
 		case <-time.After(time.Second):
 		}
 	}()
-	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, time.Minute) })
+	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, metrics, time.Minute) })
 	background.Go(func() { r.reloadLoop(serveCtx, hup) })
-	background.Go(func() { recoverAudit(serveCtx, al, auditProbeInterval) })
+	background.Go(func() { recoverAudit(serveCtx, al, auditProbeInterval, log, metrics) })
 	if admin != nil {
 		admin.start() // before the SSH listeners accept; stopped last
 		defer admin.stop(ctx)
 	}
 	served := make(chan error, len(listeners))
 	for _, ln := range listeners {
-		go func() { served <- srv.Serve(serveCtx, ln) }()
+		go func() {
+			err := errors.New("internal error in a listener")
+			defer func() { served <- err }()
+			defer metrics.Contain(log, "internal error in a listener; the server stops", nil)
+			err = srv.Serve(serveCtx, ln)
+		}()
 	}
 	var serveErr error
 	pending := len(listeners)
@@ -790,6 +798,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	defer stopHurry()
 	stop()
 	defer context.AfterFunc(hurry, func() {
+		defer metrics.Contain(log, taskPanicked, nil)
 		stopHurry()
 		dispatcher.Interrupt()
 	})()
@@ -1068,19 +1077,31 @@ func connectHost(addr net.Addr) (string, int) {
 	return host, port
 }
 
+// taskPanicked is what the log says about a panic in a background task of
+// serve. It ends one round of the task at most: the next one comes in its time
+// (ADR 0016).
+const taskPanicked = "internal error in a background task; the server goes on"
+
 // cleanTemp removes temporary files of interrupted uploads at start and
 // then every TempMaxAge/4 until ctx is done, in the mount table current at
 // each pass.
-func cleanTemp(ctx context.Context, current func() *vfs.Table, log *slog.Logger) {
+func cleanTemp(ctx context.Context, current func() *vfs.Table, log *slog.Logger, m *obs.Metrics) {
+	defer m.Contain(log, taskPanicked, nil)
+	pass := func() {
+		defer m.Contain(log, taskPanicked, nil)
+		mounts := current()
+		if mounts == nil {
+			return
+		}
+		defer mounts.Close()
+		if n := mounts.CleanTemp(ctx); n > 0 {
+			log.InfoContext(ctx, "removed temporary files of interrupted uploads", "count", n, "older_than", vfs.TempMaxAge)
+		}
+	}
 	tick := time.NewTicker(vfs.TempMaxAge / 4)
 	defer tick.Stop()
 	for {
-		if mounts := current(); mounts != nil {
-			if n := mounts.CleanTemp(ctx); n > 0 {
-				log.InfoContext(ctx, "removed temporary files of interrupted uploads", "count", n, "older_than", vfs.TempMaxAge)
-			}
-			_ = mounts.Close()
-		}
+		pass()
 		select {
 		case <-ctx.Done():
 			return

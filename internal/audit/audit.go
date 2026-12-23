@@ -199,9 +199,7 @@ func (l *Logger) Recover() bool {
 	if !l.sink.failed.Load() {
 		return true
 	}
-	l.sink.mu.Lock()
-	l.sink.lastProbe = time.Now()
-	l.sink.mu.Unlock()
+	l.sink.probed(time.Now())
 	return l.probe()
 }
 
@@ -234,9 +232,7 @@ func (l *Logger) WriteErrors() uint64 { return l.sink.errors.Load() }
 // probe time, for example after its file was reopened. It reports whether
 // the log works.
 func (l *Logger) Probe() bool {
-	l.sink.mu.Lock()
-	l.sink.lastProbe = time.Time{}
-	l.sink.mu.Unlock()
+	l.sink.probed(time.Time{})
 	return l.Healthy()
 }
 
@@ -251,19 +247,30 @@ type sink struct {
 	lastProbe time.Time
 }
 
-func (s *sink) Write(p []byte) (int, error) {
-	n, err := s.w.Write(p)
+func (s *sink) Write(p []byte) (n int, err error) {
+	written := false // nor is it after a panic
+	defer func() {
+		switch {
+		case !written:
+			s.failed.Store(true)
+			s.errors.Add(1)
+		case s.failOpen:
+			s.failed.Store(false)
+		}
+	}()
+	n, err = s.w.Write(p)
 	if err == nil && n < len(p) {
 		err = io.ErrShortWrite
 	}
-	switch {
-	case err != nil:
-		s.failed.Store(true)
-		s.errors.Add(1)
-	case s.failOpen:
-		s.failed.Store(false)
-	}
+	written = err == nil
 	return n, err
+}
+
+// probed notes when the log was last probed.
+func (s *sink) probed(t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastProbe = t
 }
 
 func (s *sink) probeDue() bool {

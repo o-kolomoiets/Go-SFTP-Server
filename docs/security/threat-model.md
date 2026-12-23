@@ -100,6 +100,7 @@ trusted.
 | Denial of service | File descriptor or memory exhaustion through handles (N3) | 64 handles per session | handle limit test |
 | Denial of service | Filling the disk, sparse writes (N3) | `max_file_size` on the end of every write, `min_free_space` | vfs tests |
 | Denial of service | Crashing the process through a library race (N3) | `sftpd.Gate`; a directory is listed for one request at a time | see above, `TestDirectoryHandleInParallel` |
+| Denial of service | Ending everyone's transfers with a request that meets a bug (N1, N3) | A panic ends only the session or connection it happens in (ADR 0016); the log gets its stack at most once a minute; `gosftpd_panics_total` counts it. What cannot be recovered, such as a panic in a goroutine of a library, ends the process, and the packaged unit restarts it | `TestPanicEndsOnlyItsSession`, `TestPanicEndsOnlyItsConnection`, `TestMethodsRecover`, `TestGoroutinesContainPanics`, the systemd job |
 | Denial of service | Exhausting the process through the admin listener (N1) | Header size and time limits, at most 64 connections (Shutdown is not held up by them) and 4 concurrent scrapes or profiles (503 beyond), profiles of at most 60 s; its failure does not stop the SFTP server, unless an HTTP liveness probe on `/healthz` turns held connections into restarts: liveness uses the SSH check of `gosftpd healthcheck` | obs tests |
 | Elevation of privilege | Shell, exec, forwarding, PTY | Only the `sftp` subsystem is accepted | server tests, interop |
 | Elevation of privilege | A client's file name run as a command or option by an exec hook (N3) | argv without a shell, never an argument from a client; names only in `GOSFTPD_*` and stdin; docs/hooks.md shows quoting and `--` | hooks tests with hostile names, cli test, interop with a `/bin/sh` hook |
@@ -142,9 +143,11 @@ trusted.
 - An attacker with many source addresses can still hold every slot before
   login (`max_preauth_connections`): each address gets one
   `handshake_timeout` before its ban, and meanwhile nobody else can log in.
-- A panic in an SFTP session ends the process, and with it everyone's
-  connections: only a connection's own goroutine recovers from one. The
-  packaged unit does not restart it (exit status 2).
+- A bug in the libraries can still end the process, and with it everyone's
+  connections: a panic in a goroutine that runs only code of `pkg/sftp` or
+  x/crypto, or an error that Go does not let a program recover from, such as
+  running out of memory. The packaged unit starts gosftpd again after two
+  seconds, at most 5 times a minute (ADR 0016).
 - With `resume = "append-only"`, whoever may upload to a shared mount can
   append to another person's file there. The default, `own`, refuses it.
 - There is no quota per user: one user who may upload can fill the file

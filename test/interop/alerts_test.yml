@@ -11,6 +11,8 @@ tests:
         values: '1 1 0 0 0 0 0'
       - series: 'gosftpd_audit_log_failing{job="gosftpd", instance="127.0.0.1:9090"}'
         values: '0 0 1 1 1 1 1'
+      - series: 'gosftpd_panics_total{job="gosftpd", instance="127.0.0.1:9090"}'
+        values: '0 0 1 1 1 1 1'
       # A failed reload, fixed by the next one: only the counter shows it.
       - series: 'gosftpd_config_reloads_total{job="gosftpd", instance="127.0.0.1:9090", result="error"}'
         values: '0 0 1 1 1 1 1'
@@ -41,6 +43,10 @@ tests:
           - exp_labels: { job: gosftpd, instance: "127.0.0.1:9090" }
       - eval_time: 6m
         alertname: GosftpdAuditLogFailing
+        exp_alerts:
+          - exp_labels: { job: gosftpd, instance: "127.0.0.1:9090" }
+      - eval_time: 6m
+        alertname: GosftpdInternalError
         exp_alerts:
           - exp_labels: { job: gosftpd, instance: "127.0.0.1:9090" }
       - eval_time: 6m

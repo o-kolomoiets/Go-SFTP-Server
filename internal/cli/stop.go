@@ -51,6 +51,7 @@ func waitAtMost(ctx context.Context, wg *sync.WaitGroup, d time.Duration) bool {
 func (r *running) giveUp(ctx, drain context.Context) <-chan struct{} {
 	ch := make(chan struct{})
 	go func() {
+		defer r.metrics.Contain(r.log, "internal error while stopping; the stop goes on", func() { close(ch) })
 		select {
 		case <-ctx.Done():
 			return

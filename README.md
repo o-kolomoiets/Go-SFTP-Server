@@ -259,6 +259,9 @@ And for you, the person running it:
 
 - **No root, no accounts, no database.** `gosftpd serve` refuses to run as root
   unless you pass `--allow-root`. Users and permissions live in one TOML file.
+- **One bug doesn't take everyone down.** From v0.6.0, an internal error ends
+  the one session it happens in. The others keep their transfers, a metric
+  counts it, and systemd restarts a server that crashed all the same.
 - **Permissions per folder, per user.** Presets `read`, `upload`, `readwrite`
   and `full`, or any of 9 flags. A mount path ending in `{user}` gives each
   user a home directory of their own.
@@ -545,7 +548,7 @@ numbers are the release candidate v0.6.0-rc.2's:
   get the same files, byte for byte: the server's 12 archives and packages
   and, from v0.6.0, the app's four Linux packages.
 - **Decisions written down.** A [threat model](docs/security/threat-model.md),
-  a [hardening guide](docs/security/hardening.md) and 14
+  a [hardening guide](docs/security/hardening.md) and 16
   [design records](docs/adr/).
 
 Found a vulnerability? Please report it privately, as described in

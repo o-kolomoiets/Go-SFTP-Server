@@ -148,19 +148,19 @@ func (s *Session) isCreated(v *view, rel string) bool {
 	if err != nil || !cur.Mode().IsRegular() {
 		return false
 	}
+	e, ok := s.entry(v, rel)
+	return ok && e.id.matches(cur) || s.uploading(v, cur)
+}
+
+// entry returns the entry of the user's file at rel, unless it has expired.
+func (s *Session) entry(v *view, rel string) (e ownEntry, ok bool) {
 	t := s.t
 	t.umu.Lock()
-	var (
-		e    ownEntry
-		live bool
-	)
+	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
-		var ok bool
 		e, ok = st.owned.get(userKey{v.m.dir, rel})
-		live = ok && !t.now().After(e.until)
 	}
-	t.umu.Unlock()
-	return live && e.id.matches(cur) || s.uploading(v, cur)
+	return e, ok && !t.now().After(e.until)
 }
 
 // uploading reports whether an upload of this user to a file of their own
@@ -198,13 +198,8 @@ func (s *Session) whose(v *view, rel string, f *os.File, fi os.FileInfo) (own, u
 
 // left is whose for a file with the mark m that no upload has open.
 func (s *Session) left(v *view, rel string, m mark, fi os.FileInfo) (own, unfinished bool) {
-	t := s.t
-	t.umu.Lock()
-	defer t.umu.Unlock()
-	if st := t.lookup(s.user); st != nil {
-		if e, ok := st.owned.get(userKey{v.m.dir, rel}); ok && !t.now().After(e.until) && e.id.matches(fi) {
-			return true, !e.passed && !e.broken
-		}
+	if e, ok := s.entry(v, rel); ok && e.id.matches(fi) {
+		return true, !e.passed && !e.broken
 	}
 	marked := m.user != "" && m.user == s.user && m.fits(fi)
 	return marked, marked
@@ -254,29 +249,8 @@ func (s *Session) uploadedAgain(v *view, rel string, elsewhere bool) {
 // recorded file whose last upload was closed with result ok, unchanged
 // since, not renamed since, and with no upload of it open (ADR 0010).
 func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
-	t := s.t
-	t.umu.Lock()
-	var (
-		e    ownEntry
-		live bool
-	)
-	if st := t.lookup(s.user); st != nil {
-		var ok bool
-		e, ok = st.owned.get(userKey{v.m.dir, rel})
-		live = ok && !t.now().After(e.until)
-	}
-	t.umu.Unlock()
-	if !live || !e.arrived || !e.id.matches(cur) {
-		return false
-	}
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
-	for _, h := range t.writing {
-		if os.SameFile(h.ino, cur) {
-			return false
-		}
-	}
-	return true
+	e, ok := s.entry(v, rel)
+	return ok && e.arrived && e.id.matches(cur) && !s.t.writingFile(cur)
 }
 
 // moveCreated follows a rename by the user. own is whether the file was the
@@ -288,16 +262,7 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 // How an upload that still runs ends is recorded under its old name only, so
 // under the new one the file counts as broken, until the upload changes it.
 func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
-	t := s.t
-	t.umu.Lock()
-	var e ownEntry
-	if st := t.lookup(s.user); st != nil {
-		e, _ = st.owned.get(userKey{v.m.dir, from})
-		st.owned.delete(userKey{v.m.dir, from})
-		st.owned.delete(userKey{v.m.dir, to})
-		t.tidy(s.user)
-	}
-	t.umu.Unlock()
+	e := s.takeEntry(v, from, to)
 	if !own || e.id.fi == nil {
 		return
 	}
@@ -305,6 +270,21 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 		broken := e.broken || !keep && s.uploading(v, cur)
 		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed, broken: broken}, nil)
 	}
+}
+
+// takeEntry returns the entry of the user's file at from, and removes that at
+// from and at to.
+func (s *Session) takeEntry(v *view, from, to string) (e ownEntry) {
+	t := s.t
+	t.umu.Lock()
+	defer t.umu.Unlock()
+	if st := t.lookup(s.user); st != nil {
+		e, _ = st.owned.get(userKey{v.m.dir, from})
+		st.owned.delete(userKey{v.m.dir, from})
+		st.owned.delete(userKey{v.m.dir, to})
+		t.tidy(s.user)
+	}
+	return e
 }
 
 // refreshCreated re-records rel after a change by its owner.

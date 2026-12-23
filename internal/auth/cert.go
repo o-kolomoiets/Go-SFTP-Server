@@ -354,22 +354,30 @@ func newCertCache() *certCache {
 
 func (c *certCache) check(cert *ssh.Certificate) bool {
 	sum := sha256.Sum256(cert.Marshal())
-	c.mu.Lock()
-	_, hit := c.ok[sum]
-	c.mu.Unlock()
-	if hit {
+	if c.has(sum) {
 		return true
 	}
 	if !c.verify(cert) {
 		return false
 	}
+	c.add(sum)
+	return true
+}
+
+func (c *certCache) has(sum [sha256.Size]byte) bool {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.ok[sum]
+	return ok
+}
+
+func (c *certCache) add(sum [sha256.Size]byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if len(c.ok) >= maxVerified {
 		clear(c.ok)
 	}
 	c.ok[sum] = struct{}{}
-	c.mu.Unlock()
-	return true
 }
 
 // verifySignature verifies the CA signature of cert with CheckCert, so

@@ -1459,6 +1459,9 @@ else
 fi
 [ "$(wc -l <"$E/details.json")" = 1 ] && pass "ephemeral: nothing else on stdout" || fail "ephemeral: stdout: $(cat "$E/details.json")"
 
+# A server goes on after a panic (ADR 0016), so nothing above need notice one.
+if panics=$(grep -h 'internal error' "$WORK"/*/server.log); then fail "a server panicked: $panics"; else pass "no server had an internal error"; fi
+
 if [ "$FAILED" -ne 0 ]; then
 	echo "--- server log (rename)"; cat "$WORK/rename/server.log"
 	echo "--- server log (config)"; cat "$C/server.log"

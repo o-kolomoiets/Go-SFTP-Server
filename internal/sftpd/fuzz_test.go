@@ -10,12 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
-
-	"github.com/pkg/sftp"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -73,44 +71,22 @@ func seq(ps ...[]byte) []byte {
 	return out
 }
 
-// sftpPipe is the server's side of a connection: it reads what the client
-// wrote and writes responses that a goroutine collects.
-type sftpPipe struct {
-	io.Reader
-	io.WriteCloser
-}
-
-// serve runs a request server with h's handlers behind the gate, as the
-// server does, and sends it an INIT and the client packets data. It returns
-// the answers.
+// serve serves h's session as the server does, and sends it an INIT and the
+// client packets data. It returns the answers.
 func serve(t *testing.T, h *Handler, data []byte) []byte {
 	t.Helper()
-	in, client := io.Pipe()
-	resp, out := io.Pipe()
+	c := dial(h)
 	answers := make(chan []byte, 1)
 	go func() {
-		b, _ := io.ReadAll(resp)
+		b, _ := io.ReadAll(c.answers)
 		answers <- b
 	}()
-	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
-		_ = rs.Serve()
-		_ = out.Close()
+		_, _ = c.w.Write(pkt(fxpInit, uint32(3)))
+		_, _ = c.w.Write(data)
+		_ = c.w.Close()
 	}()
-	go func() {
-		_, _ = client.Write(pkt(fxpInit, uint32(3)))
-		_, _ = client.Write(data)
-		_ = client.Close()
-	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the request server did not finish")
-	}
-	_ = rs.Close()
-	_ = in.CloseWithError(io.EOF)
+	_ = c.wait(t)
 	return <-answers
 }
 
@@ -257,7 +233,7 @@ func FuzzRequestServer(f *testing.F) {
 			t.Fatal(errs)
 		}
 		defer s.Close()
-		h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), metrics, 8)
+		h := New(s, audit.Discard(), slog.New(testutil.NoPanics(t, nil)), metrics, 8)
 		serve(t, h, data)
 
 		if got, err := os.ReadFile(filepath.Join(outside, "secret.txt")); err != nil || string(got) != "secret" {
@@ -282,7 +258,7 @@ func FuzzRequestServer(f *testing.F) {
 		if limit := map[bool]int{true: 1}[symlink]; links > limit {
 			t.Fatalf("%d symlinks in the mount, at most %d (clients cannot create links)", links, limit)
 		}
-		if n := h.open.Load(); n != 0 {
+		if n := h.handles; n != 0 {
 			t.Fatalf("%d handles still open after the session", n)
 		}
 	})

@@ -192,6 +192,20 @@ RSA host key, a monitor that keeps connections open, or a script that runs
 
 ### Fixed
 
+- An internal error (a Go panic) in one SFTP session ended the whole server,
+  with everybody's transfers. The packaged unit then left it stopped, since
+  Go programs that crash exit with 2, as gosftpd does for a wrong
+  configuration. Now such an error ends only the session it happens in, or
+  the connection, or the background task; everybody else goes on, and the
+  user can connect again and resume an upload
+  ([ADR 0016](docs/adr/0016-contain-panics.md)). The log says where it
+  happened, the new metric `gosftpd_panics_total` counts it, and there is an
+  alert rule for it in [docs/metrics.md](docs/metrics.md#queries-and-alerts).
+  A reload that fails this way has the reason `internal` in the audit log.
+- systemd restarts gosftpd after a crash that nothing can prevent, such as
+  one inside a library's own goroutine: the packaged unit sets
+  `GOTRACEBACK=crash`. With `LimitCORE=1` such a crash leaves no core dump,
+  which would hold the host's private keys.
 - A mount whose disk does not answer, such as an NFS share whose server is
   gone, held up a reload, a start and a stop for as long as the disk was
   silent: a user you had disabled stayed connected, and only SIGKILL ended
@@ -303,6 +317,9 @@ Most of these were found by the check against the security checklist
 
 ### Upgrading
 
+- With a systemd unit of your own, add `Environment=GOTRACEBACK=crash` and
+  `LimitCORE=1` to it, so that systemd restarts gosftpd after a crash. The
+  packages do so.
 - An RSA host key of fewer than 2048 bits stops the new version from
   starting, and its `gosftpd hostkey rotate` cannot load it either. Before
   upgrading, rotate to a new key with the version you run now, all the way,

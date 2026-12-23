@@ -205,14 +205,7 @@ func (s *Session) passOver(v *view, rel string) {
 	if f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0); err == nil {
 		defer f.Close()
 		if fi, err := f.Stat(); err == nil {
-			t := s.t
-			t.wmu.Lock()
-			for _, h := range t.writing {
-				if h.s.user == s.user && os.SameFile(h.ino, fi) {
-					h.passed.Store(true) // before the mark goes: h sets none after it
-				}
-			}
-			t.wmu.Unlock()
+			s.passOverOpen(fi) // before the mark goes: it sets none after that
 			if m, _ := markOn(f); m.user != "" && m.user == s.user {
 				own := s.isCreated(v, rel)
 				if removexattr(f, unfinishedAttr) == nil && own {
@@ -222,6 +215,18 @@ func (s *Session) passOver(v *view, rel string) {
 		}
 	}
 	s.uploadedAgain(v, rel, true)
+}
+
+// passOverOpen is passOver for an upload of the user that has fi open.
+func (s *Session) passOverOpen(fi os.FileInfo) {
+	t := s.t
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	for _, h := range t.writing {
+		if h.s.user == s.user && os.SameFile(h.ino, fi) {
+			h.passed.Store(true)
+		}
+	}
 }
 
 // maxSpread is more than a client that sends a file from its beginning to

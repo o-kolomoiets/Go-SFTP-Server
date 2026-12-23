@@ -35,8 +35,9 @@ func (r *runner) runExec(s *Spec, it *item) string {
 	// Held until the process started: once a reload removed the hook, it
 	// starts no process (ADR 0010).
 	r.startMu.RLock()
+	started := sync.OnceFunc(r.startMu.RUnlock)
+	defer started()
 	if r.isRemoved() {
-		r.startMu.RUnlock()
 		return resultDropped
 	}
 	ctx, cancel := context.WithTimeout(r.d.killCtx, s.Exec.Timeout)
@@ -46,7 +47,7 @@ func (r *runner) runExec(s *Spec, it *item) string {
 	cmd.Env = environment(e)
 	ownGroup(cmd)
 	start := time.Now()
-	stdout, stderr, leftover, err := run(cmd, e.Line, r.startMu.RUnlock)
+	stdout, stderr, leftover, err := r.run(cmd, e.Line, started)
 	dur := time.Since(start)
 	if leftover {
 		log.Debug("hook output still open after the program exited: a process left its group", "duration_ms", dur.Milliseconds())
@@ -74,10 +75,7 @@ func (r *runner) runExec(s *Spec, it *item) string {
 // then the rest of its process group is killed at once. A process that
 // left the group (setsid) and holds a pipe is cut off after waitDelay:
 // leftover is then true.
-func run(cmd *exec.Cmd, stdin []byte, started func()) (stdout, stderr string, leftover bool, err error) {
-	var once sync.Once
-	start := func() { once.Do(started) }
-	defer start()
+func (r *runner) run(cmd *exec.Cmd, stdin []byte, started func()) (stdout, stderr string, leftover bool, err error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return "", "", false, err
@@ -94,7 +92,7 @@ func run(cmd *exec.Cmd, stdin []byte, started func()) (stdout, stderr string, le
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	err = cmd.Start()
-	start()
+	started()
 	closeAll(inR, outW, errW) // the child has its copies
 	if err != nil {
 		closeAll(inW, outR, errR)
@@ -102,14 +100,17 @@ func run(cmd *exec.Cmd, stdin []byte, started func()) (stdout, stderr string, le
 	}
 	var o, e capWriter
 	done := make(chan struct{}, 3)
+	const panicked = "internal error in a hook; the server goes on"
 	go func() {
+		defer func() { done <- struct{}{} }()
+		defer r.d.metrics.Contain(r.d.log, panicked, nil)
+		defer inW.Close()
 		_, _ = inW.Write(stdin) // EPIPE when the program does not read it
-		_ = inW.Close()
-		done <- struct{}{}
 	}()
-	drain := func(r *os.File, w *capWriter) {
-		_, _ = io.Copy(w, r)
-		done <- struct{}{}
+	drain := func(from *os.File, w *capWriter) {
+		defer func() { done <- struct{}{} }()
+		defer r.d.metrics.Contain(r.d.log, panicked, nil)
+		_, _ = io.Copy(w, from)
 	}
 	go drain(outR, &o)
 	go drain(errR, &e)

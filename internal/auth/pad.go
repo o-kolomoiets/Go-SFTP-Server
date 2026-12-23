@@ -47,14 +47,11 @@ func (p *padder) measure(a *Authenticator) {
 		p.dummy = p.classes[0]
 		probe := []byte("gosftpd timing probe")
 		for _, d := range p.classes {
-			n := a.acquire(d)
 			took := time.Duration(math.MaxInt64)
 			for range 3 {
-				start := time.Now()
-				d.verify(probe)
-				took = min(took, time.Since(start))
+				_, t := a.verify(d, probe)
+				took = min(took, t)
 			}
-			a.release(n)
 			if took > slowest {
 				slowest, p.dummy = took, d
 			}

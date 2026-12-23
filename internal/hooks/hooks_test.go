@@ -20,6 +20,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
@@ -42,9 +43,11 @@ func (l *logBuf) String() string {
 	return l.b.String()
 }
 
-func testLog() (*slog.Logger, *logBuf) {
+// testLog returns a log for a dispatcher in which nothing may panic.
+func testLog(t *testing.T) (*slog.Logger, *logBuf) {
+	t.Helper()
 	var b logBuf
-	return slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelDebug})), &b
+	return slog.New(testutil.NoPanics(t, slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelDebug}))), &b
 }
 
 // value reads one series, 0 when absent.
@@ -157,7 +160,7 @@ func TestWebhookRetries(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		ft := &fakeTransport{fn: func(n int, _ *http.Request) (*http.Response, error) {
 			switch n {
 			case 1:
@@ -248,7 +251,7 @@ func TestWebhookPermanentFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		for _, status := range []int{http.StatusNotFound, http.StatusFound} {
 			ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) {
 				return reply(status, "Location", "https://elsewhere.example/"), nil
@@ -275,7 +278,7 @@ func TestWebhookGivesUp(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) {
 			return nil, errors.New("dial tcp: connection refused")
 		}}
@@ -309,7 +312,7 @@ func TestWebhookNameWarnings(t *testing.T) {
 		"refused":         errors.New("dial tcp: connection refused"),
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			log, logs := testLog()
+			log, logs := testLog(t)
 			var asked int
 			d := New(Options{
 				Log:       log,
@@ -349,7 +352,7 @@ func TestWebhookErrorsWithoutToken(t *testing.T) {
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			m := obs.NewMetrics("test")
-			log, logs := testLog()
+			log, logs := testLog(t)
 			d := New(Options{Log: log, Metrics: m, Transport: &fakeTransport{fn: func(_ int, r *http.Request) (*http.Response, error) { return fail(r) }}})
 			s := webhookSpec("notify")
 			s.Webhook.Timeout = time.Second
@@ -376,7 +379,7 @@ func TestRemovedDuringRetry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) {
 			return reply(http.StatusServiceUnavailable, "Retry-After", "120"), nil
 		}}
@@ -410,7 +413,7 @@ func TestCloseDuringRetry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) { return reply(http.StatusServiceUnavailable), nil }}
 		d := New(Options{Log: log, Metrics: m, Transport: ft})
 		d.Update([]Spec{webhookSpec("notify")})
@@ -433,7 +436,7 @@ func TestInterrupt(t *testing.T) {
 	for _, before := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			m := obs.NewMetrics("test")
-			log, logs := testLog()
+			log, logs := testLog(t)
 			ft := &fakeTransport{fn: func(_ int, r *http.Request) (*http.Response, error) {
 				<-r.Context().Done() // a receiver that does not answer
 				return nil, r.Context().Err()
@@ -476,7 +479,7 @@ func TestQueueFull(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		block := make(chan struct{})
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) {
 			<-block
@@ -518,7 +521,7 @@ func TestQueueFull(t *testing.T) {
 func TestQueueFullWarnsOfTheBurst(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		log, logs := testLog()
+		log, logs := testLog(t)
 		block := make(chan struct{})
 		ft := &fakeTransport{fn: func(int, *http.Request) (*http.Response, error) {
 			<-block
@@ -730,7 +733,7 @@ func TestCloseSkipsDelaysAndDropsTheRest(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := obs.NewMetrics("test")
-		log, logs := testLog()
+		log, logs := testLog(t)
 		block := make(chan struct{})
 		ft := &fakeTransport{fn: func(n int, r *http.Request) (*http.Response, error) {
 			if n == 1 {

@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -61,12 +62,16 @@ func session(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger, d
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, al, slog.New(slog.DiscardHandler), nil, 8)
+	h := New(s, al, slog.New(testutil.NoPanics(t, nil)), nil, 8)
 	b := serve(t, h, data)
-	if n := h.open.Load(); n != 0 {
+	if n := h.handles; n != 0 {
 		t.Fatalf("%d handles still open after the session", n)
 	}
+	return parse(b)
+}
 
+// parse returns each answer in b by request id.
+func parse(b []byte) map[uint32]answer {
 	got := map[uint32]answer{}
 	for len(b) >= 9 {
 		n := 4 + int(binary.BigEndian.Uint32(b))

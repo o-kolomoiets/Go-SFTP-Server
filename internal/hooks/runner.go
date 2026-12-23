@@ -62,8 +62,8 @@ func newRunner(d *Dispatcher, s *Spec) *runner {
 	r.spec.Store(s)
 	d.track(r)
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.startWorkers(s.Concurrency)
-	r.mu.Unlock()
 	return r
 }
 
@@ -78,16 +78,31 @@ func (r *runner) startWorkers(n int) {
 
 func (r *runner) work() {
 	defer r.d.wg.Done()
+	defer r.d.metrics.Contain(r.d.log, "internal error in a worker of a hook, which ends; the server goes on", nil)
 	for {
 		it, ok := r.next()
 		if !ok {
 			return
 		}
-		r.process(it)
-		r.mu.Lock()
-		r.inflight--
-		r.mu.Unlock()
+		r.deliver(it)
 	}
+}
+
+// deliver delivers an event. A panic fails it, and the worker goes on with
+// the next one (ADR 0016).
+func (r *runner) deliver(it *item) {
+	defer r.delivered()
+	defer r.d.metrics.Contain(r.d.log, "internal error in a hook: the event failed; the server goes on", func() {
+		r.count(resultFailed)
+		r.d.log.Warn("hook failed", "hook", r.name, "event", it.ev.Name, "user", it.ev.User, "path", it.ev.file(), "reason", "internal error")
+	})
+	r.process(it)
+}
+
+func (r *runner) delivered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inflight--
 }
 
 // next waits for an event; false tells the worker to exit.
@@ -163,9 +178,7 @@ const (
 // a hook left out by a reload never runs again.
 func (r *runner) waitDelay(it *item) int {
 	for {
-		r.mu.Lock()
-		removed, changed := r.removed, r.changed
-		r.mu.Unlock()
+		removed, changed := r.state()
 		switch {
 		case r.d.killed.Load():
 			return waitKilled
@@ -192,6 +205,14 @@ func (r *runner) waitDelay(it *item) int {
 			return waitKilled
 		}
 	}
+}
+
+// state reports whether the hook is removed, and returns a channel that is
+// closed when it changes.
+func (r *runner) state() (removed bool, changed <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.removed, r.changed
 }
 
 // enqueue adds an event, or drops it when the queue is full.
@@ -248,6 +269,7 @@ func (r *runner) warnDropsLocked(s *Spec) {
 
 // flushDrops logs the drops not warned about yet.
 func (r *runner) flushDrops() {
+	defer r.d.metrics.Contain(r.d.log, "internal error in a hook; the server goes on", nil)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.warnDropsLocked(r.spec.Load())
@@ -315,14 +337,18 @@ func (r *runner) remove() {
 // dropAll drops what is still queued, after the workers ended, each
 // logged so that it can be replayed.
 func (r *runner) dropAll(reason string) {
-	r.mu.Lock()
-	queue := r.queue
-	r.queue, r.bytes = nil, 0
-	r.mu.Unlock()
-	for _, it := range queue {
+	for _, it := range r.takeQueue() {
 		r.count(resultDropped)
 		r.logDropped(it, reason)
 	}
+}
+
+func (r *runner) takeQueue() []*item {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queue := r.queue
+	r.queue, r.bytes = nil, 0
+	return queue
 }
 
 func (r *runner) logDropped(it *item, reason string) {
@@ -339,8 +365,8 @@ func (r *runner) isRemoved() bool {
 // wake makes waiting workers look at the dispatcher's state again.
 func (r *runner) wake() {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.cond.Broadcast()
-	r.mu.Unlock()
 }
 
 // length returns the events queued or being delivered.
@@ -356,14 +382,14 @@ func (r *runner) count(result string) { r.d.metrics.HookDelivery(r.kind, result)
 // QueueLength and Close also see a removed hook that is finishing.
 func (d *Dispatcher) track(r *runner) {
 	d.allMu.Lock()
+	defer d.allMu.Unlock()
 	d.all[r] = struct{}{}
-	d.allMu.Unlock()
 }
 
 func (d *Dispatcher) untrack(r *runner) {
 	d.allMu.Lock()
+	defer d.allMu.Unlock()
 	delete(d.all, r)
-	d.allMu.Unlock()
 }
 
 func (d *Dispatcher) tracked() []*runner {
