@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +175,80 @@ func TestReloadReplacedDirectory(t *testing.T) {
 	t.Cleanup(func() { t4.Close() })
 	if r := t4.Reopened(); len(r) != 0 {
 		t.Errorf("Reopened = %v for the directory of t1", r)
+	}
+}
+
+// Whether a mount's path still names its directory is found out without a look
+// through the open one: the disk may have been detached because it does not
+// answer, and nothing would end the wait for it.
+func TestCurrentAfterDetach(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot rename a directory that is open")
+	}
+
+	t1, base := reloadFixture(t)
+	keep := filepath.Join(base, "keep")
+	d := t1.Mount("keep").dir
+	_ = t1.Close() // every look through d fails now
+	if !d.current() {
+		t.Error("the path does not name the directory it was opened at")
+	}
+	if err := os.Rename(keep, keep+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if d.current() {
+		t.Error("a path that names nothing names the directory")
+	}
+	mustWrite(t, filepath.Join(keep, "f.txt"), "another")
+	if d.current() {
+		t.Error("the path of another directory names the first one")
+	}
+}
+
+// An upload is being stored from when it is closed until that has ended. Every
+// generation of the table knows of it.
+func TestStoring(t *testing.T) {
+	t.Parallel()
+	for _, temp := range []bool{false, true} { // whether it gets its name at the end
+		t1, base := reloadFixture(t)
+		t.Cleanup(func() { t1.Close() })
+		keep := filepath.Join(base, "keep")
+		sp := spec("keep", keep, ConflictRename)
+		sp.Options.AtomicUploads = temp
+		t2, _, err := t1.Reload([]MountSpec{sp}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { t2.Close() })
+		h, err := session(t, t2, "alice", t2.FullAccess()).OpenWrite("/keep/new.txt", OpenFlags{Write: true, Creat: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.WriteAt([]byte("data"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := t1.Storing(); len(got) != 0 {
+			t.Errorf("an open upload is being stored on %q", got)
+		}
+		t1.umu.Lock() // holds up the close, as a slow disk does
+		closed := make(chan error, 1)
+		go func() { closed <- h.Close(false) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for got := t1.Storing(); !slices.Equal(got, []string{keep}); got = t1.Storing() {
+			if time.Now().After(deadline) {
+				t.Errorf("being stored on %q, want %s", got, keep)
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t1.umu.Unlock()
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+		if got := t1.Storing(); len(got) != 0 {
+			t.Errorf("a stored upload is being stored on %q", got)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,6 +215,28 @@ func (t *Table) release(h *WriteHandle) {
 	t.writing = slices.DeleteFunc(t.writing, func(w *WriteHandle) bool { return w == h })
 }
 
+// store counts an upload that is being closed on the mount with a host path,
+// or, with n = -1, one that was.
+func (t *Table) store(hostPath string, n int) {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	if t.storing == nil {
+		t.storing = map[string]int{}
+	}
+	if t.storing[hostPath] += n; t.storing[hostPath] == 0 {
+		delete(t.storing, hostPath)
+	}
+}
+
+// Storing returns the host paths of the mounts, of all generations of t, on
+// which uploads are being closed: their data has arrived, or their
+// connection has ended, and the disk may still have to write it.
+func (t *Table) Storing() []string {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	return slices.Collect(maps.Keys(t.storing))
+}
+
 // openedHandle claims the file of a new handle of v; on failure the file is
 // closed. The handle is complete before claim publishes it to other
 // sessions (isCreated reads its session and view).
@@ -282,6 +305,8 @@ func (h *WriteHandle) Located() Where {
 // was written to a file this upload created, the empty file is removed.
 func (h *WriteHandle) Close(aborted bool) error {
 	h.closeOnce.Do(func() {
+		h.s.t.store(h.v.m.hostPath, 1)
+		defer h.s.t.store(h.v.m.hostPath, -1)
 		// The redirect OpenWrite set for this upload lasts RedirectTTL
 		// from its end, also of an interrupted one, which a resume
 		// continues.

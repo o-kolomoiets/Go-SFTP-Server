@@ -353,6 +353,7 @@ type dir struct {
 	path string
 	home bool
 	root *os.Root
+	info fs.FileInfo // its identity, from when it was opened
 	// held is the directory as Landlock gets it (ADR 0011): on Linux an
 	// O_PATH descriptor opened through root, nil elsewhere. dev and ino
 	// are its identity.
@@ -362,14 +363,12 @@ type dir struct {
 }
 
 // current reports whether d.path still names the directory d opened, and
-// not, for example, a disk mounted over it since.
+// not, for example, a disk mounted over it since. It does not look at the
+// directory through d.root: that may be on a disk that was detached because
+// it no longer answers.
 func (d *dir) current() bool {
 	fi, err := os.Stat(d.path)
-	if err != nil {
-		return false
-	}
-	rfi, err := d.root.Stat(".")
-	return err == nil && os.SameFile(fi, rfi)
+	return err == nil && os.SameFile(fi, d.info)
 }
 
 // Name returns the mount name.
@@ -428,6 +427,7 @@ type registry struct {
 	// (ROADMAP §6.2: existing data must not change behind an upload).
 	wmu     sync.Mutex
 	writing []*WriteHandle
+	storing map[string]int // uploads being closed, by host path of their mount (see Storing)
 
 	umu   sync.Mutex
 	users map[string]*userState // see users.go
@@ -462,21 +462,11 @@ func (t *Table) Reload(specs []MountSpec, opts Options) (*Table, []error, error)
 	}
 	for _, m := range next.mounts {
 		old := t.byName[m.name]
-		if old != nil && old.dir != m.dir && old.dir.path == m.dir.path && old.home == m.home && !sameDir(old.root, m.root) {
+		if old != nil && old.dir != m.dir && old.dir.path == m.dir.path && old.home == m.home && !os.SameFile(old.dir.info, m.dir.info) {
 			next.reopened = append(next.reopened, m.name)
 		}
 	}
 	return next, warns, nil
-}
-
-// sameDir reports whether a and b hold the same directory.
-func sameDir(a, b *os.Root) bool {
-	afi, err := a.Stat(".")
-	if err != nil {
-		return false
-	}
-	bfi, err := b.Stat(".")
-	return err == nil && os.SameFile(afi, bfi)
 }
 
 // open opens a table; prev is the one before it at a reload, else nil.
@@ -571,12 +561,17 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 	if err != nil {
 		return nil, err
 	}
+	info, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
 	held, dev, ino, err := holdDir(root)
 	if err != nil {
 		_ = root.Close()
 		return nil, err
 	}
-	d := &dir{path: path, home: m.home, root: root, held: held, dev: dev, ino: ino, refs: 1}
+	d := &dir{path: path, home: m.home, root: root, info: info, held: held, dev: dev, ino: ino, refs: 1}
 	t.dmu.Lock()
 	t.dirs[path] = d
 	t.dmu.Unlock()

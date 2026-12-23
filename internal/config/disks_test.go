@@ -8,65 +8,174 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// A disk that does not answer is named after Patience, at once when it is
-// asked again, and holds up one goroutine; the others are not affected.
+// slowDisk is a disk whose looks take as long as they are told when they
+// begin.
+type slowDisk struct {
+	mu    sync.Mutex
+	takes time.Duration
+	hangs chan struct{} // closed when what hangs answers; nil: it does not hang
+	looks int
+}
+
+func (s *slowDisk) look() {
+	s.mu.Lock()
+	takes, hangs := s.takes, s.hangs
+	s.looks++
+	s.mu.Unlock()
+	if hangs != nil {
+		<-hangs
+	}
+	time.Sleep(takes)
+}
+
+func (s *slowDisk) looked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.looks
+}
+
+// answersIn has the looks from now on take d.
+func (s *slowDisk) answersIn(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takes, s.hangs = d, nil
+}
+
+// hang has the looks from now on wait until back is called.
+func (s *slowDisk) hang() (back func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hangs := make(chan struct{})
+	s.takes, s.hangs = 0, hangs
+	return func() {
+		s.answersIn(0)
+		close(hangs)
+	}
+}
+
+// A disk that does not answer is named after Patience, and at once when it is
+// asked again soon after; the others are not affected.
 func TestDisks(t *testing.T) {
 	t.Parallel()
-	nas := filepath.FromSlash("/nas")
-	homes := filepath.Join(nas, "{user}")
-	looks := make(chan (<-chan struct{}), 1)
-	d := &Disks{Patience: 50 * time.Millisecond, Look: func(dir string) {
-		if dir == nas {
-			<-<-looks // blocks for ever when asked more often than expected
-		}
-	}}
-	silent := func(paths ...string) []string {
-		t.Helper()
-		start := time.Now()
-		defer func() {
-			if took := time.Since(start); took > 10*time.Second {
-				t.Errorf("asking %q took %v", paths, took)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			s        = time.Second
+			patience = 5 * s
+		)
+		nas := filepath.FromSlash("/nas")
+		homes := filepath.Join(nas, "{user}")
+		disk := &slowDisk{}
+		d := &Disks{Patience: patience, Look: func(dir string) {
+			if dir == nas {
+				disk.look()
 			}
-		}()
-		return d.Silent(paths)
-	}
-	for range 2 { // it may stop answering again
-		back := make(chan struct{})
-		looks <- back
-		if got := silent("/srv/a", homes, "/srv/b"); !slices.Equal(got, []string{homes}) {
-			t.Fatalf("silent: %q", got)
+		}}
+		looked := 0
+		// asked asks the disks of three paths, of which nas is silent or
+		// not, and compares how long that took. again says that nas is
+		// looked at once more, not only waited for.
+		asked := func(silent, again bool, took time.Duration) {
+			t.Helper()
+			start := time.Now()
+			got := d.Silent([]string{"/srv/a", homes, "/srv/b"})
+			if silent != slices.Equal(got, []string{homes}) || !silent && len(got) > 0 {
+				t.Errorf("silent: %q, want %v", got, silent)
+			}
+			if got := time.Since(start); got != took {
+				t.Errorf("asking took %v, want %v", got, took)
+			}
+			synctest.Wait()
+			if again {
+				looked++
+			}
+			if n := disk.looked(); n != looked {
+				t.Errorf("looked at %d times so far, want %d", n, looked)
+				looked = n
+			}
 		}
-		d.mu.Lock()
-		q := d.asked[nas]
-		if since := time.Since(q.since); since < 50*time.Millisecond {
-			t.Errorf("given up on after %v", since)
+		answered := func() bool {
+			synctest.Wait()
+			select {
+			case <-d.Answer(nas):
+				return true
+			default:
+				return false
+			}
 		}
-		d.asked[nas] = question{since: time.Now().Add(-time.Hour), answer: q.answer}
-		d.mu.Unlock()
-		d.Patience = time.Minute
-		if got := silent(nas); !slices.Equal(got, []string{nas}) {
-			t.Fatalf("silent when asked again: %q", got)
-		}
-		d.Patience = 50 * time.Millisecond
-		answer := d.Answer(nas)
-		select {
-		case <-answer:
+
+		asked(false, true, 0)
+		back := disk.hang()
+		asked(true, true, patience)
+		if answered() {
 			t.Error("the disk answered")
-		default:
 		}
-		close(back)
-		<-answer
-	}
-	back := make(chan struct{})
-	close(back)
-	looks <- back
-	d.Patience = time.Minute
-	if got := silent(nas); len(got) != 0 {
-		t.Errorf("silent once it is back: %q", got)
+		// Later it is asked again, for a second: another disk may be there.
+		backToo := disk.hang()
+		asked(true, true, s)
+		asked(true, false, 0)
+		time.Sleep(patience)
+		disk.answersIn(0)
+		asked(false, true, 0)
+		if !answered() {
+			t.Error("the other disk did not answer")
+		}
+		// The first two looks, which return only now, say nothing of it.
+		back()
+		backToo()
+		synctest.Wait()
+		back = disk.hang()
+		asked(true, true, patience)
+		time.Sleep(20 * s)
+		back()
+		if !answered() {
+			t.Error("the disk did not answer")
+		}
+
+		// After it was late it gets twice the time it took, up to three
+		// times the usual.
+		back = disk.hang()
+		asked(true, true, 3*patience)
+		back()
+		synctest.Wait()
+		for _, late := range []time.Duration{6 * s, 11 * s, 14 * s} {
+			disk.answersIn(late)
+			asked(false, true, late)
+		}
+		disk.answersIn(0)
+		asked(false, true, 0)
+		disk.answersIn(6 * s) // it is not known as slow any more
+		asked(true, true, patience)
+		time.Sleep(s)
+		if !answered() {
+			t.Error("the disk did not answer after 6 s")
+		}
+
+		// Only so many looks wait at a time.
+		back = disk.hang()
+		before := disk.looked()
+		for range 2 * maxLooks {
+			d.Silent([]string{nas})
+			time.Sleep(time.Minute)
+		}
+		if got := disk.looked() - before; got != maxLooks {
+			t.Errorf("%d looks wait, want %d", got, maxLooks)
+		}
+		back()
+		synctest.Wait()
+		looked = disk.looked()
+		asked(false, true, 0)
+		if len(d.dirs) != 0 {
+			t.Errorf("%d directories are still known", len(d.dirs))
+		}
+	})
+	if got := (*Disks)(nil).Silent([]string{"/srv"}); got != nil {
+		t.Errorf("no disks: %q", got)
 	}
 }
 
