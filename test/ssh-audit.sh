@@ -26,7 +26,7 @@ mkdir -p "$WORK/share"
 # audit POLICY ALLOWED_FAILURES: prints the failures and warnings; fails if
 # a failure is not in ALLOWED_FAILURES (space-separated algorithm names).
 audit() {
-	local policy=$1 allowed=$2 port=$((20000 + RANDOM % 20000))
+	local policy=$1 allowed=$2 port=$((20000 + RANDOM % 12000)) # from 32768 on, outgoing connections take them
 	cat >"$WORK/$policy.toml" <<TOML
 config_version = 1
 [server]

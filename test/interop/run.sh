@@ -32,6 +32,20 @@ pass() { echo "ok:   $*"; }
 missing() { # missing CLIENT: skip, or fail with REQUIRE_CLIENTS=1
 	if [ -n "${REQUIRE_CLIENTS:-}" ]; then fail "$1 is not installed"; else echo "skip: $1 is not installed"; fi
 }
+# free_port VAR: sets VAR to a port that nothing listens on and that was not
+# handed out before. The system takes the ports from 32768 on for outgoing
+# connections, so one of those could be in use a moment later.
+used_ports=" "
+free_port() {
+	local p
+	while :; do
+		p=$((20000 + RANDOM % 12000))
+		case "$used_ports" in *" $p "*) continue ;; esac
+		(exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || break
+	done
+	used_ports+="$p "
+	printf -v "$1" %s "$p"
+}
 PYTHON=${PYTHON:-python3}
 RCLONE=${RCLONE:-rclone}
 
@@ -78,7 +92,7 @@ start_server() {
 	printf 'original content that is longer than the upload\n' >"$WORK/$name/share/a.txt"
 	printf 'secret\n' >"$WORK/$name/outside/secret.txt"
 	ln -s ../outside "$WORK/$name/share/evil"
-	PORT=$((20000 + RANDOM % 20000))
+	free_port PORT
 	run_server "$@"
 	landlock_logged "$name" "$WORK/$name/server.log"
 	"$WORK/gosftpd" hostkey show --state-dir "$WORK/$name/state" --known-hosts "127.0.0.1:$PORT" |
@@ -202,7 +216,6 @@ kill -TERM "${PIDS[-1]}"
 
 # --- on_conflict=overwrite: scp over a longer file must not keep its tail --
 start_server overwrite overwrite
-OVERWRITE_PORT=$PORT
 scp -q -P "$PORT" "${OPTS[@]}" "$WORK/local/short.txt" alice@127.0.0.1:a.txt && pass "scp overwrite exits 0" || fail "scp overwrite"
 cmp -s "$WORK/local/short.txt" "$WORK/overwrite/share/a.txt" &&
 	pass "scp overwrite gives an identical file" || fail "scp overwrite left stale bytes: $(od -c "$WORK/overwrite/share/a.txt" | head -3)"
@@ -222,9 +235,8 @@ for u in reader partner admin; do ssh-keygen -q -t ed25519 -N '' -C "$u" -f "$WO
 COURIER_PASSWORD='correct horse battery staple'
 COURIER_HASH=$(printf '%s\n' "$COURIER_PASSWORD" | "$WORK/gosftpd" user hash-password --stdin)
 printf '#!/bin/sh\necho "%s"\n' "$COURIER_PASSWORD" >"$WORK/askpass"; chmod 700 "$WORK/askpass"
-PORT=$((20000 + RANDOM % 20000))
-while [ "$PORT" = "$OVERWRITE_PORT" ] || [ $((PORT + 1)) = "$OVERWRITE_PORT" ]; do PORT=$((PORT + 2)); done
-MPORT=$((PORT + 1)) # the admin listener
+free_port PORT
+free_port MPORT # the admin listener
 cat >"$CE/gosftpd.toml" <<TOML
 config_version = 1
 include = ["users.d/*.toml"]
@@ -627,8 +639,7 @@ hup || fail "reload with the text revocation list"
 H="$WORK/hk"
 HE="$H/etc"
 mkdir -p "$H/data" "$H/state" "$HE"
-HPORT=$((20000 + RANDOM % 20000))
-while [ "$HPORT" = "$PORT" ] || [ "$HPORT" = "$MPORT" ] || [ "$HPORT" = "$OVERWRITE_PORT" ]; do HPORT=$((HPORT + 1)); done
+free_port HPORT
 ssh-keygen -q -t ed25519 -N '' -f "$H/state/ed25519"
 ssh-keygen -q -t rsa -b 3072 -N '' -f "$H/state/rsa"
 cat >"$HE/gosftpd.toml" <<TOML
@@ -757,8 +768,7 @@ fi
 # stays.
 L="$WORK/shared"
 mkdir -p "$L/data" "$L/state"
-LPORT=$((20000 + RANDOM % 20000))
-while [ "$LPORT" = "$PORT" ] || [ "$LPORT" = "$MPORT" ] || [ "$LPORT" = "$HPORT" ] || [ "$LPORT" = "$OVERWRITE_PORT" ]; do LPORT=$((LPORT + 1)); done
+free_port LPORT
 cat >"$L/gosftpd.toml" <<TOML
 config_version = 1
 [server]
@@ -872,8 +882,7 @@ K="$WORK/hooks"
 KE="$K/etc"
 if "$PYTHON" -c 'import hmac' 2>/dev/null; then
 	mkdir -p "$K/inbox" "$K/drop" "$K/archive" "$K/state" "$K/bin" "$KE"
-	KPORT=$((20000 + RANDOM % 20000))
-	while [ "$KPORT" = "$PORT" ] || [ "$KPORT" = "$MPORT" ] || [ "$KPORT" = "$HPORT" ] || [ "$KPORT" = "$OVERWRITE_PORT" ]; do KPORT=$((KPORT + 1)); done
+	free_port KPORT
 	"$PYTHON" -c 'import secrets; print(secrets.token_hex(32))' >"$KE/hook.secret"
 	chmod 600 "$KE/hook.secret"
 	"$PYTHON" "$ROOT/test/interop/hook_receiver.py" "$KE/hook.secret" "$K/receiver.port" "$K/deliveries.jsonl" 2>"$K/receiver.log" &
@@ -1018,17 +1027,6 @@ fi
 # header. Whoever connects to gosftpd itself from 127.0.0.1 is not trusted.
 P="$WORK/proxy"
 mkdir -p "$P/etc" "$P/state" "$P/data" "$P/audit" "$P/haproxy" "$P/nginx"
-used_ports=" ${OVERWRITE_PORT:-} ${PORT:-} ${MPORT:-} ${HPORT:-} ${KPORT:-} "
-free_port() { # free_port VAR: sets VAR to a port nothing listens on and that was not handed out before
-	local p
-	while :; do
-		p=$((20000 + RANDOM % 12000))
-		case "$used_ports" in *" $p "*) continue ;; esac
-		(exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || break
-	done
-	used_ports+="$p "
-	printf -v "$1" %s "$p"
-}
 for v in PPORT PMPORT FE_V1 FE_V2 FE_TLV FE_UNIX_V1 FE_UNIX_V2 FE_UNTRUSTED FE_NOHEADER FE_STATS FE_NGINX; do free_port "$v"; done
 cat >"$P/etc/gosftpd.toml" <<TOML
 config_version = 1
