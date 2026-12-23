@@ -191,10 +191,10 @@ server grows by a few kilobytes.
   or a socket, and discards what is written to it. The GUI holds the
   write end. When the GUI exits for any reason, even SIGKILL or a crash,
   the kernel closes it and the server stops.
-  - With this flag, as with `--ephemeral`, `serve` catches SIGPIPE and
-    never stops catching it. It is caught, not ignored: an ignored
-    SIGPIPE would be inherited by the processes gosftpd starts (the
-    Landlock probe, exec hooks).
+  - `serve` catches SIGPIPE, with or without this flag, and never stops
+    catching it. It is caught, not ignored: an ignored SIGPIPE would be
+    inherited by the processes gosftpd starts (the Landlock probe, exec
+    hooks).
   - Without that, the stop would not happen. When the GUI dies, the
     server's stdout and stderr lose their reader, and its next write to
     stderr kills it. A review reproduced this with v0.5.0: with stderr's

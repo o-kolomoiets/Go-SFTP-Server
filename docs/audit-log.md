@@ -103,8 +103,8 @@ go to stderr. With `on_error = "fail-open"` gosftpd keeps serving and writes
 every event that could not be stored to stderr; it retries every 5 seconds
 too, so that `gosftpd_audit_log_failing` returns to 0 on a quiet server. On
 stderr such an event is a warning of the operational log ("audit event not
-persisted", with the event's fields), so with `log.level = "error"` it is
-lost.
+persisted", with the reason in `audit_err` and the event's fields), written
+whatever `log.level` is.
 
 ## Rotation
 

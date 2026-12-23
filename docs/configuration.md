@@ -531,7 +531,7 @@ See [audit-log.md](audit-log.md) for the format.
 |---|---|---|
 | `output` | `"stdout"` | `stdout` or a file, opened for appending (mode 0600). |
 | `events` | `["conn", "auth", "session", "transfer", "modify", "denied"]` | Categories to record; also `list` and `stat`. `server` events are always recorded. |
-| `on_error` | `"fail-closed"` | When the audit log cannot be written: `fail-closed` refuses new connections and changes until it works again; `fail-open` keeps serving and writes the events to stderr, as warnings of the operational log (not with `log.level = "error"`). |
+| `on_error` | `"fail-closed"` | When the audit log cannot be written: `fail-closed` refuses new connections and changes until it works again; `fail-open` keeps serving and writes the events to stderr, as warnings of the operational log, whatever `log.level` is. |
 
 ## `[reload]`
 
@@ -1188,7 +1188,7 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 | `gosftpd hostkey rotate [--type T] \| --finish \| --rollback \| --retire \| --abort` | Rotates a host key in steps, see [Rotation](#rotation). Selects the key like `show`; with `--config`, `--host-key` picks one of several. `--known-hosts HOST:PORT` also prints the `known_hosts` line of the new key. |
 | `gosftpd healthcheck [--config FILE] [--address HOST:PORT \| --url URL] [--ready] [--timeout 5s]` | Checks that the server answers, for container health checks; see [metrics.md](metrics.md#gosftpd-healthcheck). |
 | `gosftpd serve --print-details` | For a program that starts gosftpd, such as gosftpd-gui ([ADR 0013](adr/0013-desktop-gui.md)). Once it serves, prints the connection details as one JSON line on stdout, instead of the banner on stderr: `host`, `port`, `host_key_fingerprint`, `known_hosts`, `pid` and `version`, named as with `--ephemeral` and describing the first listener and the first host key; then `listen` (every listener), `host_keys` (`[{"type": …, "fingerprint": …}]`) and `addresses` (the addresses of the network interfaces that another machine can connect to: neither loopback nor link-local). For an unspecified listen address such as `:2022`, `host` is this machine's name, as in the banner, and `known_hosts` names it and every address (`[vm]:2022,[192.0.2.10]:2022 ssh-ed25519 …`). A start that fails after the command line is parsed prints `{"error": TEXT, "kind": "listen"\|"config"\|"sandbox"\|"other", "address": ADDR}` instead, with the same exit status, and the error on stderr as usual; `address` is the address that could not be listened on, empty for the other kinds. An argument gosftpd cannot parse ends it with exit status 2 and no line. The audit log must go to a file other than stdout: `audit.output = "stdout"`, also by default, or a path that is stdout's file such as `/dev/stdout`, is refused at start and fails a reload, and `--ephemeral` cannot be used with it. Later versions may add fields, never remove or rename one. |
-| `gosftpd serve --stop-on-stdin-eof` | Stops as on SIGTERM (it drains and writes `server.stop`) when its stdin reaches end of file: the program that started gosftpd holds the other end, and gosftpd stops when that program exits, even when it is killed. A SIGTERM after that ends gosftpd at once, as a second one does. Stdin must be a pipe or a socket (exit status 2 otherwise); what is written to it is discarded. Like `--ephemeral`, it catches SIGPIPE, so a write to a stdout or stderr whose reader has gone fails instead of killing gosftpd. |
+| `gosftpd serve --stop-on-stdin-eof` | Stops as on SIGTERM (it drains and writes `server.stop`) when its stdin reaches end of file: the program that started gosftpd holds the other end, and gosftpd stops when that program exits, even when it is killed. A SIGTERM after that ends gosftpd at once, as a second one does. Stdin must be a pipe or a socket (exit status 2 otherwise); what is written to it is discarded. |
 | `gosftpd version [--json]` | Prints the version, commit, build date and Go version. |
 | `gosftpd completion bash\|zsh\|fish\|powershell` | Prints a completion script for the shell. |
 
@@ -1205,13 +1205,16 @@ and each field has the name and value of its key:
 | Field | Value |
 |---|---|
 | `file` | The configuration file, as an absolute path. |
+| `include` | The patterns of the included files, as the file has them; `[]` for none. |
 | `server.listen` | The listen addresses, after `$GOSFTPD_LISTEN`. |
 | `server.host_keys` | The host key files, as absolute paths. |
+| `server.host_key_auto_generate` | `true` or `false`. |
 | `auth.methods` | `publickey`, `password` or both. |
 | `defaults.on_conflict` | `rename`, `reject`, `overwrite` or `version`. |
 | `mounts` | One member per mount, under its name in `[mounts.NAME]`: `path`, `read_only`, `create` and `on_conflict`. `on_conflict` is the mount's own value, which is `defaults.on_conflict` unless the mount sets it. |
 | `audit.output` | `stdout`, or the absolute path of the audit log. |
 | `reload.disconnect_removed_users` | `true` or `false`. |
+| `set_in_file` | The names of all keys that the configuration file itself sets, sorted, without their values: a script that writes the file again with `gosftpd init --force` can see what it would drop. |
 
 Users and hooks are not included, so no password hash, key,
 `allow_from`, webhook URL or exec argument is printed; `gosftpd user list
@@ -1222,13 +1225,17 @@ rename one. An invalid configuration gives the same error as without
 ```json
 {
   "file": "/home/alice/.config/gosftpd-gui/config.toml",
+  "include": [
+    "users.d/*.toml"
+  ],
   "server": {
     "listen": [
       ":2022"
     ],
     "host_keys": [
       "/home/alice/.config/gosftpd-gui/ssh_host_ed25519_key"
-    ]
+    ],
+    "host_key_auto_generate": true
   },
   "auth": {
     "methods": [
@@ -1252,6 +1259,20 @@ rename one. An invalid configuration gives the same error as without
   },
   "reload": {
     "disconnect_removed_users": true
-  }
+  },
+  "set_in_file": [
+    "audit.output",
+    "auth.methods",
+    "config_version",
+    "defaults.on_conflict",
+    "include",
+    "mounts.Photos.create",
+    "mounts.Photos.path",
+    "mounts.Photos.read_only",
+    "reload.disconnect_removed_users",
+    "server.host_key_auto_generate",
+    "server.host_keys",
+    "server.listen"
+  ]
 }
 ```
