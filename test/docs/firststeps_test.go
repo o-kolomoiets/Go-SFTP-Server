@@ -178,6 +178,7 @@ type reader struct {
 	stage  string // the stand-ins' directory: the server's process and port
 	env    []string
 	server chan error // the end of the server's commands
+	kill   func()     // ends them at once
 	log    *output    // what they printed
 }
 
@@ -250,9 +251,7 @@ exec '` + tool["sftp"] + `' -F /dev/null -o BatchMode=yes -o IdentityAgent=none 
 kill -HUP "$(<"$STAGE/pid")"`,
 		"sudo": `exec "$@"`,
 	} {
-		if err := os.WriteFile(filepath.Join(r.stage, name), []byte("#!"+tool["bash"]+"\n"+script+"\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		writeCommand(t, filepath.Join(r.stage, name), "#!"+tool["bash"]+"\n"+script+"\n")
 	}
 	r.run(r.home, "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519", "")
 	t.Cleanup(r.stop)
@@ -261,8 +260,8 @@ kill -HUP "$(<"$STAGE/pid")"`,
 
 // command is a shell in dir that runs commands and stops at the first that
 // fails.
-func (r *reader) command(dir, commands string) *exec.Cmd {
-	cmd := exec.CommandContext(r.t.Context(), "bash", "-euo", "pipefail", "-c", commands)
+func (r *reader) command(ctx context.Context, dir, commands string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "bash", "-euo", "pipefail", "-c", commands)
 	cmd.Dir, cmd.Env = dir, r.env
 	cmd.WaitDelay = time.Minute
 	return cmd
@@ -272,7 +271,7 @@ func (r *reader) command(dir, commands string) *exec.Cmd {
 // start, and returns what they printed and the directory they end in.
 func (r *reader) try(dir, commands, typed string) (out, cwd string, err error) {
 	r.t.Helper()
-	cmd := r.command(dir, commands+"\npwd >\"$STAGE/cwd\"\n")
+	cmd := r.command(r.t.Context(), dir, commands+"\npwd >\"$STAGE/cwd\"\n")
 	cmd.Stdin = strings.NewReader(typed)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
@@ -328,13 +327,16 @@ var listening = regexp.MustCompile(`(?m)^listen:  127\.0\.0\.1:(\d+)\nconnect: s
 func (r *reader) serve(dir, commands string) {
 	r.t.Helper()
 	log, ended := &output{}, make(chan error, 1)
-	cmd := r.command(dir, commands)
+	// The test's context ends before stop, a cleanup, runs.
+	ctx, kill := context.WithCancel(context.WithoutCancel(r.t.Context()))
+	cmd := r.command(ctx, dir, commands)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
+		kill()
 		r.t.Fatal(err)
 	}
 	go func() { ended <- cmd.Wait() }()
-	r.server, r.log = ended, log
+	r.server, r.kill, r.log = ended, kill, log
 	r.waitUntil("its address", listening.MatchString)
 	port := listening.FindStringSubmatch(log.String())[1]
 	if err := os.WriteFile(filepath.Join(r.stage, "port"), []byte(port), 0o600); err != nil {
@@ -364,6 +366,7 @@ func (r *reader) waitUntil(what string, done func(printed string) bool) {
 	for end := time.Now().Add(time.Minute); !done(r.printed()); time.Sleep(20 * time.Millisecond) {
 		select {
 		case err := <-r.server:
+			r.kill()
 			r.server = nil
 			r.t.Fatalf("the server ended (%v):\n%s", err, r.printed())
 		default:
@@ -374,26 +377,38 @@ func (r *reader) waitUntil(what string, done func(printed string) bool) {
 	}
 }
 
-// stop ends the server like Ctrl-C.
+// stop ends the server like Ctrl-C, which must end it without an error.
 func (r *reader) stop() {
 	r.t.Helper()
 	if r.server == nil {
 		return
 	}
+	defer func() {
+		r.kill()
+		r.server = nil
+	}()
 	pid, err := strconv.Atoi(strings.TrimSpace(r.readStage("pid")))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if p, err := os.FindProcess(pid); err != nil {
-		r.t.Error(err)
-	} else if err := p.Signal(os.Interrupt); err != nil {
-		r.t.Errorf("stop the server: %v\n%s", err, r.printed())
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	// The end of the test kills the shell that started the server.
-	if err := <-r.server; err != nil && r.t.Context().Err() == nil {
-		r.t.Errorf("the server ended with %v:\n%s", err, r.printed())
+	if err := p.Signal(os.Interrupt); err != nil {
+		r.t.Errorf("stop the server: %v", err)
 	}
-	r.server = nil
+	select {
+	case err := <-r.server:
+		if err != nil {
+			r.t.Errorf("the server ended with %v:\n%s", err, r.printed())
+		}
+	case <-time.After(time.Minute):
+		r.t.Errorf("the server runs a minute after Ctrl-C:\n%s", r.printed())
+		if err := p.Kill(); err != nil {
+			r.t.Error(err)
+		}
+	}
 }
 
 // write creates a file of the reader's, by its path below the home directory.

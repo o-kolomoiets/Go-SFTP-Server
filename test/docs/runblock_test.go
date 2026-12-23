@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -106,11 +107,22 @@ func fakeCommand(t *testing.T, dir string, names ...string) string {
 	for _, name := range names {
 		log := filepath.Join(dir, name+".log")
 		script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n"
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		writeCommand(t, filepath.Join(bin, name), script)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// writeCommand writes a script that a test runs. A process started while
+// the file is open for writing holds it open too, for a moment, and running
+// it fails then with "text file busy"; so no test may start one meanwhile.
+func writeCommand(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // commandLog returns the calls of the fake command name in dir.
