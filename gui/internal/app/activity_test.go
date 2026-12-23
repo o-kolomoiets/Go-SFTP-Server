@@ -109,6 +109,12 @@ func TestPlainRecord(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.detail, got, tc.want)
 		}
 	}
+	if got, want := PlainRecord(supervisor.LogRecord{Level: "ERROR", Msg: "internal error in an SFTP session, which ends now; the server goes on", Attrs: map[string]any{
+		"user": "bob", "panic": "runtime error: index out of range [1] with length 1", "at": "vfs.(*Session).Move (session.go:590)", "stack": "goroutine 7 [running]:",
+	}}), "A connection ended because of an error in gosftpd. The others go on. Please report it. "+
+		"It was in vfs.(*Session).Move (session.go:590): runtime error: index out of range [1] with length 1"; got != want {
+		t.Errorf("an internal error: %q, want %q", got, want)
+	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "ERROR", Msg: "landlock: failed"}); !strings.Contains(got, "did not start") {
 		t.Errorf("landlock failed: %q", got)
 	}

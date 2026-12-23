@@ -431,7 +431,9 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"accept failed, retrying", "gosftpd could not accept a connection, and tries again."},
 	{"this setting changes only at restart", "A changed setting applies only once sharing starts again."},
 	{"host keys cannot be used", "The changed host key cannot be used: the one in use stays."},
-	{"panic while serving connection", "A connection failed because of an error in gosftpd. Please report it."},
+	{"internal error in an SFTP session", "A connection ended because of an error in gosftpd. The others go on. Please report it."},
+	{"internal error in a connection", "A connection ended because of an error in gosftpd. The others go on. Please report it."},
+	{"internal error", "Something failed because of an error in gosftpd. Please report it."},
 }
 
 // aboutConfiguration reports whether r is about the configuration as it is
@@ -480,6 +482,9 @@ func PlainRecord(r supervisor.LogRecord) string {
 	}
 	for _, w := range plainWarnings {
 		if strings.HasPrefix(r.Msg, w.prefix) {
+			if at, ok := r.Attrs["at"].(string); ok { // what a report of an internal error needs
+				return fmt.Sprintf("%s It was in %s: %v", w.text, at, r.Attrs["panic"])
+			}
 			return w.text
 		}
 	}

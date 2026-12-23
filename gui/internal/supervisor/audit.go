@@ -48,7 +48,7 @@ type Event struct {
 // ReloadResult is a server.reload event.
 type ReloadResult struct {
 	OK     bool
-	Reason string // why it failed: config, mounts or audit_output
+	Reason string // why it failed: config, mounts, audit_output or internal
 	// RestartRequired are the keys that changed but apply only at a
 	// restart; under Landlock also a new folder, or upload rights on a
 	// read-only one (ADR 0011).

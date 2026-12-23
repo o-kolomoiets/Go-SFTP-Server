@@ -23,7 +23,7 @@ type Change struct {
 	Warnings string // what the gosftpd commands warned about
 	Reloaded bool   // gosftpd read the change while sharing
 	// ReloadFailed is the reason gosftpd gave for refusing the change
-	// (config, mounts or audit_output): it keeps serving with what it
+	// (config, mounts, audit_output or internal): it keeps serving with what it
 	// had, and the configuration file has the change for the next start.
 	// ReloadDetail is what it logged about it.
 	ReloadFailed string
