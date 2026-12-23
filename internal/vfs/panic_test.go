@@ -33,6 +33,10 @@ func isFree(t *testing.T, tbl *Table) {
 	}
 }
 
+// isClosed tells whether f was closed before; it is closed now. Only a second
+// Close says so in the same way on every system: Stat does not on Windows.
+func isClosed(f *os.File) bool { return errors.Is(f.Close(), os.ErrClosed) }
+
 func TestClosePanics(t *testing.T) {
 	t.Parallel()
 	file := func(h *WriteHandle) { h.f = new(os.File) } // whose methods panic
@@ -60,8 +64,8 @@ func TestClosePanics(t *testing.T) {
 			tt.spoil(h)
 			panics(t, func() { _ = h.Close(tt.aborted) })
 			isFree(t, tbl)
-			if _, err := f.Stat(); h.f == f && !errors.Is(err, os.ErrClosed) {
-				t.Errorf("the file is still open: %v", err)
+			if h.f == f && !isClosed(f) {
+				t.Error("the file is still open")
 			}
 			if name == "in place" && len(s.writers) != 0 {
 				t.Error("the session counts the upload as open")
@@ -87,8 +91,8 @@ func TestSessionClosesUploads(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.f.Stat(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("the upload's file is still open: %v", err)
+	if !isClosed(h.f) {
+		t.Error("the upload's file is still open")
 	}
 	if err := still.Close(false); err != nil {
 		t.Errorf("the upload of another session: %v", err)

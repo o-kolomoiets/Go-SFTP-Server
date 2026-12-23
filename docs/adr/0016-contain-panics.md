@@ -136,6 +136,10 @@ restart policies restart, and dumps no core.
   since a contained panic would otherwise pass unnoticed.
 - Before this was merged, a throw-away copy of the server got a possible
   panic in front of every statement of its packages. A test ran all kinds of
-  requests of three users at once, let one of those places panic, and
-  checked that the server lived, that at most one connection noticed, and
-  that a second round of all requests went well.
+  requests of three users at once, let one of the 3056 places they reach
+  panic, and checked that the server lived, that at most one connection
+  noticed, and that a second round of all requests went well. That found two
+  flaws, a file that stayed busy and an audit log that stayed closed. What
+  still ends the server is a panic before a function's first `defer`, or
+  inside one, where the statements are few and cannot fail by themselves.
+  The tool is not in the repository (item 18 of the ROADMAP's backlog).
