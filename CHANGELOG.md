@@ -178,7 +178,7 @@ of your own, or a script that runs `gosftpd init --force`.
   'gosftpd user add --help' for usage.`), not only `gosftpd --help`. The next
   steps that `gosftpd init` prints work as they are when a path needs quotes,
   and for a read-only folder.
-- Dependencies: `golang.org/x/crypto` v0.61.0, `golang.org/x/sys` v0.51.0,
+- Dependencies: `golang.org/x/crypto` v0.62.0, `golang.org/x/sys` v0.51.0,
   `golang.org/x/term` v0.49.0, `github.com/pkg/sftp` v1.13.13,
   `github.com/spf13/pflag` v1.1.0,
   `github.com/landlock-lsm/go-landlock` v0.11.2, and the current

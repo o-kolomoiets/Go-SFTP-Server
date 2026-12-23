@@ -8,7 +8,7 @@ A new dependency requires removing another one or revisiting this rule.
 | Module                           | Version  | Purpose                                  | Since |
 |----------------------------------|----------|------------------------------------------|-------|
 | `github.com/spf13/cobra`         | v1.10.2  | CLI                                      | M0    |
-| `golang.org/x/crypto`            | v0.61.0  | `ssh`; `argon2` and `bcrypt` for password hashes | M1    |
+| `golang.org/x/crypto`            | v0.62.0  | `ssh`; `argon2` and `bcrypt` for password hashes | M1    |
 | `github.com/pkg/sftp`            | v1.13.13 | SFTP `RequestServer`                     | M1    |
 | `golang.org/x/sys`               | v0.51.0  | `unix.Renameat2` (atomic no-replace rename), `unix.Fstatfs` (free space) and other system calls | M1    |
 | `github.com/BurntSushi/toml`     | v1.6.0   | configuration                            | M2    |

@@ -38,7 +38,7 @@ file named.
 
 | Claim | Result | Where | Tested by |
 |---|---|---|---|
-| `golang.org/x/crypto` ≥ v0.56.0 as a direct dependency, `pkg/sftp`, a current Go | Met: v0.61.0, v1.13.13 and Go 1.26.9 | `go.mod` | |
+| `golang.org/x/crypto` ≥ v0.56.0 as a direct dependency, `pkg/sftp`, a current Go | Met: v0.62.0, v1.13.13 and Go 1.26.9 | `go.mod` | |
 | govulncheck clean | Met | CI job `vuln` scans the main, tools and GUI modules | `.github/workflows/ci.yml` |
 | Handshake deadline | Met: one deadline for key exchange and login | `internal/server/server.go` | `TestSilentClientTimesOut` (fails without the deadline) |
 | Only `session` channels and the `sftp` subsystem | Met | `internal/server/server.go` | `TestOnlySFTPSubsystem`: exec, shell, another subsystem, `direct-tcpip` |
