@@ -99,12 +99,15 @@ succeeded.
   on a full disk.
 - When such an upload ends, its file is cut where its first gap begins, so
   that a resume goes on there. What lies in front of the gap is never cut.
-- A file keeps its gap, and nobody may continue it, when it is not certain
-  that only the writes that ran at the same time are cut: no write was lost
-  (the connection of a client broke that writes here and there, such as a
-  program on sshfs), more than 16 MiB lie above the gap, or somebody else
-  changed the file's size meanwhile. Nor may anybody continue a file in which
-  bytes that the client sent again, such as a header, were lost.
+- A file keeps its gap, and nobody may continue it, when what lies above may
+  be more than the writes that ran at the same time. That is so when the gap
+  is not where a write was lost: the client writes here and there, such as a
+  program on sshfs, and may fill it later. It is also so when more than 128
+  writes or 16 MiB lie above the gap. A client that sends the file in order
+  waits for the answers to fewer writes at a time (OpenSSH for 64, paramiko
+  for 100), and on a busy machine nearly all of them can overtake one. Nor may
+  anybody continue a file whose size somebody else changed meanwhile, or in
+  which bytes that the client sent again, such as a header, were lost.
 - After a crash nobody could cut the file. The first resume looks for a gap
   (`SEEK_HOLE`) in the last 64 MiB, and not below the size that the file had
   when the upload began: gaps there are the file's own, as in a sparse file
@@ -113,9 +116,12 @@ succeeded.
   unfinished upload was damaged and is cut off now; resume it again": the
   client has already asked for the size and would write from there. Users who
   may replace the file get the same when they append to somebody else's piece.
-- An upload whose first gap is at the same place at two marks in a row comes
-  from a client that writes here and there. It loses its mark until the gap is
-  filled, so that nobody cuts it, or appends to it, after a crash.
+- An upload loses its mark when more than 16 MiB lie above its first gap, or
+  when the gap is at the same place at two marks in a row: it comes from a
+  client that writes here and there. After a crash nobody cuts such a file or
+  appends to it. It gets a mark again once the gap is filled. An upload also
+  loses its mark when bytes were lost that the client sent again: the file
+  looks whole then, and is not.
 
 A resumed upload is the user's own again when it is closed, also after an
 hour or a restart: it may then be renamed under the `upload` preset, and
@@ -169,7 +175,7 @@ hooks hear of it (ADR 0010).
 - Tools that copy extended attributes copy the mark. A copy of a piece is
   still a piece.
 - A program on the host that changes a piece without changing its size goes
-  unnoticed after an hour or a restart. The resume can only add to it. For a
+  unnoticed where files have marks. The resume can only add to it. For a
   minute after a crash, so does one that makes the piece larger: the resume
   then looks for a gap in its file.
 - Windows has neither the attribute nor the time of a file's last change:
@@ -187,6 +193,11 @@ hooks hear of it (ADR 0010).
   client that opens it without APPEND (`curl -C -`, sshfs). So can everyone
   under `append-only` with the pieces of others. The gap a crash left there
   stays, as before.
+- **A client that writes here and there can lose a little of what the server
+  took**, because it cannot be told from one that sends the file in order: up
+  to 128 writes above a gap, when the very write that begins at the gap fails
+  and the upload ends; and after a crash, when the user resumes the file, up
+  to 16 MiB above a gap that was less than 20 seconds old.
 - An upload that writes over an old file in place and breaks off leaves the
   new bytes in front of the old file's end. A resume appends to that end.
   OpenSSH's `sftp` empties the file first, and `scp` once it has sent

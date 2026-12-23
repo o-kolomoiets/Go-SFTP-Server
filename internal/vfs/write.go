@@ -168,7 +168,9 @@ func (h *WriteHandle) write(p []byte, off int64) (int, error) {
 	h.sizing.RLock()
 	defer h.sizing.RUnlock()
 	n, err := h.f.WriteAt(p, off)
-	h.there.wrote(off, int64(n))
+	if h.there.wrote(off, int64(n)) > maxSpread {
+		h.unmarkNow()
+	}
 	if err != nil {
 		h.there.failed(off + int64(len(p)))
 		h.failed.Store(true)
@@ -636,10 +638,7 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 	// A resume of the user's own upload keeps the file the user's: its
 	// close records the file again (ADR 0010). Checked on the open file,
 	// not by its name, which another connection could change meanwhile.
-	fi, own, unfinished, err := s.look(v, rel, f)
-	if err == nil && mine && !unfinished {
-		err = ErrNotOwnUpload
-	}
+	fi, own, _, err := s.look(v, rel, f)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
@@ -649,11 +648,17 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 		return h, err
 	}
 	h, now, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictNone, guarded: true, inPlace: true}, own)
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, err
+	}
+	// An upload that had the file open may have ended before this one claimed
+	// it, and left the file changed, or as one that nobody may continue.
+	_, unfinished := s.left(v, rel, h.opened, now)
+	switch {
 	case own && !identify(fi).matches(now):
-		err = ErrBusy // another upload wrote the file before this one claimed it
+		err = ErrBusy
+	case mine && !unfinished:
+		err = ErrNotOwnUpload
 	case h.opened.running() && (h.opened.user == s.user || replaces) && h.opened.fits(now): // nobody has it open: gosftpd was killed
 		err = h.cutAtGap(now.Size())
 	}

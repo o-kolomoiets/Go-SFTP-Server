@@ -556,6 +556,60 @@ func TestResumeOwnChangedMeanwhile(t *testing.T) {
 	resumes(t, s, "a.txt", "changed since", ErrNotOwnUpload)
 }
 
+// Between the look and the claim an upload may also end, or the user upload
+// to the name again, in a way that changes nothing about the file, but ends
+// the user's right to continue it.
+func TestResumeOwnEndedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"an upload with a gap ends", "the user uploads again"} {
+		dir := t.TempDir()
+		tbl := inbox(t, dir, DefaultMountOptions())
+		s := as(t, tbl, longName, "upload") // no marks, which would change the file
+		h, err := s.OpenWrite("a.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range []int64{0, 8} {
+			if _, err := h.WriteAt([]byte("1234"), off); err != nil {
+				t.Fatal(err)
+			}
+		}
+		meanwhile := func() error { return h.Close(true) }
+		if what == "the user uploads again" {
+			if _, err := h.WriteAt([]byte("5678"), 4); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+			meanwhile = func() error { _, err := upload(t, s, "a.bin", put, "again"); return err }
+		}
+		came := false
+		tbl.now = func() time.Time {
+			if came || !tbl.umu.TryLock() { // asked for by the look or by what comes meanwhile
+				return time.Now()
+			}
+			tbl.umu.Unlock()
+			came = true
+			if err := meanwhile(); err != nil {
+				t.Error(err)
+			}
+			return time.Now()
+		}
+		h2, err := s.OpenWrite("a.bin", reput)
+		if !came || !errors.Is(err, ErrNotOwnUpload) {
+			t.Errorf("%s meanwhile (%v): %v, want ErrNotOwnUpload", what, came, err)
+		}
+		if err == nil {
+			_ = h2.Close(false)
+		}
+		if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != 12 {
+			t.Errorf("%s meanwhile: the file: %v, %v", what, fi, err)
+		}
+		tbl.now = time.Now
+	}
+}
+
 // Who may append to every file is not held up by a change meanwhile.
 func TestResumeAppendOnlyChangedMeanwhile(t *testing.T) {
 	t.Parallel()
@@ -626,6 +680,25 @@ func TestResumeOwnWhileClosing(t *testing.T) {
 			t.Errorf("%.5s: refused %d times of %d", user, refused, refused+went)
 		}
 	}
+}
+
+// Setting the times of a file while an upload has it open says nothing about
+// how the upload ends, also when it wrote nothing.
+func TestResumeOwnTimesWhileOpen(t *testing.T) {
+	t.Parallel()
+	s := as(t, inbox(t, t.TempDir(), DefaultMountOptions()), longName, "upload") // no marks: only the table tells
+	piece(t, s, "a.bin", "piece")
+	h, err := s.OpenWrite("a.bin", reput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Setstat("a.bin", Attrs{Atime: time.Now(), Mtime: time.Now(), HasTimes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	resumes(t, s, "a.bin", "after a resume that wrote nothing", nil)
 }
 
 // More than one upload of the user may end while a look at the file goes on.
@@ -863,6 +936,69 @@ func TestMarkWhileBytesAreMissing(t *testing.T) {
 	}
 	if err := h.Close(false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// gosftpd may be killed before the mark is due again, so it goes at once when
+// nobody could continue what a crash leaves: more lies above the first gap
+// than can have overtaken the missing write, or bytes that the client sent
+// again were lost.
+func TestMarkGoesAtOnce(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, tt := range []struct {
+		name string
+		do   func(h *WriteHandle) error
+		kept bool
+	}{
+		{"a write above the gap", func(h *WriteHandle) error {
+			_, err := h.WriteAt([]byte("x"), 4+maxSpread-1)
+			return err
+		}, true},
+		{"a write far above the gap", func(h *WriteHandle) error {
+			_, err := h.WriteAt([]byte("x"), 4+maxSpread)
+			return err
+		}, false},
+		{"a write that failed", func(h *WriteHandle) error {
+			if failWrite(t, h, "5678", 4, 2) == nil {
+				return errors.New("it succeeded")
+			}
+			return nil
+		}, true},
+		{"bytes sent again that were lost", func(h *WriteHandle) error {
+			if failWrite(t, h, "ab", 2, 0) == nil {
+				return errors.New("it succeeded")
+			}
+			return nil
+		}, false},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.bin")
+		h := killed(t, as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload"), "a.bin", "1234")
+		if !markOf(t, path).running() {
+			t.Fatalf("marked as %q", markOf(t, path))
+		}
+		if err := tt.do(h); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got := markOf(t, path); got.running() != tt.kept {
+			t.Errorf("after %s: marked as %q", tt.name, got)
+		}
+		h.gapThen = -1 // the gap is new
+		h.markDue.Store(0)
+		if _, err := h.WriteAt([]byte("1"), 0); err != nil { // the mark is due again
+			t.Fatal(err)
+		}
+		if got := markOf(t, path); got.running() != tt.kept {
+			t.Errorf("some time after %s: marked as %q", tt.name, got)
+		}
+		h.markDue.Store(0)
+		if err := h.truncate(2); err != nil { // the client gives up what is not right
+			t.Fatal(err)
+		}
+		if got := markOf(t, path); !got.running() {
+			t.Errorf("after %s, and a truncation: marked as %q", tt.name, got)
+		}
 	}
 }
 
@@ -1204,6 +1340,11 @@ func TestUploadEndsWhereBytesAreMissing(t *testing.T) {
 			{"write", 0, "1234", nil},
 			{"fail", 4, "5678", nil},
 		}, false, "1234", false},
+		{"a write failed, but another one is missing", "", []step{
+			{"write", 0, "1234", nil},
+			{"write", 8, "late", nil},
+			{"fail", 12, "more", nil},
+		}, false, "1234" + zeros + "late", true},
 		{"no write failed, but one is missing", "", []step{
 			{"write", 0, "1234", nil},
 			{"write", 8, "late", nil},
@@ -1329,44 +1470,182 @@ func failWrite(t *testing.T, h *WriteHandle, data string, off int64, landed int)
 	if _, err := f.WriteAt([]byte(data[:landed]), off); err != nil {
 		t.Fatal(err)
 	}
-	h.f = closedFile(t)
-	defer func() { h.f = f }()
-	_, err := h.write([]byte(data), off)
-	return err
-}
-
-// A client that writes here and there, as sshfs does, may have written much
-// above a write that failed: its file stays as it is, but nobody may append
-// to one with a gap.
-func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
-	h, err := s.OpenWrite("a.bin", put)
+	ro, err := os.Open(f.Name()) // its mark can be changed
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.markDue.Store(0) // the upload has run for a while
-	if _, err := h.WriteAt([]byte("far above"), maxSpread-8); err != nil {
-		t.Fatal(err)
+	defer ro.Close()
+	h.f = ro
+	defer func() { h.f = f }()
+	_, err = h.write([]byte(data), off)
+	return err
+}
+
+// A client that writes here and there, as sshfs does, may have written more
+// above a write that failed than can have overtaken it: its file stays as it
+// is, but nobody may append to one with a gap.
+func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
+	t.Parallel()
+	many := func(n int64) (offs []int64) { // side by side, but not in order
+		for i := range n {
+			offs = append(offs, 4+4*(i*2%n+(1-n%2)*(i*2/n)))
+		}
+		return offs
 	}
-	if err := failWrite(t, h, "1234", 0, 0); err == nil {
-		t.Fatal("the write succeeded")
+	for _, tt := range []struct {
+		name string
+		offs []int64 // of writes of 4 bytes, before the one at 0 fails
+		kept bool
+	}{
+		{"one write as far above as it may", []int64{maxSpread - 4}, false},
+		{"one write too far above", []int64{4, maxSpread - 3}, true},
+		{"as many writes as may overtake it", many(maxOvertaking), false},
+		{"one write too many", many(maxOvertaking + 1), true},
+	} {
+		dir := t.TempDir()
+		s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+		h, err := s.OpenWrite("a.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := int64(0)
+		for _, off := range tt.offs {
+			h.markDue.Store(0) // the upload has run for a while
+			if _, err := h.WriteAt([]byte("data"), off); err != nil {
+				t.Fatal(err)
+			}
+			size = max(size, off+4)
+		}
+		if err := failWrite(t, h, "1234", 0, 0); err == nil {
+			t.Fatal("the write succeeded")
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+		var want error
+		if tt.kept {
+			want = ErrNotOwnUpload
+		} else {
+			size = 0
+		}
+		if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != size {
+			t.Errorf("%s: the file: %v, %v, want %d bytes", tt.name, fi, err, size)
+		}
+		if got := markOf(t, filepath.Join(dir, "a.bin")); tt.kept && got != (mark{}) {
+			t.Errorf("%s: marked as %+v", tt.name, got)
+		}
+		if _, err := s.Rename("a.bin", "b.bin", false); err != nil {
+			t.Fatal(err)
+		}
+		h, err = s.OpenWrite("b.bin", reput)
+		if !errors.Is(err, want) {
+			t.Errorf("%s: resumed under another name: %v, want %v", tt.name, err, want)
+		}
+		if err == nil {
+			_ = h.Close(false)
+		}
 	}
-	if err := h.Close(false); err != nil {
-		t.Fatal(err)
+}
+
+// A program may remember which parts of a file the server took, and send only
+// the others once there is room again. What the server took is still there.
+func TestUploadInParts(t *testing.T) {
+	t.Parallel()
+	const parts = 2 * maxOvertaking
+	part := func(i int) string { return fmt.Sprintf("%04d", i) }
+	var whole strings.Builder
+	var fromSecond []int
+	for i := range parts {
+		whole.WriteString(part(i))
+		if i > 0 {
+			fromSecond = append(fromSecond, i)
+		}
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != maxSpread+1 {
-		t.Errorf("the file: %v, %v", fi, err)
+	for _, tt := range []struct {
+		name  string
+		first []int // the parts sent before the disk is full
+		lost  int
+	}{
+		{"some are left out", []int{0, 2, 3, 5, 6}, 7},
+		{"the first one comes last", fromSecond, 0},
+	} {
+		for _, policy := range []ResumeMode{ResumeOwn, ResumeAppendOnly, ResumeOff} {
+			dir := t.TempDir()
+			opts := DefaultMountOptions()
+			opts.OnConflict, opts.Resume = ConflictOverwrite, policy
+			s := as(t, inbox(t, dir, opts), "alice", "full")
+			h, err := s.OpenWrite("a.bin", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			took := map[int]bool{}
+			for _, i := range tt.first {
+				if _, err := h.WriteAt([]byte(part(i)), int64(4*i)); err != nil {
+					t.Fatal(err)
+				}
+				took[i] = true
+			}
+			if failWrite(t, h, part(tt.lost), int64(4*tt.lost), 0) == nil {
+				t.Fatal("the write succeeded")
+			}
+			if err := h.Close(false); err != nil {
+				t.Fatal(err)
+			}
+			if h, err = s.OpenWrite("a.bin", writeOff); err != nil {
+				t.Fatalf("%s, %s: %v", policy, tt.name, err)
+			}
+			for i := range parts {
+				if took[i] {
+					continue
+				}
+				if _, err := h.WriteAt([]byte(part(i)), int64(4*i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := h.Close(false); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, filepath.Join(dir, "a.bin")); got != whole.String() {
+				t.Errorf("%s, %s: the file is %q", policy, tt.name, got)
+			}
+		}
 	}
-	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
-		t.Errorf("marked as %+v", got)
+}
+
+// How an upload ends is recorded under the name it had when it began. Under
+// the name that the user gave its file meanwhile, only a piece without a gap
+// may be continued.
+func TestResumeOwnRenamedWhileOpen(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, tt := range []struct {
+		name string
+		off  int64 // of the second write
+		want error
+	}{
+		{"a whole piece", 4, nil},
+		{"a piece with a gap", 8, ErrNotOwnUpload},
+	} {
+		s := as(t, inbox(t, t.TempDir(), DefaultMountOptions()), "alice", "upload")
+		h, err := s.OpenWrite("a.bin", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range []int64{0, tt.off} {
+			if _, err := h.WriteAt([]byte("1234"), off); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Rename("a.bin", "b.bin", false); err != nil {
+			t.Fatal(err)
+		}
+		resumes(t, s, "b.bin", tt.name+", still open", ErrBusy)
+		nextTick(t, t.TempDir()) // else its mark seems to have changed nothing
+		if err := h.Close(true); err != nil {
+			t.Fatal(err)
+		}
+		resumes(t, s, "b.bin", tt.name, tt.want)
 	}
-	resumes(t, s, "a.bin", "with a gap", ErrNotOwnUpload)
-	if _, err := s.Rename("a.bin", "b.bin", false); err != nil {
-		t.Fatal(err)
-	}
-	resumes(t, s, "b.bin", "with a gap, renamed", ErrNotOwnUpload)
 }
 
 // An upload whose file could not be closed may have lost bytes that were
@@ -1520,6 +1799,25 @@ func writeParts(t *testing.T, h *WriteHandle, parts []part) {
 	}
 }
 
+// afterPowerCut leaves a file as a power cut may: of what an upload wrote
+// from the offset from on, only the parts got to the disk.
+func afterPowerCut(t *testing.T, path string, from int64, parts []part) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.Truncate(from)
+	for _, p := range parts {
+		if err == nil {
+			_, err = f.WriteAt(bytes.Repeat([]byte("x"), int(p.to-p.from)), p.from)
+		}
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A server that is killed cannot cut off what landed above a gap: the first
 // resume does, and asks the client to come again. What the file had before
 // the upload that was killed stays as it is, with the gaps that are its own.
@@ -1549,7 +1847,7 @@ func TestResumeAfterCrash(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "a.bin")
 		s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
-		fl := put
+		fl, from := put, int64(0)
 		if tt.old != nil {
 			h, err := s.OpenWrite("a.bin", put)
 			if err != nil {
@@ -1559,18 +1857,21 @@ func TestResumeAfterCrash(t *testing.T) {
 			if err := h.Close(false); err != nil {
 				t.Fatal(err)
 			}
-			fl = reput
+			fl, from = reput, tt.old[len(tt.old)-1].to
 		}
 		h, err := s.OpenWrite("a.bin", fl)
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
 		t.Cleanup(func() { _ = h.f.Close() })
-		writeParts(t, h, tt.new)
 		if tt.end {
+			writeParts(t, h, tt.new)
 			if err := h.Close(true); err != nil {
 				t.Fatal(err)
 			}
+		} else {
+			writeParts(t, h, []part{{from, from + mib}})
+			afterPowerCut(t, path, from, tt.new)
 		}
 		if got := markOf(t, path); got.user != "alice" || got.running() == tt.end {
 			t.Fatalf("%s: marked as %q", tt.name, got)
@@ -1721,6 +2022,11 @@ func TestMarkAfterTheEnd(t *testing.T) {
 	}
 	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
 		t.Errorf("marked as %+v", got)
+	}
+	h.ended(false)
+	h.unmarkNow() // as a write does that finds a gap
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{user: "alice", size: 3}) {
+		t.Errorf("marked as %q once the upload has ended", got)
 	}
 	if err := h.Close(false); err != nil {
 		t.Fatal(err)

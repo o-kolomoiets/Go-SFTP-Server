@@ -5,12 +5,13 @@ package vfs
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
-// coverage agrees with a map of the file's bytes, whatever is written and
-// cut in whatever order. Bytes that a failed write left count as missing,
-// but for the end of what may be there.
+// coverage agrees with a map of the file's bytes and a list of the writes,
+// whatever is written and cut in whatever order. Bytes that a failed write
+// left count as missing, but for the end of what may be there.
 func TestCoverage(t *testing.T) {
 	t.Parallel()
 	const n = 60 // bytes a file may have
@@ -20,7 +21,9 @@ func TestCoverage(t *testing.T) {
 			c              coverage
 			there, landed  [n]bool // what coverage hears of, and that with what failed writes left
 			size, realSize int
-			most           int // where the failed writes ended
+			most           int   // where the failed writes ended
+			writes         []int // where those began that brought bytes
+			trimmed        bool  // a cut above the first gap, which may leave the count of writes too high
 		)
 		size = r.IntN(n / 2)
 		realSize = size
@@ -37,6 +40,8 @@ func TestCoverage(t *testing.T) {
 				for i := off; i < n; i++ {
 					there[i], landed[i] = false, false
 				}
+				writes = slices.DeleteFunc(writes, func(from int) bool { return from >= off })
+				trimmed = true
 			case off+length > n:
 				continue
 			case seed%2 == 1 && r.IntN(6) == 0:
@@ -46,21 +51,41 @@ func TestCoverage(t *testing.T) {
 					landed[i], realSize = true, max(realSize, i+1)
 				}
 			default:
-				c.wrote(int64(off), int64(length))
+				reached := c.wrote(int64(off), int64(length))
 				for i := off; i < off+length; i++ {
 					there[i], landed[i] = true, true
 					size, realSize = max(size, off+length), max(realSize, off+length)
+				}
+				if length == 0 {
+					break
+				}
+				writes = append(writes, off)
+				if _, reach := c.overtook(); reached != reach {
+					t.Fatalf("seed %d, step %d: a write reached %d above the first gap, want %d", seed, step, reached, reach)
 				}
 			}
 			whole := 0
 			for whole < size && there[whole] {
 				whole++
 			}
-			last := whole
+			last, reach := whole, 0
 			for i := whole; i < n; i++ {
 				if landed[i] {
 					last = i + 1
 				}
+				if there[i] {
+					reach = i + 1 - whole
+				}
+			}
+			above := 0
+			for _, from := range writes {
+				if from > whole {
+					above++
+				}
+			}
+			trimmed = trimmed && len(c.above) > 0
+			if gotAbove, gotReach := c.overtook(); gotReach != int64(reach) || gotAbove < above || gotAbove > above && !trimmed {
+				t.Fatalf("seed %d, step %d: %d writes, %d bytes above the first gap, want %d, %d", seed, step, gotAbove, gotReach, above, reach)
 			}
 			gotSize, gotWhole, gotLast := c.ends()
 			if gotSize != int64(size) || gotWhole != int64(whole) || gotLast < int64(last) || gotLast > int64(max(last, most)) {
@@ -102,6 +127,9 @@ func TestCoverageManyGaps(t *testing.T) {
 	check("and another", 100001, 1, math.MaxInt64)
 	if len(c.above) != 0 {
 		t.Errorf("%d spans are kept", len(c.above))
+	}
+	if _, reach := c.overtook(); reach != math.MaxInt64 {
+		t.Errorf("bytes reach %d above the first gap, want what stands for not known", reach)
 	}
 	c.wrote(1, 9)
 	check("the first gap filled", 100001, 10, math.MaxInt64)

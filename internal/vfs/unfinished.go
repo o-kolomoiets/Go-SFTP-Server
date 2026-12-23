@@ -119,9 +119,11 @@ func (h *WriteHandle) wrote(n int) {
 }
 
 // markRunning marks the file of an upload that is still running; h.marking
-// is held. When its first gap is where it was the last time, no write is
-// about to fill it: the client writes here and there. Nobody may append to
-// what a crash leaves of that, which would also cut it at one of its gaps.
+// is held. When much lies above its first gap, or the gap is where it was
+// the last time, no write is about to fill it: the client writes here and
+// there. Nobody may append to what a crash leaves of that, which would also
+// cut it at one of its gaps, nor to a file in which bytes were not replaced
+// as the client asked.
 func (h *WriteHandle) markRunning() {
 	size, whole, _ := h.there.ends()
 	gap := int64(-1)
@@ -130,7 +132,7 @@ func (h *WriteHandle) markRunning() {
 	}
 	stuck := gap >= 0 && gap == h.gapThen
 	h.gapThen = gap
-	if stuck {
+	if _, reach := h.there.overtook(); stuck || reach > maxSpread || h.lost.Load() < whole {
 		h.unmark()
 	} else if fi, err := h.f.Stat(); err == nil {
 		h.mark(mark{user: h.s.user, size: -1, at: fi.ModTime(), from: h.openSize.Load()})
@@ -172,6 +174,17 @@ func (h *WriteHandle) unmark() {
 	}
 }
 
+// unmarkNow takes the mark of an upload that is still running off its file,
+// for the reasons that markRunning has not to set one: gosftpd may be killed
+// before the mark is due again.
+func (h *WriteHandle) unmarkNow() {
+	h.marking.Lock()
+	defer h.marking.Unlock()
+	if h.markDue.Load() != markNever {
+		h.unmark()
+	}
+}
+
 // passOver notes that the client uploads to the name of the file at rel
 // again, and that the bytes go to another file: a copy, or a temporary file.
 // A client that resumes by this name afterwards means the newer upload, so
@@ -200,9 +213,15 @@ func (s *Session) passOver(v *view, rel string) {
 	s.uploadedAgain(v, rel, true)
 }
 
-// maxSpread is more than the writes of one upload leave above a missing one:
-// a few run at a time, of up to 256 KiB each.
-const maxSpread = 16 << 20
+// A client that sends a file from its beginning to its end waits for the
+// answers to some writes at a time, OpenSSH for 64 of up to 255 KiB each,
+// paramiko for 100 of 32 KiB. On a busy machine nearly all of them overtake
+// one now and then, and land above it. More is taken for the work of a client
+// that writes here and there.
+const (
+	maxOvertaking = 128
+	maxSpread     = 16 << 20
+)
 
 // gapRange is how far back from the end of a file a crash can have left a
 // gap. One further back is part of the file, and so is one that the upload
@@ -216,8 +235,12 @@ const gapMargin = 1 << 20
 // lose notes that the bytes from off on did not get into the file, though
 // the client sent them.
 func (h *WriteHandle) lose(off int64) {
-	if off >= 0 {
-		storeMin(&h.lost, off)
+	if off < 0 {
+		return
+	}
+	storeMin(&h.lost, off)
+	if _, whole, _ := h.there.ends(); off < whole {
+		h.unmarkNow() // they were sent again: the file looks whole and is not
 	}
 }
 
@@ -236,20 +259,22 @@ func (h *WriteHandle) lostBy() error {
 // gap begins, so that a resume from its size goes on where bytes are
 // missing: writes that ran at the same time as one that did not get into
 // the file may have landed above it. Nothing in front of the gap is cut,
-// and nothing at all unless the gap is a lost write's and little lies above
-// it: a client that writes here and there, such as a program on sshfs, may
-// have meant to fill it later. Nobody may continue a file that keeps its
-// gap, nor one in which bytes were not replaced as the client asked, or
-// that somebody else changed meanwhile.
+// and nothing at all unless it is a lost write that left the gap and no more
+// lies above it than may have overtaken that write: a client that writes
+// here and there, such as a program on sshfs, may remember what the server
+// took, and send only what is missing later. Nobody may continue a file that
+// keeps its gap, nor one in which bytes were not replaced as the client
+// asked, or that somebody else changed meanwhile.
 func (h *WriteHandle) endWhole() {
 	size, whole, last := h.there.ends()
+	writes, reach := h.there.overtook()
 	lost := h.lost.Load()
 	fi, err := h.f.Stat()
 	switch {
 	case err != nil || fi.Size() < size || fi.Size() > max(size, last) || lost < whole:
 	case fi.Size() == whole:
 		return
-	case lost != math.MaxInt64 && last-whole <= maxSpread && h.f.Truncate(whole) == nil:
+	case lost == whole && writes <= maxOvertaking && reach <= maxSpread && h.f.Truncate(whole) == nil:
 		return
 	}
 	h.broken.Store(true)

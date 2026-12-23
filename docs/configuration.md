@@ -350,7 +350,8 @@ Neither counts once the user has uploaded to the name again and that upload
 went to another file (a copy, or a temporary file under `version`): the end
 of the new file does not belong to the old one. Nor does a file count that
 is not whole up to its size: a program that writes here and there, such as
-one on sshfs, may have left gaps in it when its connection broke.
+one on sshfs, may have left gaps in it when a write failed or its connection
+broke. gosftpd leaves such a file as it is.
 
 Every other file is refused ("only your own unfinished uploads can be
 resumed"). Users are told apart by their names: where one key works under

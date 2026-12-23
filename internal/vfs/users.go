@@ -193,6 +193,11 @@ func (s *Session) whose(v *view, rel string, f *os.File, fi os.FileInfo) (own, u
 	if s.uploading(v, fi) {
 		return true, true
 	}
+	return s.left(v, rel, m, fi)
+}
+
+// left is whose for a file with the mark m that no upload has open.
+func (s *Session) left(v *view, rel string, m mark, fi os.FileInfo) (own, unfinished bool) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
@@ -280,6 +285,8 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 // Either way, neither name keeps an earlier entry. A rename clears what the
 // entry says about uploads to the name (arrived, passed), but not that the
 // file is broken; keep (a change in place, such as setting times) keeps all.
+// How an upload that still runs ends is recorded under its old name only, so
+// under the new one the file counts as broken, until the upload changes it.
 func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	t := s.t
 	t.umu.Lock()
@@ -295,7 +302,8 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 		return
 	}
 	if cur, err := v.root.Lstat(to); err == nil && os.SameFile(e.id.fi, cur) {
-		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed, broken: e.broken}, nil)
+		broken := e.broken || !keep && s.uploading(v, cur)
+		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed, broken: broken}, nil)
 	}
 }
 
