@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Records docs/assets/gui-demo.gif: gosftpd-gui shares a folder, a partner
 uploads to it with OpenSSH sftp in a terminal next to it, the uploads show
-in the window's activity, and disabling the partner ends their connection.
+in the window's activity, and disabling the partner, which the window asks
+about first, ends their connection.
 
 Nothing is staged. The window is driven through its accessibility tree
 (AT-SPI), as a screen reader drives it: the folder is chosen in the folder
@@ -283,10 +284,13 @@ def record(out, app_path, gosftpd=None):
         scroll_to(1.0)
         time.sleep(4.5)
 
-        # Disabling the partner ends their connection.
+        # Disabling the partner ends their connection: the window asks.
         scroll_to(0.0)
         time.sleep(1.5)
         press(wait("push button", "Disable partner"))
+        yes = wait("push button", "Yes")
+        time.sleep(3.0)
+        press(yes)
         time.sleep(4.5)
     finally:
         if rec is not None:

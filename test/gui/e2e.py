@@ -24,10 +24,11 @@ GUI gets an environment of its own: a home directory, XDG_RUNTIME_DIR and
 the X display and D-Bus session of the test, never the caller's desktop.
 
 With --screenshots DIR it also saves the screenshots of docs/gui.md into
-DIR with ImageMagick's import, the window 900 pixels wide, on port 2022. It
-then shares ~/Inbox of the real home, so that the paths in the window are a
-person's, and leaves ~/.config/gosftpd-gui and the upload there: run it as
-a throwaway user whose home has no ~/.config/gosftpd-gui.
+DIR with ImageMagick's import, the window drawn at twice its size, so that
+the text is sharp, and on port 2022. It then shares ~/Inbox of the real
+home, so that the paths in the window are a person's, and leaves
+~/.config/gosftpd-gui and the upload there: run it as a throwaway user whose
+home has no ~/.config/gosftpd-gui.
 
 usage: /usr/bin/python3 -I test/gui/e2e.py [--screenshots DIR] GOSFTPD-GUI [GOSFTPD]
 """
@@ -57,8 +58,9 @@ def fail(msg):
     sys.exit(1)
 
 
-# The window's size for the screenshots.
-SHOT_W, SHOT_H = 900, 1000
+# The window's size in the screenshots, in pixels: 900 by 1000, at SCALE.
+SCALE = 2
+SHOT_W, SHOT_H = 900 * SCALE, 1000 * SCALE
 
 
 def outer(gui, gosftpd, shots):
@@ -66,7 +68,8 @@ def outer(gui, gosftpd, shots):
     if os.geteuid() == 0:
         fail("run it as an ordinary user: gosftpd refuses root")
     r, w = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x1024x24", "-nolisten", "tcp"],
+    screen = f"{SHOT_W}x{SHOT_H}x24" if shots else "1280x1024x24"
+    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", screen, "-nolisten", "tcp"],
                             pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(w)
     with os.fdopen(r) as f:
@@ -282,6 +285,7 @@ def inner(gui, gosftpd, shots):
         "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
         "QT_QPA_PLATFORM": "xcb",
         "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+        "QT_SCALE_FACTOR": str(SCALE) if shots else "1",
     }
     log = open(os.path.join(work, "gui.log"), "w")
     proc = subprocess.Popen([gui] + (["--gosftpd", gosftpd] if gosftpd else []), env=env, stdout=log,
