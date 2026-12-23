@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
@@ -55,7 +56,6 @@ func (w *Window) do(c change) {
 		}
 		cur.Drop = true
 	}
-	w.readActivity() // the people connected have the access of before
 	before := w.now()
 	w.busy = true
 	wasSharing := w.state == sharing
@@ -63,10 +63,12 @@ func (w *Window) do(c change) {
 	w.setStatus("Saving…")
 	w.run(func(ctx context.Context) func() {
 		did, err := c.run(ctx, cur)
-		after, loadErr := w.app.Load(ctx)
+		after, loadErr := w.load()
 		return func() {
 			w.busy = false
-			w.readActivity() // those who connected meanwhile, too
+			// Those who connected meanwhile count, with the access of
+			// before, as nothing tells which one they got.
+			w.readActivity()
 			if loadErr == nil {
 				w.show(after)
 			}
@@ -77,6 +79,13 @@ func (w *Window) do(c change) {
 			w.afterChange()
 		}
 	})
+}
+
+// load reads the configuration, whatever time the change before it took.
+func (w *Window) load() (app.Current, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return w.app.Load(ctx)
 }
 
 func firstError(errs ...error) error {
@@ -135,7 +144,6 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 	}
 	if err != nil {
 		text := summary(err)
-		w.held = true // or a restart would wipe the error out
 		switch {
 		case c.Reloaded:
 			text += " gosftpd read what was saved before the error, and uses it already."
@@ -143,6 +151,10 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 			text += fmt.Sprintf(" gosftpd also refused to read the configuration (%s) and keeps sharing as before.", c.ReloadFailed)
 		}
 		w.fail(text, joinNonEmpty(commandOf(err), c.Warnings, c.ReloadDetail))
+		return
+	}
+	if c.NoAnswer {
+		w.fail(done+" But gosftpd does not answer, so this may not apply yet: until then, people have the access they had. Stop now ends their connections.", c.Warnings)
 		return
 	}
 	if c.ReloadFailed != "" {
@@ -274,9 +286,7 @@ func (v served) to(name string) (access map[string]string, ok bool) {
 // connection than on one they would make now: a connection keeps the
 // access it began with (ADR 0005), and a folder that was moved since.
 func (w *Window) keepers() []string {
-	// A reload ends the connections of people who may not sign in any
-	// more, unless that was turned off by hand.
-	ends := !slices.Contains(w.cur.ByHand, "reload.disconnect_removed_users")
+	ends := w.cuts()
 	var names []string
 	for _, s := range w.snap.Connected {
 		now, ok := w.now().to(s.User)
@@ -455,23 +465,52 @@ func (w *Window) restartClicked() {
 // that it applies, "" for one made earlier.
 func (w *Window) restart(done string) {
 	now := make(chan struct{})
-	w.hurry = now
+	leaving, leave := context.WithCancel(context.Background())
+	w.hurry, w.leave = now, leave
 	w.setState(restarting)
-	if len(w.who) > 0 {
-		w.setStatus(fmt.Sprintf("Restarting: waiting up to 30 s for %s to disconnect. Restart now ends their connections.", listed(w.who)))
-	} else {
-		w.setStatus("Restarting the server…")
-	}
+	w.setStatus(w.stopText())
 	user := w.user
 	w.run(func(ctx context.Context) func() {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(leaving, cancel)()
 		d, err := w.app.Restart(ctx, now)
-		return func() { w.restarted(d, user, done, err) }
+		return func() {
+			leave()
+			w.restarted(d, user, done, err)
+		}
 	})
+}
+
+// stopText says what gosftpd waits for while it stops or restarts.
+func (w *Window) stopText() string {
+	does, button := "Stopping", "Stop now"
+	switch {
+	case w.quitDone:
+		does = "Closing"
+	case w.state == restarting:
+		does, button = "Restarting", "Restart now"
+	}
+	switch {
+	case len(w.who) > 0:
+		return fmt.Sprintf("%s: waiting up to 30 s for %s to disconnect. %s ends their connections.", does, listed(w.who), button)
+	case does == "Restarting":
+		return "Restarting the server…"
+	}
+	return does + "…"
+}
+
+// whoChanged says whom a stop or a restart waits for now, unless the wait
+// was ended already.
+func (w *Window) whoChanged() {
+	if w.state == stopping && w.stopNow.IsEnabled() || w.state == restarting && w.hurry != nil && !w.quitDone {
+		w.setStatus(w.stopText())
+	}
 }
 
 // restarted shows how a restart ended.
 func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
-	w.hurry = nil
+	w.hurry, w.leave = nil, nil
 	if err == nil {
 		msg := "The server started again with the changes."
 		if done != "" {
@@ -481,12 +520,11 @@ func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
 		return
 	}
 	if _, ok := errors.AsType[*app.KeptError](err); ok {
-		w.held = true // until the next change
 		const kept = "The server was not restarted, and shares as before"
 		if me, ok := errors.AsType[*app.MissingError](err); ok {
 			w.setMissing(me.Names)
 			w.fail(kept+". "+notFound(w.cur.Settings.Folders, me.Names), "")
-		} else {
+		} else { // when closing the window ended it, afterChange says more
 			w.fail(kept+": "+err.Error(), commandOf(err))
 		}
 		w.setState(sharing)
@@ -498,12 +536,21 @@ func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
 		select {
 		case <-w.app.Done(): // it exited before the restart began
 			w.exited()
+			return
 		default:
+		}
+		if w.quitDone { // its exit closes the window
+			w.setStatus(w.stopText())
+		} else {
 			w.fail("The server still waits for connections to end, and does not start again by itself: press Stop now, then Start sharing.", err.Error())
 		}
 		return
 	}
 	w.who = nil
+	if w.quitDone {
+		w.setState(idle) // quits
+		return
+	}
 	fmt.Fprintln(os.Stderr, "gosftpd-gui: restart:", err)
 	w.setState(idle)
 	w.startFailed(err, "The server stopped to restart and did not start again. ", "")

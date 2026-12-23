@@ -46,6 +46,9 @@ type App struct {
 	// PrefsPath is the GUI's preferences file (gosftpd-gui.conf), where
 	// Clear activity keeps its place in the audit log; "" keeps none.
 	PrefsPath string
+	// ReloadTimeout is how long gosftpd may take to read a change, 0 for
+	// 20 s: a disk that does not answer holds it up for a few at most.
+	ReloadTimeout time.Duration
 
 	mu       sync.Mutex
 	srv      *supervisor.Server
@@ -384,7 +387,7 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	a.mu.Lock()
 	a.logTail, a.warnings, a.reloaded = nil, nil, false
 	a.opensLocked()
-	_, _, _ = a.followerLocked().Poll()
+	_ = a.pollLocked()
 	a.activity.Exited()
 	a.mu.Unlock()
 	srv, err := a.G.Start(ctx, a.log)
@@ -605,6 +608,15 @@ func stoppedBySignal(err error) bool {
 func (a *App) Poll() (connected []supervisor.Session, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	err = a.pollLocked()
+	if a.srv == nil {
+		return nil, err
+	}
+	return a.activity.Connected(), err
+}
+
+// pollLocked takes in the events that gosftpd wrote since the last poll.
+func (a *App) pollLocked() error {
 	events, reset, err := a.followerLocked().Poll()
 	if reset {
 		a.activity.Reset()
@@ -614,10 +626,7 @@ func (a *App) Poll() (connected []supervisor.Session, err error) {
 	for _, e := range events {
 		a.activity.Apply(e)
 	}
-	if a.srv == nil {
-		return nil, err
-	}
-	return a.activity.Connected(), err
+	return err
 }
 
 // Landlock is the sandbox state of the running server, from its

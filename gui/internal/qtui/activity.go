@@ -97,6 +97,7 @@ func (w *Window) readActivity() {
 		}
 		w.connected.SetText(text)
 		announce(w.connected.QObject)
+		w.whoChanged()
 	}
 	w.showActivity(false)
 }

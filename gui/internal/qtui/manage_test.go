@@ -6,9 +6,12 @@ package qtui
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -71,8 +74,16 @@ func TestManageWhileSharing(t *testing.T) {
 		if r := person(w, "bob"); r == nil || r.p.Status != "disabled" || r.toggle.Text() != "Enable" || w.status.Text() != "bob may no longer log in." {
 			t.Errorf("bob after Disable: %+v, status %q", r, w.status.Text())
 		}
-		w.confirm = func(string, string) bool { return true }
+		var asked []string
+		w.confirm = func(question, text string) bool { asked = append(asked, question+" "+text); return len(asked) > 1 }
 		w.removePerson(person(w, "bob").p)
+		if w.busy {
+			t.Error("bob goes after No")
+		}
+		w.removePerson(person(w, "bob").p)
+		if len(asked) != 2 || asked[0] != "Remove bob? bob may no longer log in, and their connections end. To let them in again, add them again." {
+			t.Errorf("asked %q", asked)
+		}
 	})
 	settled(t, w, "bob to be removed", sharing)
 
@@ -326,6 +337,23 @@ func TestNewPassword(t *testing.T) {
 			f.dlg.DeleteLater()
 		}
 
+		// disconnect_removed_users = false, by hand: nobody is cut off, and
+		// nothing says so.
+		w.cur.ByHand = []string{"reload.disconnect_removed_users"}
+		w.confirm = func(question, text string) bool {
+			if question != "Remove amy?" || text != "amy may no longer log in. To let them in again, add them again." {
+				t.Errorf("asked %q %q", question, text)
+			}
+			return false
+		}
+		f := w.newPasswordForm(amy)
+		if f.warned || !w.mayCut("amy", "Disable amy?", "") {
+			t.Error("warned of a connection that does not end")
+		}
+		f.dlg.DeleteLater()
+		w.removePerson(amy)
+		w.cur.ByHand = nil
+
 		// Someone who connected while the dialog was open: it asks.
 		var asked []string
 		w.confirm = func(question, _ string) bool { asked = append(asked, question); return false }
@@ -429,16 +457,56 @@ func TestPersonText(t *testing.T) {
 	}
 }
 
-// Who may only upload cannot replace files: the window says so when it is
-// chosen, for those it is true of.
+// A person whose access was given an end by hand, and has passed it: they
+// are not let in when they are enabled again, which the window says.
+func TestExpired(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "Inbox")
+	mkdirs(t, inbox)
+	_, a := shared(t, inbox)
+	file := filepath.Join(a.G.Layout.UsersDir(), "partner.toml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, append(data, "expires = 2020-01-01T00:00:00Z\ndisabled = true\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := open(t, a, Options{})
+	mainthread.Wait(func() { person(w, "partner").toggle.Click() })
+	settled(t, w, "partner to be enabled", idle)
+	if got := on(func() string { return w.status.Text() + " | " + personText(person(w, "partner").p) }); got != "partner is no longer disabled, but their access has expired: they may not log in. | "+
+		"partner (public key). Inbox: upload. Expired: they may no longer log in" {
+		t.Error(got)
+	}
+	soon := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if expired(supervisor.Person{Expires: &soon}, time.Now()) || expired(supervisor.Person{}, time.Now()) {
+		t.Error("expired before the end, or without one")
+	}
+}
+
+// Who may only upload cannot replace files, and an upload over a file that
+// breaks off costs the old one: the window says so when that is chosen, the
+// first for those it is true of.
 func TestReplaceNamesUploaders(t *testing.T) {
 	w, _, inbox := newWindow(t, Options{})
+	const replace = "Uploads to an existing file: replace the old file. " +
+		"If such an upload breaks off, the old file is gone and only a part of the new one is there. To be safe from that, choose to keep the old one as a version."
+	mainthread.Wait(func() {
+		w.setOnConflict(2)
+		if s := w.status.Text(); !strings.HasPrefix(s, replace+" A person who may only upload, as a new one does, cannot replace files") {
+			t.Errorf("status before the first share: %q", s)
+		}
+		w.setOnConflict(3)
+		if s := w.status.Text(); s != "Uploads to an existing file: replace it and keep the old one as a version." {
+			t.Errorf("status of another choice before the first share: %q", s)
+		}
+	})
 	share(t, w, inbox)
 	stop(t, w)
 	mainthread.Wait(func() { w.setOnConflict(2) })
 	settled(t, w, "on_conflict", idle)
 	const refused = " partner may only upload, so cannot replace files: such an upload is refused. To let them, press Access… next to the name and choose Read and write."
-	if s := status(w); s != "Uploads to an existing file: replace the old file."+refused {
+	if s := status(w); s != replace+refused {
 		t.Errorf("status: %q", s)
 	}
 	mainthread.Wait(func() { w.applyAccess(person(w, "partner").p, map[string]string{"Inbox": "readwrite"}) })

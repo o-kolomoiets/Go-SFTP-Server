@@ -131,7 +131,8 @@ func (w *Window) setMissing(names []string) {
 
 // notFound says that the folders of names are missing, and what to do.
 func notFound(folders []supervisor.Folder, names []string) string {
-	text, them := "", "them"
+	var text string
+	them := "them"
 	if len(names) == 1 {
 		path := ""
 		for _, f := range folders {
@@ -156,9 +157,9 @@ func notFound(folders []supervisor.Folder, names []string) string {
 // were.
 func replaced(names []string) string {
 	if len(names) == 1 {
-		return fmt.Sprintf("%s is another folder now, of the same name and place: that one is shared from now on.", names[0])
+		return names[0] + " is another folder now, of the same name and place: that one is shared from now on."
 	}
-	return fmt.Sprintf("%s are other folders now, of the same names and places: those are shared from now on.", listed(names))
+	return listed(names) + " are other folders now, of the same names and places: those are shared from now on."
 }
 
 // there says that the folders of names are back.
@@ -477,6 +478,9 @@ func (w *Window) foldersChecked(found app.Found) {
 	}
 	if len(gone) > 0 {
 		said = append(said, notFound(w.cur.Settings.Folders, gone))
+	}
+	if w.state == idle && len(found.Missing) == 0 {
+		said = append(said, "Press Start sharing to share these folders again.")
 	}
 	done := strings.Join(said, " ")
 	if w.state == sharing && (found.Stale || len(back) > 0) {

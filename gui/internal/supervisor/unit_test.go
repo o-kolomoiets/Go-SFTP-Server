@@ -477,10 +477,13 @@ func TestActivity(t *testing.T) {
 	if len(a.Transfers) != 0 || a.Dropped {
 		t.Errorf("Clear kept %d transfers, some dropped: %v", len(a.Transfers), a.Dropped)
 	}
+	// Another log, or a shorter one: those who were connected still are.
+	a.Apply(Event{Name: "server.start", Landlock: "v5"})
+	a.Apply(Event{Name: "session.start", ConnID: "c5", SessionID: "s1", User: "alice"})
 	a.Apply(Event{Name: "fs.upload"})
 	a.Reset()
-	if len(a.Transfers) != 0 {
-		t.Error("Reset kept the transfers")
+	if c := a.Connected(); len(a.Transfers) != 0 || !a.Running || a.Landlock != "v5" || len(c) != 1 || c[0].User != "alice" {
+		t.Errorf("after Reset: %+v", a)
 	}
 }
 

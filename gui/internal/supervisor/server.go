@@ -324,7 +324,7 @@ func (s *Server) Reload(ctx context.Context, auditLog string) (ReloadResult, err
 	default:
 	}
 	f := NewFollower(auditLog)
-	if _, _, err := f.Poll(); err != nil { // to the end: only what follows counts
+	if err := f.Skip(); err != nil { // only what follows counts
 		return ReloadResult{}, err
 	}
 	if err := s.cmd.Process.Signal(syscall.SIGHUP); err != nil {

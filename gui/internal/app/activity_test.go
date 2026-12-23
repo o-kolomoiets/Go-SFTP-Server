@@ -6,6 +6,7 @@ package app
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,8 +76,13 @@ func TestFilter(t *testing.T) {
 }
 
 func TestPlainRecord(t *testing.T) {
-	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": `mount "Docs" is unavailable: open /srv/docs: no such file or directory`}}); !strings.HasPrefix(got, "The folder Docs cannot be opened: ") {
-		t.Errorf("mount unavailable: %q", got)
+	for err, want := range map[string]string{
+		`mount "Docs" is unavailable: open /srv/docs: no such file or directory`:                                    "The folder Docs cannot be opened: ",
+		`mount "Docs" is unavailable: /srv/docs does not answer: its disk hangs, or the server that has it is gone`: "The disk of the folder Docs does not answer.",
+	} {
+		if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": err}}); !strings.HasPrefix(got, want) {
+			t.Errorf("mount unavailable: %q, want %q", got, want)
+		}
 	}
 	for source, want := range map[string]string{"192.0.2.7/32": "192.0.2.7", "2001:db8::/64": "2001:db8::/64"} {
 		for d, long := range map[time.Duration]string{30 * time.Minute: "30 min", 90 * time.Second: "1m30s"} {
@@ -93,6 +99,7 @@ func TestPlainRecord(t *testing.T) {
 		{"users.bob.access (/st/users.d/bob.toml): no mounts: the user can log in but sees nothing", "bob may use no folder"},
 		{"users: no users configured: nobody can log in", "Nobody can sign in"},
 		{`mounts."B c".path: /srv/b c does not exist (set create = true to create it); the mount is unavailable until this is fixed`, `The folder "B c" was not found`},
+		{`mounts."B c".path: /srv/b c does not answer; the mount stays as it was`, `The disk of the folder "B c" does not answer.`},
 		{"mounts.Docs.path: /srv/docs: outside the Landlock ruleset applied at start; restart gosftpd; the mount is unavailable until then", "The folder Docs is shared only once sharing starts again"},
 		{"mounts.Docs.path: is world-writable", "WARN configuration detail=mounts.Docs.path: is world-writable"},
 	} {
@@ -105,6 +112,28 @@ func TestPlainRecord(t *testing.T) {
 	}
 	if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "something new", Attrs: map[string]any{"k": "v"}}); got != "WARN something new k=v" {
 		t.Errorf("unknown: %q", got)
+	}
+}
+
+// The messages that the app says in plain words are gosftpd's: one that
+// gosftpd words differently would stand in the window as it wrote it.
+func TestPlainWarningsAreGosftpds(t *testing.T) {
+	var source strings.Builder
+	err := filepath.WalkDir(filepath.Join("..", "..", "..", "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		source.Write(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range plainWarnings {
+		if !strings.Contains(source.String(), `"`+w.prefix) {
+			t.Errorf("gosftpd writes no message that begins with %q", w.prefix)
+		}
 	}
 }
 
@@ -218,13 +247,28 @@ func TestActivity(t *testing.T) {
 	}
 	// A log truncated in place (copytruncate) keeps its inode, but not
 	// the bytes before the place kept: the next GUI shows it from its
-	// start, and forgets the place.
+	// start, and forgets the place. This one knows who is connected.
 	if err := a.ClearActivity(); err != nil {
 		t.Fatal(err)
 	}
+	connected := func() []string {
+		t.Helper()
+		s, err := a.Activity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Names(s.Connected)
+	}
+	end := gosftpdtest.Session(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key)
+	waitFor(t, "partner to be connected", func() bool { return len(connected()) == 1 })
 	if err := os.Truncate(a.G.Layout.AuditLog(), 0); err != nil {
 		t.Fatal(err)
 	}
+	if got := connected(); len(got) != 1 {
+		t.Errorf("connected once the log was cut: %q", got)
+	}
+	end()
+	waitFor(t, "partner to be gone", func() bool { return len(connected()) == 0 })
 	upload("after-truncate.pdf")
 	for i := range 3 {
 		upload("filler" + strconv.Itoa(i) + ".pdf")

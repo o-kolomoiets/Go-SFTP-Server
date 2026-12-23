@@ -125,12 +125,15 @@ func TestAdmin(t *testing.T) {
 	if _, err := a.Remove(ctx, "keyonly"); err != nil {
 		t.Fatal(err)
 	}
-	// A name gosftpd refuses leaves password logins off.
-	if _, err := a.AddWithPassword(ctx, "Bad Name", "secret", map[string]string{"Inbox": "upload"}); err == nil {
-		t.Error("gosftpd accepted the user name \"Bad Name\"")
-	}
-	if s, _, _ := a.Read(ctx); s.PasswordLogins {
-		t.Error("password logins are on after a refused add")
+	// So does a name that gosftpd refuses, and a folder that is not
+	// shared, which it refuses once they are on.
+	for name, folder := range map[string]string{"Bad Name": "Inbox", "alice": "Nope"} {
+		if _, err := a.AddWithPassword(ctx, name, "secret", map[string]string{folder: "upload"}); err == nil {
+			t.Errorf("gosftpd accepted %q with the folder %s", name, folder)
+		}
+		if s, _, _ := a.Read(ctx); s.PasswordLogins {
+			t.Errorf("password logins are on after %q with the folder %s was refused", name, folder)
+		}
 	}
 	if _, err := a.AddWithPassword(ctx, "alice", "secret one", map[string]string{"Inbox": "upload", "Photos": "read"}); err != nil {
 		t.Fatal(err)
@@ -347,7 +350,8 @@ func TestSettingsByHand(t *testing.T) {
 }
 
 // A change never undoes what was changed in the files since the window
-// read them: a folder shared by hand, another port, a person's access.
+// read them, nor gives someone access on top of it: a folder shared by
+// hand, a person's access, another key. Taking access away always works.
 func TestChangedMeanwhile(t *testing.T) {
 	g, share := newGosftpd(t)
 	a := Admin{G: g}
@@ -375,22 +379,48 @@ func TestChangedMeanwhile(t *testing.T) {
 	if _, err := a.SetAccess(ctx, "bob", map[string]string{"Inbox": "upload", "Docs": "read"}); err != nil {
 		t.Fatal(err)
 	}
-	bob := readFile(t, filepath.Join(g.Layout.UsersDir(), "bob.toml"))
+	bobs := filepath.Join(g.Layout.UsersDir(), "bob.toml")
+	bob := readFile(t, bobs)
 
-	_, err := window.SetFolders(ctx, []Folder{inbox, {Name: "Pics", Path: pics}})
-	refused(t, "SetFolders", err, "The settings")
-	_, err = window.Change(ctx, func(s *Settings) { s.Listen = []string{":2200"} })
-	refused(t, "Change", err, "The settings")
-	_, err = window.AddWithPassword(ctx, "anna", "secret one", map[string]string{"Inbox": "upload"})
-	refused(t, "the first password", err, "The settings")
-	_, err = window.SetAccess(ctx, "bob", map[string]string{"Inbox": "read"})
-	refused(t, "SetAccess", err, "What bob may do")
+	read := map[string]string{"Inbox": "read"}
+	giveBob := map[string]func() (string, error){
+		"SetAccess":   func() (string, error) { return window.SetAccess(ctx, "bob", read) },
+		"SetPassword": func() (string, error) { return window.SetPassword(ctx, "bob", "secret one") },
+		"Enable":      func() (string, error) { return window.Enable(ctx, "bob") },
+	}
+	refuse := func(what string, changes map[string]func() (string, error)) {
+		t.Helper()
+		for name, change := range changes {
+			_, err := change()
+			refused(t, name, err, what)
+		}
+	}
+	refuse("The settings", giveBob)
+	refuse("The settings", map[string]func() (string, error){
+		"SetFolders": func() (string, error) {
+			return window.SetFolders(ctx, []Folder{inbox, {Name: "Pics", Path: pics}})
+		},
+		"Change":             func() (string, error) { return window.Change(ctx, func(s *Settings) { s.Listen = []string{":2200"} }) },
+		"the first password": func() (string, error) { return window.AddWithPassword(ctx, "anna", "secret one", read) },
+		"AddWithKey":         func() (string, error) { return window.AddWithKey(ctx, "anna", testKey(t), read) },
+	})
 	// The window saw both folders, but not that bob may use Docs.
 	window.Seen.Settings = seen(t, a).Settings
-	_, err = window.SetFolders(ctx, []Folder{inbox})
-	refused(t, "removing Docs", err, "What bob may do")
-	if readFile(t, g.Layout.Config()) != edited || readFile(t, filepath.Join(g.Layout.UsersDir(), "bob.toml")) != bob {
+	refuse("What bob may do", giveBob)
+	refuse("What bob may do", map[string]func() (string, error){
+		"removing Docs": func() (string, error) { return window.SetFolders(ctx, []Folder{inbox}) },
+	})
+	if readFile(t, g.Layout.Config()) != edited || readFile(t, bobs) != bob {
 		t.Error("a refused change changed something")
+	}
+	// The window saw what bob may do, but not until when.
+	window.Seen = seen(t, a)
+	if err := os.WriteFile(bobs, []byte(bob+"expires = 2099-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuse("How bob signs in", giveBob)
+	if _, err := window.Disable(ctx, "bob"); err != nil || peopleByName(t, a)["bob"].Status != "disabled" {
+		t.Errorf("Disable = %v", err)
 	}
 
 	window.Seen = seen(t, a)
@@ -399,6 +429,13 @@ func TestChangedMeanwhile(t *testing.T) {
 	}
 	if got := peopleByName(t, a)["bob"].Access; !maps.Equal(got, map[string]string{"Inbox": "upload"}) {
 		t.Errorf("bob may use %v", got)
+	}
+	if _, err := window.Remove(ctx, "bob"); err != nil || len(peopleByName(t, a)) != 0 { // the window shows Docs too
+		t.Errorf("Remove = %v", err)
+	}
+	_, err := window.Enable(ctx, "bob")
+	if err == nil {
+		t.Error("enabled someone who is gone")
 	}
 }
 

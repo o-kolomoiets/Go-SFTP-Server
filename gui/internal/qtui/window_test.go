@@ -94,14 +94,19 @@ func open(t *testing.T, a *app.App, opts Options) *Window {
 		return w
 	})
 	t.Cleanup(func() {
-		if a.Sharing() {
-			a.StopNow()
-			// The window hears of the exit before it goes.
-			waitFor(t, "the stop", func() bool { return w.state == idle || !w.poll.IsActive() })
-		}
-		mainthread.Wait(w.poll.Stop)
-		waitFor(t, "the window's own work", func() bool { return !w.busy && !w.checking })
-		mainthread.Wait(func() { w.win.Hide(); w.win.DeleteLater() })
+		// Whatever is under way ends, and the window hears of it, before
+		// it goes.
+		mainthread.Wait(func() {
+			w.confirm = func(string, string) bool { return true }
+			w.win.Close()
+		})
+		waitFor(t, "the window to come to rest", func() bool {
+			if w.stopNow.IsEnabled() {
+				w.stopSharing(true)
+			}
+			return !w.busy && !w.checking && (w.state == idle || w.state == broken)
+		})
+		mainthread.Wait(func() { w.poll.Stop(); w.win.Hide(); w.win.DeleteLater() })
 	})
 	waitFor(t, "the configuration to be read", func() bool { return w.state != loading })
 	return w
@@ -426,24 +431,45 @@ func TestStartSharingAtLaunch(t *testing.T) {
 	}
 }
 
-// Stop sharing asks when people are connected, and names them.
+// Stop sharing asks when people are connected, and names them, as closing
+// the window does. The status says whom the stop waits for.
 func TestStopAsks(t *testing.T) {
-	w, _, inbox := newWindow(t, Options{})
-	end := connect(t, w, "partner", share(t, w, inbox))
-	var asked []string
-	mainthread.Wait(func() {
-		w.confirm = func(question, text string) bool { asked = append(asked, question+" "+text); return len(asked) > 1 }
-		w.stop.Click()
-		if w.state != sharing {
-			t.Error("stopped after No")
+	w, a, inbox := newWindow(t, Options{})
+	key := share(t, w, inbox)
+	for what, stops := range map[string]struct {
+		press       func()
+		asks, waits string
+	}{
+		"Stop sharing": {w.stop.Click, "Stop sharing? partner is connected. The server", "Stopping"},
+		"Close":        {func() { w.win.Close() }, "Stop sharing? partner is connected. Closing the window stops sharing. The server", "Closing"},
+	} {
+		if !a.Sharing() {
+			mainthread.Wait(func() { w.start.Click() })
+			started(t, w)
 		}
-		w.stop.Click()
-		if want := "Stop sharing? partner is connected. The server waits up to 30 s for them to finish, then cuts their transfers."; w.state != stopping || len(asked) != 2 || asked[0] != want {
-			t.Errorf("state %d, asked %q", w.state, asked)
-		}
-	})
-	end()
-	settled(t, w, "the stop", idle)
+		end := connect(t, w, "partner", key)
+		var asked []string
+		quits := 0
+		mainthread.Wait(func() {
+			w.quit = func() { quits++ }
+			w.confirm = func(question, text string) bool { asked = append(asked, question+" "+text); return len(asked) > 1 }
+			stops.press()
+			if w.state != sharing {
+				t.Errorf("%s: stopped after No", what)
+			}
+			stops.press()
+			if want := stops.asks + " waits up to 30 s for them to finish, then cuts their transfers."; w.state != stopping || len(asked) != 2 || asked[0] != want {
+				t.Errorf("%s: state %d, asked %q", what, w.state, asked)
+			}
+			if want := stops.waits + ": waiting up to 30 s for partner to disconnect. Stop now ends their connections."; w.status.Text() != want {
+				t.Errorf("%s: status %q, want %q", what, w.status.Text(), want)
+			}
+		})
+		end()
+		settled(t, w, "the stop", idle)
+		waitFor(t, "the quit", func() bool { return (quits > 0) == (what == "Close") })
+		mainthread.Wait(func() { w.quitDone = false })
+	}
 }
 
 // byHand edits config.toml, as a person with an editor would.

@@ -5,11 +5,14 @@
 package qtui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mappu/miqt/qt6/mainthread"
 
@@ -250,6 +253,72 @@ func TestRestartAfterQuestion(t *testing.T) {
 		w.restartClicked()
 		if w.state != idle {
 			t.Errorf("state %d after the question", w.state)
+		}
+	})
+}
+
+// Nothing is changed while something else is under way.
+func TestChangeUnderWay(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(func() {
+		never := change{run: func(context.Context, app.Current) (app.Change, error) {
+			t.Error("the change was made")
+			return app.Change{}, nil
+		}}
+		for _, under := range []struct {
+			busy  bool
+			state state
+		}{{true, idle}, {false, stopping}} {
+			w.busy, w.state = under.busy, under.state
+			w.do(never)
+			if s := w.status.Text(); s != "Error: Nothing was changed: the server was stopping or starting. Try again now." {
+				t.Errorf("%+v: status %q", under, s)
+			}
+			w.setStatus("")
+		}
+		w.busy, w.state = false, idle
+	})
+}
+
+// A change that hangs until its time is over: the window shows what is in
+// the files all the same.
+func TestChangeTimesOut(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "Inbox")
+	mkdirs(t, inbox)
+	w, a := shared(t, inbox)
+	mainthread.Wait(func() {
+		w.patience = 50 * time.Millisecond
+		w.do(change{done: "Disabled partner.", run: func(ctx context.Context, _ app.Current) (app.Change, error) {
+			c, err := a.Disable(t.Context(), "partner")
+			<-ctx.Done()
+			return c, firstError(err, ctx.Err())
+		}})
+	})
+	settled(t, w, "the change", idle)
+	mainthread.Wait(func() {
+		if r := person(w, "partner"); r.p.Status != "disabled" || !strings.HasPrefix(w.status.Text(), "Error: ") {
+			t.Errorf("partner is shown as %q, status %q", r.p.Status, w.status.Text())
+		}
+	})
+}
+
+// A gosftpd that does not answer: the change is saved and shown, and the
+// window says that it may not apply yet.
+func TestNoAnswer(t *testing.T) {
+	w, a, inbox := newWindow(t, Options{})
+	share(t, w, inbox)
+	a.ReloadTimeout = 100 * time.Millisecond
+	pid := on(func() int { return w.shown.PID })
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(pid, syscall.SIGCONT) }()
+	mainthread.Wait(func() { person(w, "partner").toggle.Click() })
+	settled(t, w, "partner to be disabled", sharing)
+	mainthread.Wait(func() {
+		const want = "Error: partner may no longer log in. But gosftpd does not answer, so this may not apply yet: until then, people have the access they had. Stop now ends their connections."
+		if s := w.status.Text(); s != want || person(w, "partner").p.Status != "disabled" {
+			t.Errorf("status %q, partner %+v", s, person(w, "partner").p)
 		}
 	})
 }

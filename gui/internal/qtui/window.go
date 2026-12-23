@@ -118,6 +118,9 @@ type Window struct {
 	// hurry ends the wait of a restart under way when it is closed; nil
 	// when there is none, or it was closed.
 	hurry chan struct{}
+	// leave has a restart under way not start gosftpd again, because the
+	// window was closed.
+	leave context.CancelFunc
 	// closing is set when the window is closed while a start is under
 	// way, for the job off the main thread not to start gosftpd.
 	closing atomic.Bool
@@ -125,6 +128,8 @@ type Window struct {
 	// counts the dialogs open.
 	busy    bool
 	dialogs int
+	// patience is how long a job off the main thread may take (run).
+	patience time.Duration
 	// checking is set while the window looks for the folders, which it
 	// last began at checked.
 	checking bool
@@ -159,7 +164,7 @@ const (
 // New builds the window for a. It reads the configuration once it is
 // shown.
 func New(a *app.App, opts Options) *Window {
-	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}}
+	w := &Window{app: a, opts: opts, fields: map[string]*qt.QLineEdit{}, patience: 2 * time.Minute}
 	w.confirm = w.askYesNo
 	w.askAccess = w.askAccessForm
 	w.askName = w.askNameForm
@@ -379,8 +384,9 @@ func (w *Window) Show() {
 // run calls job off the main thread with a context, then the function it
 // returns on the main thread.
 func (w *Window) run(job func(ctx context.Context) func()) {
+	limit := w.patience
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		done := job(ctx)
 		cancel()
 		mainthread.Start(done)
@@ -521,7 +527,7 @@ func (w *Window) startSharing() {
 	w.setStatus("Writing the configuration…")
 	w.run(func(ctx context.Context) func() {
 		warnings, applyErr := w.app.Apply(ctx, cur, f)
-		after, loadErr := w.app.Load(ctx)
+		after, loadErr := w.load()
 		if err := firstError(applyErr, loadErr); err != nil {
 			return func() {
 				if loadErr == nil && after.Configured { // else the form is all there is
@@ -649,11 +655,7 @@ func (w *Window) stopSharing(now bool) {
 			w.stopSharing(true)
 			return
 		}
-		if len(w.who) > 0 {
-			w.setStatus(fmt.Sprintf("Stopping: waiting up to 30 s for %s to disconnect. Stop now ends their connections.", listed(w.who)))
-		} else {
-			w.setStatus("Stopping…")
-		}
+		w.setStatus(w.stopText())
 	case w.state == stopping && now:
 		w.stopNow.SetEnabled(false)
 		w.setStatus("Stopping now…")
@@ -712,10 +714,15 @@ func (w *Window) closeEvent(super func(*qt.QCloseEvent), ev *qt.QCloseEvent) {
 	case sharing:
 		w.quitDone = true
 		w.stopSharing(false)
-	case stopping, restarting:
-		// Quit once gosftpd has exited; a restart's new server is
-		// stopped as soon as it serves (started).
+	case stopping:
 		w.quitDone = true
+		w.whoChanged()
+	case restarting:
+		// The server does not start again: the restart becomes a stop
+		// (restarted). A new one that serves already is stopped (started).
+		w.quitDone = true
+		w.leave()
+		w.setStatus(w.stopText())
 	}
 	ev.Ignore()
 }
@@ -783,8 +790,10 @@ func (w *Window) setStatus(text string) {
 }
 
 // fail shows an error: the summary in the status line, and what gosftpd
-// wrote, as it wrote it, below.
+// wrote, as it wrote it, below. gosftpd does not start again by itself
+// then, which would wipe the error out, until the next change.
 func (w *Window) fail(summary, more string) {
+	w.held = true
 	w.setStatus("Error: " + summary)
 	w.showMore(more)
 }

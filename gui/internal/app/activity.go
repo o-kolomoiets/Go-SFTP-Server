@@ -179,6 +179,7 @@ var loginReasons = map[string]string{
 	"cert_principal":     "their certificate is for someone else",
 	"cert_invalid":       "their certificate cannot be used",
 	"removed":            "what they sign in with was just changed",
+	"stopping":           "sharing was just being stopped",
 }
 
 // opVerbs say what a refused operation (fs.denied's op) would have done.
@@ -392,6 +393,7 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
 	{"closed connections that did not finish in time", "Stopping cut connections that did not finish in time."},
+	{"closed connections wait for a disk that does not answer", "The disk of a folder does not answer: sharing stopped without waiting for it."},
 	{"landlock: not available", "This system cannot confine gosftpd with Landlock: it shares without that protection."},
 	{"landlock: failed", "gosftpd could not confine itself with Landlock, and did not start."},
 	{"accept failed, retrying", "gosftpd could not accept a connection, and tries again."},
@@ -416,10 +418,12 @@ var plainDetails = []struct {
 	re   *regexp.Regexp
 	text string // $1 is the person or the folder
 }{
-	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .* does not answer: `), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
 	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
 	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},
-	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not answer; the mount stays as it was`), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* outside the Landlock ruleset\b`), "The folder $1 is shared only once sharing starts again."},
 }
 

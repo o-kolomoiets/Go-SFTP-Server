@@ -94,12 +94,18 @@ func TestFolders(t *testing.T) {
 		if s := w.status.Text(); !strings.Contains(s, "stands for the person who connects") || w.busy || len(w.folders) != 2 {
 			t.Errorf("status after a folder named {user}: %q", s)
 		}
+		answer := false
 		w.confirm = func(question, text string) bool {
 			if question != "Stop sharing Inbox?" || !strings.Contains(text, "partner loses access to Inbox") {
 				t.Errorf("asked %q: %s", question, text)
 			}
-			return true
+			return answer
 		}
+		row(t, w, "Inbox").remove.Click()
+		if w.busy {
+			t.Error("Inbox goes after No")
+		}
+		answer = true
 		row(t, w, "Inbox").remove.Click()
 	})
 	settled(t, w, "Inbox to go", sharing)
@@ -234,6 +240,26 @@ func TestFindFolder(t *testing.T) {
 		w.start.Click()
 	})
 	started(t, w)
+}
+
+// A look for the folders that something else overtook, which looked too,
+// does not count.
+func TestOvertakenLook(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "Inbox")
+	mkdirs(t, inbox)
+	w, _ := shared(t, inbox)
+	rename(t, inbox, inbox+".away")
+	mainthread.Wait(func() {
+		w.checked = time.Now() // no other look
+		w.checkFolders()
+		w.showConfig()
+	})
+	waitFor(t, "the look", func() bool { return !w.checking })
+	mainthread.Wait(func() {
+		if len(w.cur.Missing) != 0 {
+			t.Errorf("an old look says that %q are missing", w.cur.Missing)
+		}
+	})
 }
 
 // While sharing, the window tells of a folder that goes away, on its row

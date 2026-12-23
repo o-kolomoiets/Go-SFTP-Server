@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestManageWhileSharing(t *testing.T) {
 	if c.Disconnected != 1 || people(t, a)["partner"].Status != "disabled" {
 		t.Errorf("disable partner: %+v, %+v", c, people(t, a)["partner"])
 	}
-	c, err = a.Enable(ctx, "partner")
+	c, err = a.Enable(ctx, load(t, a), "partner")
 	reloaded("enable partner", c, err)
 
 	c, err = a.SetOnConflict(ctx, load(t, a), "reject")
@@ -149,8 +150,9 @@ func TestRestart(t *testing.T) {
 	if err := a.Exited(); err != nil || !a.Sharing() {
 		t.Errorf("Exited after a restart = %v, sharing %v", err, a.Sharing())
 	}
-	// What would not start again is not stopped: without a folder, with a
-	// configuration that gosftpd refuses, with another version's gosftpd.
+	// What would not start again is not stopped: without a folder or its
+	// host key, with a configuration that gosftpd refuses, with another
+	// version's gosftpd.
 	kept := func(what string, err error) {
 		t.Helper()
 		if _, ok := errors.AsType[*KeptError](err); !ok || !a.Sharing() {
@@ -177,6 +179,15 @@ func TestRestart(t *testing.T) {
 	writeConfig(t, a, good+"\n[no_such_table]\n")
 	_, err = a.Restart(ctx, nil)
 	kept("with a broken configuration", err)
+	writeConfig(t, a, strings.Replace(good, "host_key_auto_generate = true", "host_key_auto_generate = false", 1))
+	if err := os.Rename(a.G.Layout.HostKey(), a.G.Layout.HostKey()+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Restart(ctx, nil)
+	kept("without the host key", err)
+	if err := os.Rename(a.G.Layout.HostKey()+".gone", a.G.Layout.HostKey()); err != nil {
+		t.Fatal(err)
+	}
 	writeConfig(t, a, good)
 	a.Version = "v0.0.0-not-this"
 	_, err = a.Restart(ctx, nil)
@@ -191,15 +202,21 @@ func TestRestart(t *testing.T) {
 }
 
 // Restart waits for who is connected, until now is closed: also when it was
-// before the wait began. The server that comes after is left alone.
+// before the wait began. The activity shows the upload this cut. The server
+// that comes after is left alone.
 func TestRestartNow(t *testing.T) {
 	a, inbox, _ := newApp(t)
 	key, pub := gosftpdtest.KeyPair(t)
 	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
 	d := start(t, a)
 	for _, early := range []bool{false, true} {
-		gosftpdtest.Session(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key)
-		waitFor(t, "partner to be connected", func() bool { s, _ := a.Poll(); return len(s) == 1 })
+		file := fmt.Sprintf("early-%v.mov", early)
+		gosftpdtest.SlowUpload(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key, file)
+		waitFor(t, "part of the upload", func() bool {
+			_, _ = a.Poll()
+			fi, err := os.Stat(filepath.Join(inbox, file))
+			return err == nil && fi.Size() > 0
+		})
 		done, now := a.Done(), make(chan struct{})
 		if early {
 			close(now)
@@ -227,11 +244,72 @@ func TestRestartNow(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("closing now did not end the wait")
 		}
+		if s, err := a.Activity(); err != nil || len(s.Entries) == 0 || s.Entries[0].File != "/"+file || s.Entries[0].What != "Upload cut off: the file may be incomplete" {
+			t.Errorf("activity after the restart cut %q: %+v, %v", file, s.Entries, err)
+		}
 		select {
 		case <-a.Done():
 			t.Error("the new server was stopped too")
 		case <-time.After(300 * time.Millisecond):
 		}
+	}
+}
+
+// Stop, while Restart still looks whether gosftpd would start again, is
+// the last word.
+func TestStopDuringRestart(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	_, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	start(t, a)
+	done := a.Done()
+
+	// A gosftpd whose config validate waits for the file go.
+	dir := t.TempDir()
+	asked, goOn := filepath.Join(dir, "asked"), filepath.Join(dir, "go")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2\" = 'config validate' ]; then\n\t: > '%s'\n\twhile ! [ -e '%s' ]; do sleep 0.01; done\nfi\nexec '%s' \"$@\"\n", asked, goOn, a.G.Bin)
+	bin := filepath.Join(dir, "gosftpd")
+	syscall.ForkLock.RLock() // else a process forked meanwhile holds it open: "text file busy"
+	err := os.WriteFile(bin, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.G.Bin = bin
+
+	restarted := make(chan error, 1)
+	go func() { _, err := a.Restart(t.Context(), nil); restarted <- err }()
+	waitFor(t, "config validate", func() bool { _, err := os.Stat(asked); return err == nil })
+	a.Stop()
+	if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-restarted; !errors.Is(err, ErrNotSharing) {
+		t.Errorf("Restart = %v", err)
+	}
+	<-done
+	if err := a.Exited(); err != nil || a.Sharing() {
+		t.Errorf("Exited = %v, sharing %v", err, a.Sharing())
+	}
+}
+
+// A change waits for the one under way.
+func TestOneChangeAtATime(t *testing.T) {
+	a, inbox, _ := newApp(t)
+	_, pub := gosftpdtest.KeyPair(t)
+	share(t, a, NewPerson{Name: "partner", Key: pub}, supervisor.Folder{Name: "Inbox", Path: inbox})
+	a.changeMu.Lock()
+	cur, done := load(t, a), make(chan error, 1)
+	go func() { _, err := a.SetOnConflict(t.Context(), cur, "reject"); done <- err }()
+	select {
+	case err := <-done:
+		t.Errorf("a second change did not wait: %v", err)
+		done <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+	a.changeMu.Unlock()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }
 
@@ -311,6 +389,14 @@ func TestChangedMeanwhile(t *testing.T) {
 			return a.SetFolders(ctx, cur, append(slices.Clone(folders), supervisor.Folder{Name: "Pics", Path: pics}))
 		},
 		"SetOnConflict": func(cur Current) (Change, error) { return a.SetOnConflict(ctx, cur, "reject") },
+		"AddPerson": func(cur Current) (Change, error) {
+			return a.AddPerson(ctx, cur, NewPerson{Name: "anna", Password: "secret one", Access: map[string]string{"Inbox": "read"}})
+		},
+		"SetAccess": func(cur Current) (Change, error) {
+			return a.SetAccess(ctx, cur, "bob", map[string]string{"Inbox": "full"})
+		},
+		"SetPassword": func(cur Current) (Change, error) { return a.SetPassword(ctx, cur, "bob", "secret one") },
+		"Enable":      func(cur Current) (Change, error) { return a.Enable(ctx, cur, "bob") },
 	} {
 		if c, err := change(window); !isChanged(err) || c.Reloaded || readConfig(t, a) != edited {
 			t.Errorf("%s = %+v, %v; want a ChangedError and no reload", what, c, err)

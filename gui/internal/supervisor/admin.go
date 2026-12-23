@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -108,9 +109,10 @@ type Person struct {
 type Admin struct {
 	G Gosftpd
 	// Seen is what the person saw when they decided on the change. A
-	// change that replaces what was changed in the files since fails with
-	// a *ChangedError, before it changes anything. Without it the files
-	// are taken as they are, and settings made by hand are never dropped.
+	// change that replaces what was changed in the files since, or gives
+	// someone access on top of it, fails with a *ChangedError, before it
+	// changes anything. Without it the files are taken as they are, and
+	// settings made by hand are never dropped.
 	Seen *Seen
 }
 
@@ -471,12 +473,8 @@ func (a Admin) AddWithPassword(ctx context.Context, name, password string, acces
 		return "", errNoAccess
 	}
 	// Before config.toml is written again for someone gosftpd refuses.
-	ps, err := a.People(ctx)
-	if err != nil {
+	if err := a.newName(ctx, name); err != nil {
 		return "", err
-	}
-	if _, ok := find(ps, name); ok {
-		return "", fmt.Errorf("there is a person named %s already", name)
 	}
 	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
@@ -502,6 +500,9 @@ func (a Admin) AddWithKey(ctx context.Context, name, key string, access map[stri
 	if len(access) == 0 {
 		return "", errNoAccess
 	}
+	if err := a.newName(ctx, name); err != nil {
+		return "", err
+	}
 	args := append([]string{"user", "add", name, "--key", key, "--write", "--config", a.config()}, accessArgs(access)...)
 	_, warnings, err = a.G.run(ctx, nil, args...)
 	return warnings, err
@@ -511,14 +512,8 @@ func (a Admin) AddWithKey(ctx context.Context, name, key string, access map[stri
 // none when access is empty. People who are connected keep the access
 // they had until they disconnect (ADR 0005).
 func (a Admin) SetAccess(ctx context.Context, name string, access map[string]string) (warnings string, err error) {
-	if a.Seen != nil {
-		ps, err := a.People(ctx)
-		if err != nil {
-			return "", err
-		}
-		if p, _ := find(ps, name); !a.sawAccess(name, p.Access) {
-			return "", accessChanged(name)
-		}
+	if err := a.known(ctx, name); err != nil {
+		return "", err
 	}
 	return a.setAccess(ctx, name, access)
 }
@@ -541,18 +536,68 @@ func (a Admin) sawAccess(name string, access map[string]string) bool {
 
 func accessChanged(name string) error { return &ChangedError{What: "What " + name + " may do was"} }
 
+// asSeen reports whether there is a person named name. It fails, so that a
+// change which gives someone access is not made, when the configuration is
+// not what the window showed any more: other settings, which say what the
+// names of the folders stand for, or another access or way to sign in of
+// that person. A change that only takes access away (Disable, Remove)
+// needs no such check.
+func (a Admin) asSeen(ctx context.Context, name string) (there bool, err error) {
+	if a.Seen != nil {
+		now, _, err := a.Read(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !settingsEqual(now, a.Seen.Settings) {
+			return false, &ChangedError{What: "The settings were"}
+		}
+	}
+	ps, err := a.People(ctx)
+	if err != nil {
+		return false, err
+	}
+	p, there := find(ps, name)
+	if !there || a.Seen == nil {
+		return there, nil
+	}
+	if !a.sawAccess(name, p.Access) {
+		return true, accessChanged(name)
+	}
+	seen, _ := find(a.Seen.People, name)
+	seen.Status = p.Status // changes by itself, once they expire
+	if !reflect.DeepEqual(p, seen) {
+		return true, &ChangedError{What: "How " + name + " signs in was"}
+	}
+	return true, nil
+}
+
+// known refuses a change of the person named name when there is nobody of
+// that name, or they are not as the window showed them.
+func (a Admin) known(ctx context.Context, name string) error {
+	there, err := a.asSeen(ctx, name)
+	if err == nil && !there {
+		return fmt.Errorf("there is no person named %s any more", name)
+	}
+	return err
+}
+
+// newName refuses to add a person whose name somebody has.
+func (a Admin) newName(ctx context.Context, name string) error {
+	there, err := a.asSeen(ctx, name)
+	if there {
+		return fmt.Errorf("there is a person named %s already", name)
+	}
+	return err
+}
+
 // SetPassword gives the person a new password, turning password logins on
 // first if nobody had a password.
 func (a Admin) SetPassword(ctx context.Context, name, password string) (warnings string, err error) {
 	if err := CheckPassword(password); err != nil {
 		return "", err
 	}
-	ps, err := a.People(ctx)
-	if err != nil {
+	if err := a.known(ctx, name); err != nil {
 		return "", err
-	}
-	if _, ok := find(ps, name); !ok {
-		return "", fmt.Errorf("there is no person named %s any more", name)
 	}
 	turned, w1, err := a.passwordLogins(ctx, true)
 	if err != nil {
@@ -574,6 +619,9 @@ func (a Admin) Disable(ctx context.Context, name string) (string, error) {
 
 // Enable lets a disabled person log in again.
 func (a Admin) Enable(ctx context.Context, name string) (string, error) {
+	if err := a.known(ctx, name); err != nil {
+		return "", err
+	}
 	_, w, err := a.G.run(ctx, nil, "user", "enable", name, "--config", a.config())
 	return w, err
 }

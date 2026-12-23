@@ -304,10 +304,11 @@ func (a *Activity) Exited() {
 	clear(a.Sessions)
 }
 
-// Reset forgets everything: the log became another file or shorter, and
-// Poll reads it again from its start.
+// Reset forgets the transfers: the log became another file or shorter, and
+// Poll reads it again from its start. Who is connected stays: that log
+// does not tell of those who connected before.
 func (a *Activity) Reset() {
-	*a = Activity{Running: a.Running, Known: a.Known}
+	*a = Activity{Running: a.Running, Landlock: a.Landlock, Sessions: a.Sessions, Known: a.Known}
 }
 
 // Connected returns the sessions, the oldest first.

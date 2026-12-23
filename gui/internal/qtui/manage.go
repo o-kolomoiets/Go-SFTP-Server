@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 
@@ -283,7 +284,7 @@ type passwordForm struct {
 }
 
 func (w *Window) newPasswordForm(p supervisor.Person) *passwordForm {
-	f := &passwordForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit2(), warned: p.Password && slices.Contains(w.who, p.Name)}
+	f := &passwordForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit2(), warned: p.Password && w.cuts() && slices.Contains(w.who, p.Name)}
 	f.dlg.SetWindowTitle("New password for " + p.Name)
 	l := qt.NewQVBoxLayout2()
 	f.dlg.SetLayout(l.QLayout)
@@ -359,14 +360,24 @@ func (w *Window) applyPassword(p supervisor.Person, pw string, warned bool) {
 // mayCut asks before a change that ends the connections of the person
 // named name, when they are connected.
 func (w *Window) mayCut(name, question, when string) bool {
-	return !slices.Contains(w.who, name) || w.confirm(question, fmt.Sprintf("%s is connected. Their connection ends at once%s, and a transfer under way is cut off.", name, when))
+	return !w.cuts() || !slices.Contains(w.who, name) || w.confirm(question, fmt.Sprintf("%s is connected. Their connection ends at once%s, and a transfer under way is cut off.", name, when))
+}
+
+// cuts reports whether gosftpd ends the connections of people who may not
+// sign in any more: always, unless that was turned off by hand.
+func (w *Window) cuts() bool {
+	return !slices.Contains(w.cur.ByHand, "reload.disconnect_removed_users")
 }
 
 // toggle disables or enables the person.
 func (w *Window) toggle(p supervisor.Person) {
 	if p.Status == "disabled" {
-		w.do(change{done: p.Name + " may log in again.", run: func(ctx context.Context, _ app.Current) (app.Change, error) {
-			return w.app.Enable(ctx, p.Name)
+		done := p.Name + " may log in again."
+		if expired(p, time.Now()) { // set by hand
+			done = p.Name + " is no longer disabled, but their access has expired: they may not log in."
+		}
+		w.do(change{done: done, run: func(ctx context.Context, cur app.Current) (app.Change, error) {
+			return w.app.Enable(ctx, cur, p.Name)
 		}})
 		return
 	}
@@ -378,8 +389,21 @@ func (w *Window) toggle(p supervisor.Person) {
 	}})
 }
 
+// expired reports whether the person's access has an end, and has passed it.
+func expired(p supervisor.Person, now time.Time) bool {
+	if p.Expires == nil {
+		return false
+	}
+	end, err := time.Parse(time.RFC3339, *p.Expires)
+	return err == nil && !now.Before(end)
+}
+
 func (w *Window) removePerson(p supervisor.Person) {
-	if !w.confirm("Remove "+p.Name+"?", p.Name+" may no longer log in, and their connections end. To let them in again, add them again.") {
+	ends := ""
+	if w.cuts() {
+		ends = ", and their connections end"
+	}
+	if !w.confirm("Remove "+p.Name+"?", p.Name+" may no longer log in"+ends+". To let them in again, add them again.") {
 		return
 	}
 	w.do(change{done: fmt.Sprintf("Removed %s.", p.Name), run: func(ctx context.Context, _ app.Current) (app.Change, error) {
@@ -452,17 +476,21 @@ func (w *Window) setOnConflict(i int) {
 		return
 	}
 	ch := onConflictChoices[i]
+	done := "Uploads to an existing file: " + strings.ToLower(ch.label[:1]) + ch.label[1:] + "."
+	if ch.value == "overwrite" {
+		done += " " + replaceRisk
+	}
 	if !w.cur.Configured {
 		if ch.value == "overwrite" {
-			w.setStatus("A person who may only upload, as a new one does, cannot replace files: their upload is refused. " +
-				"Once you share, press Access… next to the name to let them.")
+			done += " A person who may only upload, as a new one does, cannot replace files: their upload is refused. " +
+				"Once you share, press Access… next to the name to let them."
 		}
+		w.setStatus(done)
 		return
 	}
 	if ch.value == w.cur.Settings.OnConflict {
 		return
 	}
-	done := "Uploads to an existing file: " + strings.ToLower(ch.label[:1]) + ch.label[1:] + "."
 	if only := uploadOnly(w.cur); ch.value == "overwrite" && len(only) > 0 {
 		done += " " + cannotReplace(only)
 	}
@@ -473,6 +501,11 @@ func (w *Window) setOnConflict(i int) {
 		return w.app.SetOnConflict(ctx, cur, ch.value)
 	}})
 }
+
+// replaceRisk is what on_conflict overwrite can cost: gosftpd empties the
+// old file when the upload over it begins.
+const replaceRisk = "If such an upload breaks off, the old file is gone and only a part of the new one is there. " +
+	"To be safe from that, choose to keep the old one as a version."
 
 // uploadOnly are the people who may only upload to a folder: with
 // on_conflict overwrite, gosftpd refuses their uploads to an existing

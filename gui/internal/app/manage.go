@@ -5,6 +5,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,9 @@ type Change struct {
 	// ReloadDetail is what it logged about it.
 	ReloadFailed string
 	ReloadDetail string
+	// NoAnswer is set when gosftpd did not say within ReloadTimeout whether
+	// it reads the change: it may yet, and until then serves what it had.
+	NoAnswer bool
 	// RestartRequired are the settings that apply only once gosftpd
 	// starts again (Restart): under Landlock also a new folder, or
 	// uploads to a folder that was read-only (ADR 0011).
@@ -62,14 +66,16 @@ func (a *App) SetPassword(ctx context.Context, cur Current, name, password strin
 	return a.change(ctx, func(ctx context.Context) (string, error) { return a.adminOf(cur).SetPassword(ctx, name, password) })
 }
 
-// Disable refuses the person's logins and ends their connections.
+// Disable refuses the person's logins and ends their connections. Like
+// Remove it only takes access away, so it does not compare the files with
+// what the window shows.
 func (a *App) Disable(ctx context.Context, name string) (Change, error) {
 	return a.change(ctx, func(ctx context.Context) (string, error) { return a.admin().Disable(ctx, name) })
 }
 
 // Enable lets a disabled person log in again.
-func (a *App) Enable(ctx context.Context, name string) (Change, error) {
-	return a.change(ctx, func(ctx context.Context) (string, error) { return a.admin().Enable(ctx, name) })
+func (a *App) Enable(ctx context.Context, cur Current, name string) (Change, error) {
+	return a.change(ctx, func(ctx context.Context) (string, error) { return a.adminOf(cur).Enable(ctx, name) })
 }
 
 // Remove removes the person and ends their connections.
@@ -133,11 +139,16 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	if srv == nil || stopping {
 		return c, runErr // the next start reads it
 	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.ReloadTimeout, 20*time.Second))
+	defer cancel()
 	r, err := srv.Reload(ctx, a.G.Layout.AuditLog())
-	if errors.Is(err, supervisor.ErrNotRunning) {
+	switch {
+	case errors.Is(err, supervisor.ErrNotRunning):
 		return c, runErr // gosftpd exited meanwhile: Done tells
-	}
-	if err != nil {
+	case errors.Is(err, context.DeadlineExceeded):
+		c.NoAnswer = true
+		return c, runErr
+	case err != nil:
 		return c, firstErr(runErr, fmt.Errorf("applying the change: %w", err))
 	}
 	c.Reloaded = r.OK

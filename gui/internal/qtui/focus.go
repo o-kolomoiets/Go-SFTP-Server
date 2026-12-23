@@ -44,7 +44,9 @@ func (w *Window) controls() []control {
 	add("server", w.port.QWidget, w.onConflict.QWidget)
 	add("details", w.detailControls...)
 	add("activity", w.actFilter.QWidget, w.actClear.QWidget, w.actTable.QWidget, w.actWarnings.QWidget)
-	add("buttons", w.start.QWidget, w.stop.QWidget, w.stopNow.QWidget, w.restartNow.QWidget)
+	add("buttons", w.start.QWidget, w.stop.QWidget, w.stopNow.QWidget)
+	// On its own: pressed twice, it must not leave the focus on Stop sharing.
+	add("restart", w.restartNow.QWidget)
 	add("messages", w.status.QWidget, w.more.QWidget)
 	return cs
 }
