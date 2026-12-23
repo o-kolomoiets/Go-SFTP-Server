@@ -75,7 +75,7 @@ func Describe(e supervisor.Event) Entry {
 			en.What += " (" + e.Op + ")"
 		}
 		if e.Reason != "" {
-			en.What += ": " + strings.ReplaceAll(e.Reason, "_", " ")
+			en.What += ": " + plainReason(e.Reason)
 		}
 		if en.File == "" {
 			en.File = e.Mount
@@ -83,7 +83,11 @@ func Describe(e supervisor.Event) Entry {
 	default:
 		en.What = e.Name
 	}
-	if e.Result != "" && e.Result != "ok" && e.Name != "fs.denied" {
+	switch {
+	case e.Result == "" || e.Result == "ok" || e.Name == "fs.denied":
+	case e.Name == "fs.upload":
+		en.What, en.Failed = failedUpload(e), true
+	default:
 		noun, ok := failedNouns[e.Name]
 		if !ok {
 			noun = e.Name
@@ -93,10 +97,29 @@ func Describe(e supervisor.Event) Entry {
 	return en
 }
 
+// failedUpload says how an upload failed, and that what arrived of it may
+// be in the folder, under the file's own name. Only "may": an upload that
+// would have become a new version leaves the file as it was, which the
+// event does not tell.
+func failedUpload(e supervisor.Event) string {
+	what := "Upload failed"
+	switch e.Result {
+	case "aborted":
+		what = "Upload cut off"
+	case "denied":
+		what = "Upload refused"
+	}
+	// Opening a file to replace it empties it.
+	if e.Bytes == 0 && e.Conflict != "overwritten" {
+		return what + ": nothing arrived"
+	}
+	return what + ": the file may be incomplete"
+}
+
 // failedNouns name an operation that failed.
 var failedNouns = map[string]string{
-	"fs.upload": "Upload", "fs.download": "Download", "fs.rename": "Rename", "fs.remove": "Delete",
-	"fs.mkdir": "Creating a folder", "fs.rmdir": "Removing a folder", "fs.setstat": "Changing times or permissions",
+	"fs.download": "Download", "fs.rename": "Rename", "fs.remove": "Delete", "fs.mkdir": "Creating a folder",
+	"fs.rmdir": "Removing a folder", "fs.setstat": "Changing times or permissions",
 }
 
 // plainResult says a result other than ok in plain words.
@@ -110,6 +133,24 @@ func plainResult(r string) string {
 		return "an error"
 	}
 	return strings.ReplaceAll(r, "_", " ")
+}
+
+// plainReason says why gosftpd refused something (fs.denied's reason).
+func plainReason(r string) string {
+	if text, ok := plainReasons[r]; ok {
+		return text
+	}
+	return strings.ReplaceAll(r, "_", " ")
+}
+
+// plainReasons are the reasons that name a setting, or that gosftpd's own
+// words put for the person who connects.
+var plainReasons = map[string]string{
+	"file exists (on_conflict=reject)":    "a file of this name exists",
+	"file too large (max_file_size)":      "the file is too large",
+	"not enough free space on the server": "not enough free space on this computer",
+	"existing data is immutable":          "what the file holds may not be changed",
+	"mount_unavailable":                   "the folder cannot be opened",
 }
 
 // opVerbs say what a refused operation (fs.denied's op) would have done.

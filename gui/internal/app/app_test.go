@@ -340,7 +340,7 @@ func TestWaitPrevious(t *testing.T) {
 }
 
 // Stop now with someone connected is a stop that was asked for, not a
-// crash: gosftpd leaves the second SIGTERM to its default action.
+// crash, and the activity shows the upload it cut.
 func TestStopNowWithSession(t *testing.T) {
 	a, inbox, _ := newApp(t)
 	ctx := t.Context()
@@ -352,19 +352,26 @@ func TestStopNowWithSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gosftpdtest.Session(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key)
-	waitFor(t, "partner to be connected", func() bool {
-		s, err := a.Poll()
-		return err == nil && slices.Equal(Names(s), []string{"partner"})
+	gosftpdtest.SlowUpload(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key, "/big.mov")
+	waitFor(t, "part of the upload", func() bool {
+		fi, err := os.Stat(filepath.Join(inbox, "big.mov"))
+		return err == nil && fi.Size() > 0
 	})
+	if s, err := a.Poll(); err != nil || !slices.Equal(Names(s), []string{"partner"}) {
+		t.Errorf("connected during the upload: %v, %v", s, err)
+	}
 	a.Stop()
 	a.StopNow()
 	<-a.Done()
 	if err := a.Exited(); err != nil {
 		t.Errorf("Exited after Stop now = %v", err)
 	}
-	if s, _ := a.Poll(); len(s) != 0 {
-		t.Errorf("connected after the exit: %v", s)
+	s, err := a.Activity()
+	if err != nil || len(s.Connected) != 0 {
+		t.Errorf("connected after the exit: %v, %v", s.Connected, err)
+	}
+	if len(s.Entries) != 1 || s.Entries[0].File != "/big.mov" || s.Entries[0].What != "Upload cut off: the file may be incomplete" {
+		t.Errorf("activity after Stop now cut an upload: %+v", s.Entries)
 	}
 }
 

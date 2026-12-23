@@ -25,8 +25,12 @@ func TestDescribe(t *testing.T) {
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r.pdf", Bytes: 7, Result: "ok"}, "Uploaded", "/r.pdf", false},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r (1).pdf", Conflict: "renamed", Result: "ok"}, "Uploaded under another name: /r.pdf existed", "/r (1).pdf", false},
 		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "overwritten", Result: "ok"}, "Uploaded, replacing the file", "/r.pdf", false},
-		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Result: "aborted"}, "Upload failed: cut off before the end", "/r.pdf", true},
-		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "overwritten", Result: "denied"}, "Upload failed: refused", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", FinalPath: "/r (1).pdf", Conflict: "renamed", Bytes: 7, Result: "aborted"}, "Upload cut off: the file may be incomplete", "/r (1).pdf", true},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "none", Result: "aborted"}, "Upload cut off: nothing arrived", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Conflict: "overwritten", Result: "aborted"}, "Upload cut off: the file may be incomplete", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Bytes: 7, Result: "denied"}, "Upload refused: the file may be incomplete", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.upload", Path: "/r.pdf", Bytes: 7, Result: "error"}, "Upload failed: the file may be incomplete", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.download", Path: "/d.txt", Bytes: 7, Result: "aborted"}, "Download failed: cut off before the end", "/d.txt", true},
 		{supervisor.Event{Name: "fs.rename", Path: "/a", TargetPath: "/b", Result: "some_error"}, "Rename failed: some error", "/a → /b", true},
 		{supervisor.Event{Name: "fs.download", Path: "/d.txt", Result: "ok"}, "Downloaded", "/d.txt", false},
 		{supervisor.Event{Name: "fs.rename", Path: "/a.tmp", TargetPath: "/a", FinalPath: "/a", Result: "ok"}, "Renamed", "/a.tmp → /a", false},
@@ -34,7 +38,8 @@ func TestDescribe(t *testing.T) {
 		{supervisor.Event{Name: "fs.denied", Op: "write", Path: "/docs/x", Reason: "read_only"}, "Refused to write: read only", "/docs/x", true},
 		{supervisor.Event{Name: "fs.denied", Op: "fs.remove", Path: "/photo.jpg", Reason: "permission_denied"}, "Refused to delete: permission denied", "/photo.jpg", true},
 		{supervisor.Event{Name: "fs.denied", Op: "chown", Path: "/x", Reason: "unsupported"}, "Refused (chown): unsupported", "/x", true},
-		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: mount unavailable", "Inbox", true},
+		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: the folder cannot be opened", "Inbox", true},
+		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "file exists (on_conflict=reject)"}, "Refused to upload: a file of this name exists", "/r.pdf", true},
 	} {
 		en := Describe(tc.e)
 		if en.What != tc.what || en.File != tc.file || en.Failed != tc.failed {

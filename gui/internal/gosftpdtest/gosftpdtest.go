@@ -76,10 +76,10 @@ func KeyPair(tb testing.TB) (file, pub string) {
 	return file, strings.TrimSpace(string(data))
 }
 
-// Session opens an OpenSSH sftp session as user with key, which stays
-// open until end is called: sftp reads its batch from a pipe that only
-// end closes.
-func Session(tb testing.TB, host string, port int, knownHosts, user, key string) (end func()) {
+// sftp is OpenSSH sftp, reading a batch of commands from its stdin, as
+// user with key on host and port. It checks the host key against the
+// knownHosts line.
+func sftp(tb testing.TB, host string, port int, knownHosts, user, key string, args ...string) *exec.Cmd {
 	tb.Helper()
 	if _, err := exec.LookPath("sftp"); err != nil {
 		tb.Skip("no OpenSSH sftp")
@@ -88,9 +88,18 @@ func Session(tb testing.TB, host string, port int, knownHosts, user, key string)
 	if err := os.WriteFile(known, []byte(knownHosts+"\n"), 0o600); err != nil {
 		tb.Fatal(err)
 	}
-	cmd := exec.CommandContext(context.Background(), "sftp", "-b", "-", "-i", key, "-P", strconv.Itoa(port),
+	args = append(args, "-b", "-", "-i", key, "-P", strconv.Itoa(port),
 		"-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+known,
 		"-o", "BatchMode=yes", "-o", "LogLevel=ERROR", user+"@"+host)
+	return exec.CommandContext(context.Background(), "sftp", args...)
+}
+
+// Session opens an OpenSSH sftp session as user with key, which stays
+// open until end is called: sftp reads its batch from a pipe that only
+// end closes.
+func Session(tb testing.TB, host string, port int, knownHosts, user, key string) (end func()) {
+	tb.Helper()
+	cmd := sftp(tb, host, port, knownHosts, user, key)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		tb.Fatal(err)
@@ -109,20 +118,30 @@ func Session(tb testing.TB, host string, port int, knownHosts, user, key string)
 	return end
 }
 
+// SlowUpload starts an upload to name that no test waits for: sftp sends
+// 10 MB at 100 kB a second. The test cuts it off; its end kills sftp.
+func SlowUpload(tb testing.TB, host string, port int, knownHosts, user, key, name string) {
+	tb.Helper()
+	file := filepath.Join(tb.TempDir(), "big")
+	if err := os.WriteFile(file, make([]byte, 10_000_000), 0o600); err != nil {
+		tb.Fatal(err)
+	}
+	cmd := sftp(tb, host, port, knownHosts, user, key, "-l", "800")
+	cmd.Stdin = strings.NewReader("put " + file + " " + name + "\n")
+	if err := cmd.Start(); err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+}
+
 // SFTP runs the batch commands with OpenSSH sftp as user with key, on
 // host and port, checking the host key against the knownHosts line.
 func SFTP(tb testing.TB, host string, port int, knownHosts, user, key, batch string) string {
 	tb.Helper()
-	if _, err := exec.LookPath("sftp"); err != nil {
-		tb.Skip("no OpenSSH sftp")
-	}
-	known := filepath.Join(tb.TempDir(), "known_hosts")
-	if err := os.WriteFile(known, []byte(knownHosts+"\n"), 0o600); err != nil {
-		tb.Fatal(err)
-	}
-	cmd := exec.CommandContext(context.Background(), "sftp", "-b", "-", "-i", key, "-P", strconv.Itoa(port),
-		"-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+known,
-		"-o", "BatchMode=yes", "-o", "LogLevel=ERROR", user+"@"+host)
+	cmd := sftp(tb, host, port, knownHosts, user, key)
 	cmd.Stdin = strings.NewReader(batch)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
