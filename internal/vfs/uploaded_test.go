@@ -132,7 +132,7 @@ func TestUploadedNotForPartialFiles(t *testing.T) {
 // the rename after it is allowed under the upload preset and marked.
 func TestUploadedAfterResume(t *testing.T) {
 	t.Parallel()
-	s, _, inbox := partner(t, DefaultMountOptions())
+	s, _, inbox := partner(t, anyFile())
 	h, err := s.OpenWrite("/g.part", put)
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +375,7 @@ func TestUploadedEmptyResumes(t *testing.T) {
 // A resume of another user's file is not fresh: it fires no hook.
 func TestResumeOfOthersFileIsNotFresh(t *testing.T) {
 	t.Parallel()
-	s, tbl, _ := partner(t, DefaultMountOptions())
+	s, tbl, _ := partner(t, anyFile())
 	bob := session(t, tbl, "bob", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
 	if _, err := upload(t, bob, "/payroll.csv", put, "bob"); err != nil {
 		t.Fatal(err)
@@ -574,7 +574,7 @@ func TestUploadedEmptyOverwriteOfOwnFile(t *testing.T) {
 // While another user's upload has the file open, a rename is not marked.
 func TestUploadedNotWhileAnotherUploadIsOpen(t *testing.T) {
 	t.Parallel()
-	s, tbl, _ := partner(t, DefaultMountOptions())
+	s, tbl, _ := partner(t, anyFile())
 	bob := session(t, tbl, "bob", []Grant{{Mount: "inbox", Perm: mustPerm(t, "upload")}})
 	if _, err := upload(t, s, "/x.filepart", put, "data"); err != nil {
 		t.Fatal(err)

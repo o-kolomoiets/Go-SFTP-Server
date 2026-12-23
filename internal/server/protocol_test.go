@@ -54,6 +54,51 @@ func TestResumeThroughClient(t *testing.T) {
 	}
 }
 
+// An upload whose connection broke is continued by its user alone, from a
+// new connection; another user gets PERMISSION_DENIED and the reason.
+func TestResumeOwnThroughClient(t *testing.T) {
+	e := start(t, vfs.ConflictRename, false)
+	conn, err := e.dial(t, e.userKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Create("/part.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("first half, ")); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	waitFor(t, func() bool { return strings.Contains(e.auditLog.String(), `"result":"aborted"`) })
+
+	for _, flags := range []int{os.O_WRONLY | os.O_CREATE | os.O_APPEND, os.O_WRONLY} {
+		if _, err := e.sftpAs(t, "bob").OpenFile("/part.bin", flags); statusCode(err) != 3 {
+			t.Errorf("another user resumes with flags %#x: %v", flags, err)
+		}
+	}
+	waitFor(t, func() bool {
+		return strings.Count(e.auditLog.String(), `"op":"fs.upload","path":"/part.bin","reason":"only your own unfinished uploads can be resumed"`) == 2
+	})
+	f, err = e.sftp(t).OpenFile("/part.bin", os.O_WRONLY|os.O_CREATE|os.O_APPEND)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("second half"), 12); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(e.share, "part.bin")); got != "first half, second half" {
+		t.Errorf("resumed file = %q", got)
+	}
+}
+
 // paramiko put(confirm=True) stats the target after the upload; with the
 // rename policy the copy must answer.
 func TestStatRedirectThroughClient(t *testing.T) {

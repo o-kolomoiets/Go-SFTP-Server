@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,15 +79,26 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	f := &fakeGitHub{t: t, dir: t.TempDir(), bin: t.TempDir()}
 	f.repo = filepath.Join(f.dir, "repo")
 	wrapper := "#!/bin/sh\nexec '" + exe + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(f.bin, "gh"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeCommand(t, filepath.Join(f.bin, "gh"), wrapper)
 	f.git("init", "-q", "-b", "main", f.repo)
 	for i := range 2 {
 		f.git("-C", f.repo, "commit", "-q", "--allow-empty", "-m", "commit "+strconv.Itoa(i))
 		f.commits = append(f.commits, strings.TrimSpace(f.git("-C", f.repo, "rev-parse", "HEAD")))
 	}
 	return f
+}
+
+// writeCommand writes a script that a test runs. A process started while
+// the file is open for writing holds it open too, for a moment, and running
+// it fails then with "text file busy"; so no test may start one meanwhile.
+func writeCommand(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // git runs git with a fixed identity and no configuration of the user's.

@@ -74,10 +74,11 @@ are `fs.rename`, and `path` is the temporary name. The file is always
 
 No hook fires for a rename that is not marked:
 
-- the rename, or a resume before it, comes more than an hour after the
-  uploader last changed the file, or after gosftpd restarted (what each
-  user uploaded is kept in memory); for a user with the `upload` preset
-  such a rename is refused;
+- the rename comes more than an hour after the uploader last changed the
+  file, or after gosftpd restarted: what each user uploaded is kept in
+  memory. For a user with the `upload` preset such a rename is refused.
+  An unfinished upload that its user continues later counts as uploaded
+  then;
 - another user renames the file;
 - an upload to the same name started again in between (a retry gives up
   what is there);
@@ -90,11 +91,11 @@ Some uploads fire no hook at all, also under their own name:
 - an upload that opened an existing file without truncating it (a resume,
   or a WinSCP-style overwrite in place under `on_conflict = "overwrite"`)
   and changed nothing;
-- an append-only resume of a file that is not the uploader's: another
-  user's file, or the uploader's own more than an hour after they last
-  changed it or after gosftpd restarted. Append-only resume needs only the
-  `write` permission, so in a shared mount anyone could otherwise make a
-  hook act on someone else's file;
+- a resume that appends to a file that is not the uploader's: another
+  user's, or a finished one of their own more than an hour after they last
+  changed it or after gosftpd restarted. With `resume = "append-only"` that
+  needs only the `write` permission, so in a shared mount anyone could
+  otherwise make a hook act on someone else's file;
 - an upload whose result is not `ok`: a write refused (`max_file_size`,
   `min_free_space`, the append-only guard) or failed in the file system (a
   full disk).

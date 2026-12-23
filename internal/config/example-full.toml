@@ -57,7 +57,7 @@ flatten = true                          # a user's only mount is served as /
 setstat_mode = "times"                  # times | ignore | deny
 umask = "0027"                          # octal string: files 0640, directories 0750
 require_mountpoint = false              # true: refuse to start unless the path is a mount point
-resume = "append-only"                  # append-only | off: continue uploads, never change existing bytes
+resume = "own"                          # own | append-only | off: append to one's own unfinished uploads, any file, none
 stat_redirect = true                    # after a renamed upload, STAT of the requested name shows the copy
 symlinks = "inside-only"                # inside-only | deny: follow existing links that stay in the mount
 max_file_size = "0"                     # "0" = no limit; e.g. "10GiB"

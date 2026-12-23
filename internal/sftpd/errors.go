@@ -61,6 +61,8 @@ var statusMap = []struct {
 	{vfs.ErrTooLarge, sftp.ErrSSHFxFailure, "file too large (max_file_size)", "denied"},
 	{vfs.ErrNoSpace, sftp.ErrSSHFxFailure, "not enough free space on the server", "denied"},
 	{vfs.ErrResumeDisabled, sftp.ErrSSHFxFailure, "resume is disabled", "denied"},
+	{vfs.ErrNotOwnUpload, sftp.ErrSSHFxPermissionDenied, "only your own unfinished uploads can be resumed", "denied"},
+	{vfs.ErrCutBack, sftp.ErrSSHFxFailure, "the end of this unfinished upload was damaged and is cut off now; resume it again", "denied"},
 	{vfs.ErrIsDir, sftp.ErrSSHFxFailure, "is a directory", "error"},
 	{vfs.ErrNotDir, sftp.ErrSSHFxFailure, "not a directory", "error"},
 	{vfs.ErrNotEmpty, sftp.ErrSSHFxFailure, "directory not empty", "error"},

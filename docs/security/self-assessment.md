@@ -57,7 +57,7 @@ file named.
 | Crypto policy without SHA-1, CBC and DSA | Met ([§7.6](../../ROADMAP.md#76-crypto-policy)) | `internal/server/crypto.go` | `TestCryptoPolicies`, `TestCryptoPoliciesMatchRoadmap`, `TestServerSigAlgs`, `TestPublicKeyAuthAlgorithms`, CI job `ssh-audit` |
 | Host key 0600, refused if more open | Met | `internal/hostkey/hostkey.go` | `TestLoadRejectsOpenPermissions` |
 | RSA signs only with SHA-2 | Met. Host, user and CA keys need 2048 bits (host keys: **fixed**, they had no minimum) | `internal/hostkey/hostkey.go` | `TestLoadRSAUsesSHA2`, `TestLoadRefusesSmallRSA`, `TestHostKeyProofRSAAlgorithm` |
-| The conflict policy covers OPEN | Met. Opens that continue a file follow `resume` instead (D6) | `internal/vfs/write.go` | `TestConflictRename`, `TestConflictReject`, `TestConflictOverwrite`, `TestAtomicConflictAtPublish` |
+| The conflict policy covers OPEN | Met. Opens that continue a file follow `resume` instead: only the user's own unfinished upload ([ADR 0015](../adr/0015-resume-own-uploads.md)) | `internal/vfs/write.go`, `internal/vfs/unfinished.go` | `TestConflictRename`, `TestConflictReject`, `TestConflictOverwrite`, `TestAtomicConflictAtPublish`, `TestResumeOwn` |
 | … RENAME | Met differently: the classic RENAME never replaces a file, whatever the policy | `internal/vfs/session.go` | `TestRename` |
 | … `posix-rename@openssh.com` | Met | `internal/vfs/session.go` | `TestPosixRenameOverwrite`, `TestVersionMove` |
 | EXCL always wins over the policy | Met, **fixed**: with `atomic_uploads`, a name taken while the upload was written went through the policy at close (`overwrite` replaced the other file) | `internal/vfs/write.go`, `internal/vfs/publish.go` | `TestExcl`, `TestAtomicExclAtPublish` |
@@ -175,6 +175,11 @@ Fixed since, in M6:
    release's identity. From v0.6.0 the release signs it as it signs
    `checksums.txt`, as `digests.txt.sigstore.json`, and the documented
    verification checks it.
+8. **A resume could append to another user's file** in a shared mount, also
+   under `on_conflict = "reject"` (low, was documented as D6). By default
+   users now continue only their own unfinished uploads
+   ([ADR 0015](../adr/0015-resume-own-uploads.md)); `resume =
+   "append-only"` keeps the old behaviour for mounts that need it.
 
 Kept as they are, and documented:
 
@@ -188,10 +193,7 @@ Kept as they are, and documented:
 
 Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
 
-1. **A resume can append to another user's file** in a shared mount, also
-   under `on_conflict = "reject"` (low, documented as D6): `resume = "off"`
-   prevents it.
-2. **A panic in an SFTP session ends the process** (backlog item 16): only
+1. **A panic in an SFTP session ends the process** (backlog item 16): only
    a connection's own goroutine recovers.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its

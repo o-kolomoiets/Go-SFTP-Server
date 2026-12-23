@@ -109,7 +109,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       # The tag as the version, as GoReleaser takes it
       # (GORELEASER_CURRENT_TAG): the gosftpd in each package is dist's.
       - name: make gui-packages, and the SBOMs
@@ -167,7 +167,7 @@ jobs:
       - id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       - name: Xcode 26
         run: .github/scripts/xcode.sh
       # The tag as the version, as for the Linux packages.
@@ -336,16 +336,16 @@ jobs:
           if [ "$files" != "$FILES_SHA256" ]; then echo "::error::the GUI files differ from those gui-check checked"; exit 1; fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.7
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.55.0
+          syft-version: v1.58.0
       # BuildKit pinned by digest: the default builder image is a floating
       # tag, and this container builds and pushes the image that is signed.
       # No QEMU: the Dockerfile has no RUN.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -357,7 +357,7 @@ jobs:
       # (git.prerelease_suffix already ranks a final above its rc).
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: v2.19.0
+          version: v2.20.7
           args: release --clean --skip=before --release-notes ${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

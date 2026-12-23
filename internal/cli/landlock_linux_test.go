@@ -125,6 +125,20 @@ output = "../log/audit.jsonl"
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// An upload that breaks off is marked as its user's (ADR 0015).
+	broken := sftpClient(t, sb.addr, "alice", alice)
+	if f, err = broken.Create("/rename/cut.bin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("piece")); err != nil {
+		t.Fatal(err)
+	}
+	broken.conn.Close()
+	waitUntil(t, "the broken upload in the audit log", func() bool { return strings.Contains(audit(), `"result":"aborted"`) })
+	mark := make([]byte, 100)
+	if n, err := unix.Getxattr(filepath.Join(srv("rename"), "cut.bin"), "user.gosftpd.unfinished", mark); err != nil || string(mark[:max(n, 0)]) != "5 alice" {
+		t.Errorf("the mark of the broken upload = %q, %v", mark[:max(n, 0)], err)
+	}
 	for _, step := range []error{
 		c.Mkdir("/rename/sub"),
 		c.Rename("/rename/a.txt", "/rename/sub/a.txt"),

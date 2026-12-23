@@ -44,6 +44,8 @@ func TestDescribe(t *testing.T) {
 		{supervisor.Event{Name: "fs.denied", Op: "chown", Path: "/x", Reason: "unsupported"}, "Refused (chown): unsupported", "/x", true},
 		{supervisor.Event{Name: "fs.denied", Reason: "mount_unavailable", Mount: "Inbox"}, "Refused: the folder cannot be opened", "", true},
 		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "file exists (on_conflict=reject)"}, "Refused to upload: a file of this name exists", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "only your own unfinished uploads can be resumed"}, "Refused to upload: they can add to the end of their own unfinished uploads only", "/r.pdf", true},
+		{supervisor.Event{Name: "fs.denied", Op: "fs.upload", Path: "/r.pdf", Reason: "the end of this unfinished upload was damaged and is cut off now; resume it again"}, "Refused to upload: a crash had damaged the end of this unfinished upload; it is cut off now, and they can continue it", "/r.pdf", true},
 		{supervisor.Event{Name: "auth.failure", RemoteAddr: "192.0.2.7:4022", Attempts: 3}, "Could not sign in: wrong password or key", "from 192.0.2.7", true},
 		{supervisor.Event{Name: "auth.failure", RemoteAddr: "[2001:db8::7]:4022", Reason: "disabled", Attempts: 1, Times: 12}, "Could not sign in: they are disabled (12 times)", "from 2001:db8::7", true},
 		{supervisor.Event{Name: "auth.failure", RemoteAddr: "192.0.2.7:4022", Reason: "some_new_one", Attempts: 1}, "Could not sign in: some new one", "from 192.0.2.7", true},

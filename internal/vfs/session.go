@@ -646,6 +646,7 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 		if err != nil {
 			return Moved{}, err
 		}
+		s.passOver(sv, drel)
 		// rclone checks the size of the target after a move and deletes
 		// "a failed copy" at the requested name: that would be the original.
 		if sv.opts().StatRedirect {

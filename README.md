@@ -219,6 +219,9 @@ the v0.5.0 release, except where it says v0.6.0. A client can't:
   overwrite, all but the newest 10.
 - **Rewrite bytes that already arrived.** Resuming works (OpenSSH `reput`,
   paramiko append mode), but only by appending: existing data is immutable.
+  From v0.6.0, people can resume only their own unfinished uploads, not
+  append to someone else's file. (That needs a configuration file: with
+  `serve --dir`, every key works under any name.)
 - **Read or delete the inbox,** if you give it the `upload` preset: list,
   write and mkdir, nothing else. Uploaders may still rename and set times on
   files they created in the last hour, so tools that upload under a temporary

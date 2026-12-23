@@ -66,13 +66,18 @@ func ParseSetstatMode(s string) (SetstatMode, error) {
 	}
 }
 
-// ResumeMode decides whether uploads may continue an existing file.
+// ResumeMode decides which existing files an upload may continue. In every
+// mode it may only append: never change the bytes that were there when it
+// opened the file.
 type ResumeMode string
 
 // Resume modes.
 const (
-	// ResumeAppendOnly lets a client append to an existing file but never
-	// change the bytes that were there when it opened the file.
+	// ResumeOwn lets users continue their own unfinished uploads (see
+	// unfinished.go), and those with the overwrite permission any file
+	// under on_conflict = "overwrite", which they could replace as well.
+	ResumeOwn ResumeMode = "own"
+	// ResumeAppendOnly lets users append to every file they may write.
 	ResumeAppendOnly ResumeMode = "append-only"
 	ResumeOff        ResumeMode = "off"
 )
@@ -80,10 +85,10 @@ const (
 // ParseResumeMode validates a resume mode.
 func ParseResumeMode(s string) (ResumeMode, error) {
 	switch m := ResumeMode(s); m {
-	case ResumeAppendOnly, ResumeOff:
+	case ResumeOwn, ResumeAppendOnly, ResumeOff:
 		return m, nil
 	default:
-		return "", fmt.Errorf("unknown resume mode %q (want append-only or off)", s)
+		return "", fmt.Errorf("unknown resume mode %q (want own, append-only or off)", s)
 	}
 }
 
@@ -196,7 +201,7 @@ func DefaultMountOptions() MountOptions {
 		CompoundExts:      slices.Clone(DefaultCompoundExtensions),
 		SetstatMode:       SetstatTimes,
 		Umask:             DefaultUmask,
-		Resume:            ResumeAppendOnly,
+		Resume:            ResumeOwn,
 		StatRedirect:      true,
 		Symlinks:          SymlinksInsideOnly,
 		MinFreeSpace:      DefaultMinFreeSpace,

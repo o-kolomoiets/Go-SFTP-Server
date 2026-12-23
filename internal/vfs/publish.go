@@ -89,6 +89,7 @@ func (s *Session) tempHandle(v *view, target string) (*WriteHandle, error) {
 		return nil, err
 	}
 	h.target = target
+	h.markDue.Store(markNever) // the file has no name to continue it by
 	return h, nil
 }
 
@@ -139,8 +140,11 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	}
 	// Not the name's Lstat: another rename may have put a file there.
 	h.info = info
-	if h.rel != h.target && v.opts().StatRedirect {
-		s.setRedirect(v, h.target, h.rel, nil)
+	if h.rel != h.target {
+		s.passOver(v, h.target) // it may have come while the upload ran
+		if v.opts().StatRedirect {
+			s.setRedirect(v, h.target, h.rel, nil)
+		}
 	}
 	h.virtual = s.virtual(v, h.rel)
 	s.unregister(h, false)

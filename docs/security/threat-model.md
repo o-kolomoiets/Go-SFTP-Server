@@ -82,7 +82,7 @@ trusted.
 | Tampering | Leaving a mount through `..`, absolute paths, symlinks (N3) | One `resolve` for every path; `os.Root` per mount; links cannot be created | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzRequestServer`, interop |
 | Tampering | Swapping a `{user}` home or a mount for a symlink or another mount (N4) | Parent `os.Root`, `Lstat` and `os.SameFile` for homes; `require_mountpoint` | vfs tests |
 | Tampering | A client writing a file gosftpd trusts (a key, an included user file, the configuration, the audit log), which a reload would apply (N3) | `CheckFS` refuses trusted files inside writable mounts, including those that connections of an earlier configuration still use, and host keys and configuration files inside any mount, at start and on reload; symlinks and Linux bind mounts are followed | config tests |
-| Tampering | Overwriting other people's data (N3) | Conflict policy (`rename` by default), `overwrite` permission, append-only resume, one writer per file | vfs tests, interop |
+| Tampering | Overwriting other people's data (N3) | Conflict policy (`rename` by default), `overwrite` permission, a resume only appends and only to the user's own unfinished upload (`resume = "own"`), one writer per file | vfs tests, interop |
 | Tampering | Destroying versions under `on_conflict = "version"` (N3) | `.versions` read-only for clients, also on case-insensitive filesystems; count-based pruning only for users who may delete or overwrite | vfs tests |
 | Tampering | A crafted packet stream corrupting server state (N3) | `pkg/sftp` request server behind `sftpd.Gate`, which keeps OPEN and CLOSE apart from requests with a handle (data races in `pkg/sftp` v1.13) | `FuzzRequestServer` with the race detector (seeds on every test run, fuzzing in CI and nightly), gate tests, `TestRequestsAfterClose` |
 | Repudiation | "I did not upload that" | Audit log with `user`, `key_fp`, `session_id`, `path`, `final_path`, `version_path` | audit schema test |
@@ -106,7 +106,7 @@ trusted.
 | Elevation of privilege | Running a hook program a client or a local user can change (N3, N4) | argv files refused inside any mount; owner root or gosftpd's user and not writable by group or others, checked at start, on reload and before each run | config and hooks tests |
 | Tampering | An exec hook acting on another file than the event's: a symlink or another file swapped in before it runs (N4), a symlink renamed by a client | The file's identity is recorded with the operation and checked (`os.SameFile`, same type, a regular file or directory) just before the run; the race after the check is a documented limit | hooks and vfs tests |
 | Spoofing | A forged or replayed webhook delivery (N2) | HMAC-SHA256 over delivery ID, timestamp and body; receivers refuse old timestamps and repeated IDs (docs/hooks.md); TLS with the system roots, no redirects | golden test vector, cli test with a verifying receiver |
-| Spoofing | Making hooks act on another user's file as one's own upload (N3) | An append-only resume of a file that is not the user's, or an upload in place that changed nothing, fires no hook; the rename mark needs the user's own upload closed ok | vfs tests |
+| Spoofing | Making hooks act on another user's file as one's own upload (N3) | Appending to a file that is not the user's (`resume = "append-only"`), or an upload in place that changed nothing, fires no hook; the rename mark needs the user's own upload closed ok | vfs tests |
 | Information disclosure | A webhook token in the URL leaking into logs | Failures log `scheme://host` and the unwrapped cause, never the URL; response bodies are not logged | hooks test with a token URL |
 | Denial of service | Flooding hooks with events, or a hook that hangs (N3) | A bounded queue per hook (events and 64 MiB), enqueueing never blocks a request; exec timeout kills the process group; webhook attempt timeouts and at most 5 attempts; shutdown bounded | hooks tests under synctest |
 | Information disclosure | Plain-text passwords of atmoz user specs read from `docker inspect`, the process's command line or environment, or a log (N6) | A warning for each one at start, with its source and position; hashed with argon2id at start, only the hash kept; no error or warning about a spec shows its password, hash or text, and a spec where a command is expected is reported by its position; `:e` hashes and keys as the documented way out (ADR 0012) | `FuzzAtmozSpec` (CI and nightly), cli tests that no password reaches stderr |
@@ -145,8 +145,8 @@ trusted.
 - A panic in an SFTP session ends the process, and with it everyone's
   connections: only a connection's own goroutine recovers from one. The
   packaged unit does not restart it (exit status 2).
-- Whoever may upload to a shared mount can append to another person's file
-  there, unless `resume = "off"`.
+- With `resume = "append-only"`, whoever may upload to a shared mount can
+  append to another person's file there. The default, `own`, refuses it.
 - There is no quota per user: one user who may upload can fill the file
   system down to `min_free_space`, and `max_file_size` has no default.
 - Mixed password hash kinds or costs can reveal which users exist to an

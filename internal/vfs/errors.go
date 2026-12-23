@@ -17,16 +17,20 @@ var (
 	ErrExists         = errors.New("file already exists")
 	ErrConflict       = errors.New("file exists and on_conflict=reject")
 	ErrResumeDisabled = errors.New("resume is disabled")
-	ErrImmutable      = errors.New("existing data is immutable")
-	ErrBusy           = errors.New("file is being written by another upload")
-	ErrTooLarge       = errors.New("file too large (max_file_size)")
-	ErrNoSpace        = errors.New("not enough free space (min_free_space)")
-	ErrUnsupported    = errors.New("operation not supported")
-	ErrNotRegular     = errors.New("not a regular file")
-	ErrIsDir          = errors.New("is a directory")
-	ErrNotDir         = errors.New("not a directory")
-	ErrNotEmpty       = errors.New("directory not empty")
-	ErrInvalidPath    = errors.New("invalid path")
+	ErrNotOwnUpload   = errors.New("only your own unfinished uploads can be resumed")
+	// ErrCutBack: a crash left a gap near the end of the unfinished upload,
+	// which has been cut off; the client has to ask for the size again.
+	ErrCutBack     = errors.New("the end of this unfinished upload was damaged and is cut off now; resume it again")
+	ErrImmutable   = errors.New("existing data is immutable")
+	ErrBusy        = errors.New("file is being written by another upload")
+	ErrTooLarge    = errors.New("file too large (max_file_size)")
+	ErrNoSpace     = errors.New("not enough free space (min_free_space)")
+	ErrUnsupported = errors.New("operation not supported")
+	ErrNotRegular  = errors.New("not a regular file")
+	ErrIsDir       = errors.New("is a directory")
+	ErrNotDir      = errors.New("not a directory")
+	ErrNotEmpty    = errors.New("directory not empty")
+	ErrInvalidPath = errors.New("invalid path")
 
 	// ErrHomeNotDir: a user's home is not a real directory (for example a
 	// symlink planted in its place); the home mount is unavailable.
@@ -40,8 +44,9 @@ var (
 	// of the session, ignoring case (MountSpec.Display).
 	ErrNameClash = errors.New("the name differs only in case from that of mount")
 
-	// errWriteFailed: an atomic upload whose write failed is not published.
-	errWriteFailed = errors.New("a write of the upload failed; not published")
+	// errWriteFailed: an upload takes no more writes after one that failed,
+	// and an atomic one is not published.
+	errWriteFailed = errors.New("a write of the upload failed")
 )
 
 // osError classifies an error from os.Root into one of the VFS errors.

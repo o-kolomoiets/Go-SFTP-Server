@@ -33,7 +33,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    A stable version also needs its full documentation update merged
    ([docs-checklist.md](docs-checklist.md)); the first release candidate
    makes it due.
-4. Locally on the merged `main`, with GoReleaser v2.19.0 (the version
+4. Locally on the merged `main`, with GoReleaser v2.20.7 (the version
    `release.yml` names), syft and a Docker daemon with buildx:
 
    ```sh
@@ -57,7 +57,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    | syft | `syft-version:` in `release.yml` and `ci.yml` |
    | BuildKit | `image=moby/buildkit:VERSION@sha256:DIGEST` in the `driver-opts:` of `release.yml` and `ci.yml` |
    | SBOM scanner | `generator=docker.io/docker/buildkit-syft-scanner:VERSION@sha256:DIGEST` in the `flags` of `dockers_v2` in `.goreleaser.yaml`, and its copy in ADR 0012 |
-   | The GUI's Linux packages | `packaging/gui/build.sh` (ADR 0013): the build images `library/debian`, `library/fedora` and `rockylinux/rockylinux` by digest; `DEBIAN_SNAPSHOT` `20261119T000000Z` and `DEBIAN_QT` `6.4.2+dfsg-10` (Debian 12's Qt as of that snapshot); `FEDORA_RELEASE` `44` and its Qt, `FEDORA_QT` `6.10.2-2.fc44`; `ROCKY_RELEASE` `9.8` and, until Rocky 9.9 ships, its toolchain: `EL9_GCC` `11.5.0-14.el9`, `EL9_BINUTILS` `2.35.2-72.el9`, `EL9_KERNEL_HEADERS` `5.14.0-687.10.1.el9_8.0.1`; `EPEL_QT` `6.10.3-1.el9` with the digests of its four rpms in `EPEL_QT_SHA256`; `NFPM` `v2.48.0` |
+   | The GUI's Linux packages | `packaging/gui/build.sh` (ADR 0013): the build images `library/debian`, `library/fedora` and `rockylinux/rockylinux` by digest; `DEBIAN_SNAPSHOT` `20261119T000000Z` and `DEBIAN_QT` `6.4.2+dfsg-10` (Debian 12's Qt as of that snapshot); `FEDORA_RELEASE` `44` and its Qt, `FEDORA_QT` `6.10.2-2.fc44`; `ROCKY_RELEASE` `9.8` (Rocky 9.9 shipped in November 2026, but the vault, which keeps old releases, has no copy of it yet) and its toolchain: `EL9_GCC` `11.5.0-14.el9`, `EL9_BINUTILS` `2.35.2-72.el9`, `EL9_KERNEL_HEADERS` `5.14.0-687.10.1.el9_8.0.1`; `EPEL_QT` `6.10.3-1.el9` with the digests of its four rpms in `EPEL_QT_SHA256`; `NFPM` `v2.49.2` |
    | The GUI's macOS app | `packaging/gui/macos/build.sh` (ADR 0013): Qt's prebuilt universal qtbase from Qt's online repository, `QT_VERSION` `6.12.1` and `QT_BUILD` `202611180803`, checked against Qt's SHA-1 (`QT_SHA1`) and pinned by `QT_SHA256`, and qtbase's source release of the same version, which the release attaches, pinned by `QT_SRC_SHA256`. Follow Qt's current minor, which may raise the minimum macOS (14.4 for 6.12), and Qt's security advisories by hand |
 
    Update one in a pull request of its own, with `goreleaser-check` green,

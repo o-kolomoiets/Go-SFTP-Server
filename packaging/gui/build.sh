@@ -42,9 +42,9 @@ FEDORA_IMAGE=docker.io/library/fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f
 FEDORA_RELEASE=44 # its release repository, which never changes (in the archive after its end of life): Qt 6.10.2-2.fc44
 FEDORA_QT=6.10.2-2.fc44
 EL9_IMAGE=docker.io/rockylinux/rockylinux:9-ubi-init@sha256:535cbdf9607fba5db5678d368193661ef3012c35d06782fdb4ed0e27af4af0b4
-ROCKY_RELEASE=9.8 # the vault's copy of the minor release, which takes its updates until 9.9 ships:
-EL9_GCC=11.5.0-14.el9 # so the compiler, its C++ library and the linker are pinned (and glibc's headers to
-EL9_BINUTILS=2.35.2-72.el9 # the image's glibc); the vault keeps every build of the minor release
+ROCKY_RELEASE=9.8 # the vault's copy of the minor release; it has none of 9.9 yet, which shipped in 11/2026.
+EL9_GCC=11.5.0-14.el9 # A vault's current minor release takes updates, so the compiler, its C++ library and
+EL9_BINUTILS=2.35.2-72.el9 # the linker are pinned (and glibc's headers to the image's glibc); it keeps every build
 EL9_KERNEL_HEADERS=5.14.0-687.10.1.el9_8.0.1
 EPEL_QT=6.10.3-1.el9 # from Koji, by digest: EPEL keeps only its latest build
 EPEL_QT_SHA256="
@@ -53,7 +53,7 @@ e5af305e7ec8c551d0b72bba492f556ff467d2317b0e78181dfbea6f877cae87  qt6-qtbase-com
 d8f398aaae7b1914186f2f85c6322ac75efd58228fd26681c845ff18da601300  qt6-qtbase-devel-6.10.3-1.el9.x86_64.rpm
 a2f30b6ae5519583c0be43e58b9f62f8e5ab58f56b6da035fc798293bf1f1629  qt6-qtbase-gui-6.10.3-1.el9.x86_64.rpm
 "
-NFPM=v2.48.0
+NFPM=v2.49.2
 
 ref=${1:-HEAD}
 root=$(git rev-parse --show-toplevel)
