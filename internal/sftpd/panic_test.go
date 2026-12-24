@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -457,4 +458,35 @@ func TestTransfersAfterPanic(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakeFile is an open file that notes its end.
+type fakeFile struct{ err error }
+
+func (f *fakeFile) TransferError(err error) { f.err = err }
+func (f *fakeFile) Close() error            { f.err = errors.Join(f.err, os.ErrClosed); return nil }
+
+// What a session has open is closed once nothing uses it any more.
+func TestCloseAllWaits(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := brokenSession()
+		f := &fakeFile{}
+		h.keep(f)
+		if !h.begin() {
+			t.Fatal("a new session has ended")
+		}
+		h.finish()
+		go h.closeAll()
+		synctest.Wait()
+		if f.err != nil {
+			t.Errorf("the file is closed while an operation runs: %v", f.err)
+		}
+		h.running.Done()
+		synctest.Wait()
+		if !errors.Is(f.err, io.ErrUnexpectedEOF) || !errors.Is(f.err, os.ErrClosed) {
+			t.Errorf("the file is not closed as one that was broken off: %v", f.err)
+		}
+	})
 }

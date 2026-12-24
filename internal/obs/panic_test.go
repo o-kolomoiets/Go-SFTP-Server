@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -103,5 +104,24 @@ func TestStackLimit(t *testing.T) {
 	}
 	if want := []time.Duration{0, time.Minute, 2 * time.Minute}; !slices.Equal(got, want) {
 		t.Errorf("stacks logged after %s, want %s", got, want)
+	}
+}
+
+// A request to the admin listener that panics gets an answer, and the
+// listener goes on.
+func TestAdminPanic(t *testing.T) {
+	t.Parallel()
+
+	var log strings.Builder
+	m := NewMetrics("test")
+	h := NewAdmin(AdminOptions{Metrics: m, Log: slog.New(slog.NewTextHandler(&log, nil))}).Handler() // without the Health that /readyz asks
+	if w := request(t, h, http.MethodGet, "/readyz"); w.Code != http.StatusInternalServerError || w.Body.String() != "internal error\n" {
+		t.Errorf("a request that panics: %d %q, want 500", w.Code, w.Body.String())
+	}
+	if w := request(t, h, http.MethodGet, "/healthz"); w.Code != http.StatusOK {
+		t.Errorf("the next request: %d %q, want 200", w.Code, w.Body.String())
+	}
+	if n, _ := m.Value("gosftpd_panics_total"); n != 1 || strings.Count(log.String(), "internal error in the admin listener") != 1 {
+		t.Errorf("%v panics counted, want 1:\n%s", n, log.String())
 	}
 }

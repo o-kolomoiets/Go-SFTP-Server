@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -201,15 +200,19 @@ func TestGoroutinesContainPanics(t *testing.T) {
 // others that a goroutine ends.
 var harmless = regexp.MustCompile(`^(` + strings.Join([]string{
 	`var [^=]*`,
-	`\w+ := (func\(.*|errors\.New\("[^"]*"\))`,
+	`\w+ := (func\(.*\}|errors\.New\("[^"]*"\))`,
 	`defer func\(\) \{ \w+ <- [\w{} ]+ \}\(\)`,
 	`(defer )?(close\([\w.]+\)|stop\(\)|[\w.]+\.(Wait\(\)|Done\(\)|Add\(-1\)))`,
 }, "|") + `)$`)
 
-// contained reports whether no panic gets out of the function run: before
-// anything that could panic it defers Contain, or what recovers for the methods
-// of a session or for a look at a disk, or it does nothing but call such
-// functions.
+// recovers are the methods that recover when they are deferred, with the
+// number of their arguments: Contain, and what the methods of a session and the
+// looks at a disk have for it.
+var recovers = map[string]int{"Contain": 3, "guard": 3, "end": 4, "contain": 0}
+
+// contained reports whether no panic gets out of the function run: it defers
+// one of recovers before anything that could panic, or does nothing but call
+// such functions.
 func (s *source) contained(run ast.Expr, depth int) bool {
 	body := s.body(run)
 	if body == nil || depth > 3 {
@@ -222,7 +225,11 @@ func (s *source) contained(run ast.Expr, depth int) bool {
 		switch st := st.(type) {
 		case *ast.DeferStmt:
 			sel, ok := st.Call.Fun.(*ast.SelectorExpr)
-			return ok && slices.Contains([]string{"Contain", "contain", "guard", "end"}, sel.Sel.Name)
+			if !ok {
+				return false
+			}
+			args, ok := recovers[sel.Sel.Name]
+			return ok && len(st.Call.Args) == args
 		case *ast.ExprStmt:
 			if call, ok := st.X.(*ast.CallExpr); ok && s.contained(call.Fun, depth+1) {
 				continue

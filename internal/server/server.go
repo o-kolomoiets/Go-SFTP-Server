@@ -729,13 +729,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	s.metrics.Login(true)
 
 	proofs := announce(accepted, sconn, al, log)
-	go func() {
-		defer s.metrics.Contain(log, connPanicked, func() {
-			lc.close("error")
-			ssh.DiscardRequests(reqs) // which x/crypto waits for
-		})
-		proofs.serve(reqs)
-	}()
+	go s.serveRequests(lc, reqs, proofs)
 	act := &activity{}
 	act.touch(time.Now())
 	done := make(chan struct{})
@@ -974,6 +968,16 @@ func (ca *connAuth) reportBan(bans *auth.BanTable, banned netip.Prefix, ok bool)
 	src := banned.String()
 	ca.s.log.Warn("banning source after repeated login failures", "source", src, "duration", bans.Duration())
 	ca.al.Event("auth.ban", slog.String("source", src), slog.Int64("duration_ms", bans.Duration().Milliseconds()))
+}
+
+// serveRequests answers the requests of a connection that belong to none of
+// its channels.
+func (s *Server) serveRequests(lc *liveConn, reqs <-chan *ssh.Request, proofs *hostKeyProofs) {
+	defer s.metrics.Contain(lc.log, connPanicked, func() {
+		lc.close("error")
+		ssh.DiscardRequests(reqs) // x/crypto waits until they are taken
+	})
+	proofs.serve(reqs)
 }
 
 func (s *Server) serveChannels(sn *snapshot, lc *liveConn, chans <-chan ssh.NewChannel, user, connID string, act *activity, proofs *hostKeyProofs, al *audit.Logger) {

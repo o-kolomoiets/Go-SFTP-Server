@@ -10,12 +10,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -372,6 +374,21 @@ func TestPanicEndsOnlyItsConnection(t *testing.T) {
 			if n := e.panics(); n != rounds {
 				t.Errorf("%v panics counted, want %d:\n%s", n, rounds, e.log)
 			}
+			// Each connection that was accepted has one end, unless writing that
+			// is what panicked.
+			ends, result := rounds, "error"
+			switch event {
+			case "conn.close":
+				ends = 0
+			case "session.start", "session.end", "conn.reject":
+				result = "ok" // that of the connection, or of the one in the last place
+			}
+			events := e.trap.String()
+			all := regexp.MustCompile(`"event":"conn.close".*`).FindAllString(events, -1)
+			as := regexp.MustCompile(`"event":"conn.close".*"result":"`+result+`"`).FindAllString(events, -1)
+			if len(all) != ends || len(as) != ends {
+				t.Errorf("%d events conn.close, %d with the result %s, want %d:\n%s", len(all), len(as), result, ends, events)
+			}
 			for _, line := range regexp.MustCompile(`msg="internal error.*`).FindAllString(e.log.String(), -1) {
 				if named := strings.Contains(line, " user=alice "); named != (user != "") {
 					t.Errorf("the log names the user %q: %s", user, line)
@@ -421,6 +438,48 @@ func TestPanicInTheNetwork(t *testing.T) {
 	}
 }
 
+// spoiltConn is a connection that panics in its method at.
+type spoiltConn struct {
+	net.Conn
+	at string
+}
+
+func (c *spoiltConn) RemoteAddr() net.Addr {
+	if c.at == "RemoteAddr" {
+		panic("test")
+	}
+	return c.Conn.RemoteAddr()
+}
+
+func (c *spoiltConn) SetDeadline(t time.Time) error {
+	if c.at == "SetDeadline" {
+		panic("test")
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+// Nor does a panic before the handshake keep anything of the connection. The
+// log names it as soon as the server knows it.
+func TestPanicBeforeTheHandshake(t *testing.T) {
+	t.Parallel()
+
+	for at, named := range map[string]bool{"RemoteAddr": false, "SetDeadline": true} {
+		e := startTrap(t, func(*Config) {})
+		c, client := net.Pipe()
+		adm, _ := e.srv.limits.admit(netip.Prefix{})
+		e.srv.serveConn(&spoiltConn{c, at}, adm)
+		if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("%s: the connection is still open: %v", at, err)
+		}
+		if n := e.srv.limits.total; n != 0 || e.srv.openConns() != 0 {
+			t.Errorf("%s: %d places taken, %d connections", at, n, e.srv.openConns())
+		}
+		if log := e.log.String(); e.panics() != 1 || strings.Contains(log, " conn_id=") != named {
+			t.Errorf("%s: %v panics; the log names the connection: %v, want %v\n%s", at, e.panics(), !named, named, log)
+		}
+	}
+}
+
 // Each connection has goroutines of its own beside those of its sessions. A
 // panic in one ends the connection.
 func TestPanicBesideTheSessions(t *testing.T) {
@@ -439,6 +498,21 @@ func TestPanicBesideTheSessions(t *testing.T) {
 		if n := e.panics(); n != 2 {
 			t.Errorf("%v panics counted, want 2:\n%s", n, e.log)
 		}
+	})
+	t.Run("a keepalive", func(t *testing.T) {
+		t.Parallel()
+		e := startTrap(t, func(*Config) {})
+		synctest.Test(t, func(t *testing.T) {
+			// This connection panics when it is to send one.
+			lc := &liveConn{sconn: &ssh.ServerConn{Conn: &fakeConn{}}, log: e.cfg.Log}
+			done := make(chan struct{})
+			defer close(done)
+			go e.srv.watch(lc, &activity{}, 0, time.Second, done)
+			time.Sleep(1500 * time.Millisecond) // the next would come after 2 seconds
+			if r := lc.reason.Load(); r == nil || *r != "error" {
+				t.Errorf("the connection goes on, or ended for another reason: %v", r)
+			}
+		})
 	})
 	t.Run("the proofs of host keys", func(t *testing.T) {
 		t.Parallel()
@@ -492,9 +566,9 @@ func (c *fakeChannel) SendRequest(name string, _ bool, payload []byte) (bool, er
 	return false, nil
 }
 
-// Where the server takes a connection's channels and their requests, a panic
-// ends the connection or the session. What x/crypto still sends there is
-// taken: it would wait for that before it reads on.
+// Where the server takes a connection's channels and requests, a panic ends
+// the connection or the session. What x/crypto still sends there is taken: it
+// would wait for that before it reads on.
 func TestPanicInTheChannels(t *testing.T) {
 	t.Parallel()
 
@@ -509,6 +583,17 @@ func TestPanicInTheChannels(t *testing.T) {
 	e.srv.serveChannels(sn, lc, chans, "alice", "conn", &activity{}, &hostKeyProofs{}, e.al)
 	if !conn.closed.Load() || len(chans) > 0 {
 		t.Errorf("the connection: closed %v, and %d channels not taken", conn.closed.Load(), len(chans))
+	}
+
+	conn = &fakeConn{}
+	lc = &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
+	global := make(chan *ssh.Request, 2)
+	global <- nil
+	global <- &ssh.Request{Type: "keepalive@openssh.com"}
+	close(global)
+	e.srv.serveRequests(lc, global, &hostKeyProofs{})
+	if !conn.closed.Load() || len(global) > 0 {
+		t.Errorf("the connection: closed %v, and %d of its requests not taken", conn.closed.Load(), len(global))
 	}
 
 	in, client := io.Pipe()
@@ -530,8 +615,8 @@ func TestPanicInTheChannels(t *testing.T) {
 	if log := e.trap.String(); !regexp.MustCompile(`"event":"session.end",.*"exit_status":1`).MatchString(log) {
 		t.Errorf("the session's end is not in the audit log:\n%s", log)
 	}
-	if n := e.panics(); n != 2 {
-		t.Errorf("%v panics counted, want 2:\n%s", n, e.log)
+	if n := e.panics(); n != 3 {
+		t.Errorf("%v panics counted, want 3:\n%s", n, e.log)
 	}
 }
 

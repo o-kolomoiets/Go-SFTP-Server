@@ -40,9 +40,9 @@ type openFile interface {
 // Serve serves the session over rwc until the client ends it, or something
 // in it panics. Then it calls hangUp, once, to end the session for the
 // client; reads from rwc have to end after that. When Serve returns, no
-// request runs any more, what the session had open is closed, and all
-// requests are answered, unless a panic ended the session and the client did
-// not read the answers in time.
+// request runs any more, and what the session had open is closed. All requests
+// are answered then, unless the client sent what is no SFTP or is gone, or a
+// panic ended the session and the client did not read the answers in time.
 func (h *Handler) Serve(rwc io.ReadWriteCloser, hangUp func()) error {
 	h.gate, h.hangUp = h.Gate(rwc), hangUp
 	err := h.serve()
