@@ -1339,7 +1339,7 @@ func TestCheckFSClosedMount(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	for name, mode := range map[string]os.FileMode{"open": 0o700, "closed": 0, "homes": 0, "listed": 0o400} {
+	for name, mode := range map[string]os.FileMode{"open": 0o700, "closed": 0, "homes": 0, "listed": 0o400, "disk": 0} {
 		d := filepath.Join(dir, name)
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -1362,6 +1362,9 @@ create = true
 path = "{dir}/homes/{user}"
 [mounts.listed]
 path = "{dir}/listed"
+[mounts.disk]
+path = "{dir}/disk"
+require_mountpoint = true
 [users.alice]
 authorized_keys = ["`+pubKey(t)+`"]
 access = { open = "full" }
@@ -1383,7 +1386,11 @@ access = { open = "full" }
 	if strings.Contains(err.Error(), "mounts.open") {
 		t.Errorf("CheckFS reports the directory that opens:\n%v", err)
 	}
-	if _, unavailable, err := c.CheckFSReload(nil, nil); err != nil || len(unavailable) > 0 {
+	// Without its disk, only that is said: the directory below may be closed.
+	if e := err.Error(); !strings.Contains(e, "mounts.disk.require_mountpoint: ") || strings.Contains(e, "mounts.disk.path") {
+		t.Errorf("the disk that is not mounted:\n%v", err)
+	}
+	if _, unavailable, err := c.CheckFSReload(nil, nil); err != nil || !slices.Equal(unavailable, []string{"disk"}) {
 		t.Errorf("CheckFSReload: unavailable %q, %v", unavailable, err)
 	}
 }
