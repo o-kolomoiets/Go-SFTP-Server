@@ -51,13 +51,11 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	// Tab moves on to the next control, not from cell to cell.
 	w.actTable.SetTabKeyNavigation(false)
 	w.actTable.VerticalHeader().SetVisible(false)
-	w.actTable.HorizontalHeader().SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
+	w.actTable.HorizontalHeader().SetSectionResizeMode(qt.QHeaderView__Fixed)
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
-	// A long text ends in "…" (its tooltip has all of it) before it pushes
-	// the last column, the file, out of sight.
 	w.actTable.OnResizeEvent(func(super func(*qt.QResizeEvent), ev *qt.QResizeEvent) {
-		w.actTable.HorizontalHeader().SetMaximumSectionSize(max(ev.Size().Width()*2/5, 100))
 		super(ev)
+		w.fitActivity(ev.Size().Width())
 	})
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
@@ -175,13 +173,28 @@ func activityNote(shown int, s app.Snapshot, path string) string {
 	return strings.Join(note, " ")
 }
 
+// fitActivity gives the columns the width that their texts need, in a table
+// of this width, as long as the last one, the file, stays in sight. What
+// does not fit ends in "…", and its tooltip has all of it.
+func (w *Window) fitActivity(width int) {
+	const person, what, folder = 1, 2, 4
+	left := width - 140 // for the file
+	for i, needs := range w.actWidths {
+		if i == person || i == folder {
+			needs = min(needs, max(width/5, 60))
+		}
+		if i != what {
+			w.actTable.SetColumnWidth(i, needs)
+			left -= needs
+		}
+	}
+	if len(w.actWidths) > what {
+		w.actTable.SetColumnWidth(what, min(w.actWidths[what], max(left, 100)))
+	}
+}
+
 // fillActivity lists the entries in the table.
 func (w *Window) fillActivity(entries []app.Entry) {
-	// Columns that fit their contents are measured again after every cell
-	// that changes, over all the rows: seconds for a full table. So once,
-	// at the end.
-	header := w.actTable.HorizontalHeader()
-	header.SetSectionResizeMode(qt.QHeaderView__Fixed)
 	w.actTable.SetRowCount(len(entries))
 	now := time.Now()
 	for i, e := range entries {
@@ -192,7 +205,15 @@ func (w *Window) fillActivity(entries []app.Entry) {
 			w.actTable.SetItem(i, j, item)
 		}
 	}
-	header.SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
+	// The columns are measured here, once. QHeaderView__ResizeToContents
+	// would do it after every cell that changes, over all the rows: seconds
+	// for a full table.
+	w.actWidths = w.actWidths[:0]
+	for i := range len(activityColumns) - 1 {
+		w.actTable.ResizeColumnToContents(i)
+		w.actWidths = append(w.actWidths, w.actTable.ColumnWidth(i))
+	}
+	w.fitActivity(w.actTable.Viewport().Width())
 }
 
 // plainToolTip is a tooltip that shows text as it is. Qt takes a tooltip

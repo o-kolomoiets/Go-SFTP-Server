@@ -9,7 +9,7 @@ a team taking a partner's upload. It shares while its window is open. For a
 server that runs all the time, use the [server packages](install.md)
 instead.
 
-This page describes the app as it is from the release candidate v0.6.0-rc.3
+This page describes the app as it is from the release candidate v0.6.0-rc.4
 on; the window of v0.6.0-rc.2 looks different. To build it from the source,
 run `make gui`, then `bin/gosftpd-gui --gosftpd bin/gosftpd`
 ([development.md](development.md) says what that needs).

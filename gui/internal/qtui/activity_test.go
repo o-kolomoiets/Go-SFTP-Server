@@ -78,29 +78,40 @@ func TestSizeAndWhen(t *testing.T) {
 }
 
 // A long text does not push the file out of sight, in a window of the size
-// it opens with.
+// it opens with, and has all the room that the others leave.
 func TestActivityColumns(t *testing.T) {
 	w, _, _ := newWindow(t, Options{})
-	en := app.Entry{
-		Time: time.Now(), User: "anna.smith", Folder: "From clients", File: "/From clients/report.pdf",
-		What: "Refused to upload: they can add to the end of their own unfinished uploads only",
+	mainthread.Wait(w.poll.Stop)
+	renamed := "Uploaded under another name: /report.pdf existed"
+	long := strings.Repeat("Refused to upload: they can add to the end of their own unfinished uploads only. ", 2)
+	for _, tc := range []struct {
+		e     app.Entry
+		whole bool // all of What is in sight
+	}{
+		{app.Entry{User: "partner", Folder: "Inbox", What: renamed}, true},
+		{app.Entry{User: "partner", Folder: "Inbox", What: long}, false},
+		{app.Entry{User: "anna.smith", Folder: "From clients", What: long}, false},
+		{app.Entry{User: strings.Repeat("m", 32), Folder: strings.Repeat("M", 40), What: long}, false},
+	} {
+		tc.e.Time, tc.e.File = time.Now(), "/2026/report.pdf"
+		mainthread.Wait(func() {
+			w.snap = app.Snapshot{Entries: []app.Entry{tc.e}}
+			w.showActivity(true)
+		})
+		width := 0
+		waitFor(t, "the table", func() bool { width = w.actTable.Viewport().Width(); return w.actTable.IsVisible() && width > 500 })
+		mainthread.Wait(func() {
+			if x := w.actTable.ColumnViewportPosition(len(activityColumns) - 1); x+100 > width {
+				t.Errorf("%+v: the files begin at %d of %d", tc.e, x, width)
+			}
+			if got, needs := w.actTable.ColumnWidth(2), w.actWidths[2]; (got == needs) != tc.whole || got < 100 {
+				t.Errorf("%+v: What is %d wide and needs %d", tc.e, got, needs)
+			}
+			if got := w.actTable.Item(0, 2).ToolTip(); got != plainToolTip(tc.e.What) {
+				t.Errorf("the tooltip of what happened: %q", got)
+			}
+		})
 	}
-	mainthread.Wait(func() {
-		w.poll.Stop()
-		w.snap = app.Snapshot{Entries: []app.Entry{en}}
-		w.showActivity(true)
-	})
-	width := 0
-	waitFor(t, "the table", func() bool { width = w.actTable.Viewport().Width(); return w.actTable.IsVisible() && width > 500 })
-	mainthread.Wait(func() {
-		last := len(activityColumns) - 1
-		if x := w.actTable.ColumnViewportPosition(last); x+100 > width {
-			t.Errorf("the files begin at %d of %d", x, width)
-		}
-		if got := w.actTable.Item(0, 2).ToolTip(); got != plainToolTip(en.What) {
-			t.Errorf("the tooltip of the text that was cut: %q", got)
-		}
-	})
 }
 
 // Uploads appear in the activity, the filter narrows them, and Clear

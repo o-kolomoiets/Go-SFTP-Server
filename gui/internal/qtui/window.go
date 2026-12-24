@@ -87,6 +87,7 @@ type Window struct {
 	actFilter    *qt.QLineEdit
 	actClear     *qt.QPushButton
 	actTable     *qt.QTableWidget
+	actWidths    []int // what the texts of each column but the last need
 	actNote      *qt.QLabel
 	actWarnings  *qt.QPlainTextEdit
 	actWarnLabel *qt.QLabel
