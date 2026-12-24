@@ -142,7 +142,7 @@ of your own, or a script that runs `gosftpd init --force`.
   1 GiB transfer took 10–44% less CPU time, most of them about a fifth. The
   ballast takes no physical memory on Linux and macOS (on Windows it is
   committed memory) but counts in `go_memstats_heap_alloc_bytes` and
-  `go_memstats_sys_bytes`; a transfer took 7–10 MiB more memory. With `GOGC`
+  `go_memstats_sys_bytes`; a transfer took 4–11 MiB more memory. With `GOGC`
   set in the environment there is no ballast
   ([operations.md](docs/operations.md#memory-and-the-garbage-collector)).
 - Faster with many small files, lighter with large directories. Once a user

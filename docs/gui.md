@@ -168,8 +168,9 @@ files](#where-it-keeps-its-files) says which to delete.
    Ben Miller.
    - A **Password**: type one, or **Generate…** a strong one. The app shows a
      generated password only once, in a window of its own: **Copy password**,
-     then paste it into your message to them before you copy anything else.
-     The app does not refuse a weak password.
+     and send it before you copy anything else. Do not put it into the message
+     with the connection details: send it another way, such as by phone. The
+     app does not refuse a weak password.
    - Their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
      which they [make and send you](#a-key-instead-of-a-password). It is not
      a secret. Never accept a private key.
@@ -261,7 +262,8 @@ of it is there.) The person can go on in two ways:
   - replace the old file: the whole file takes the place of the piece. Not
     for people who may only upload, who cannot replace a file: they are
     refused until you delete the piece;
-  - replace it and keep a version: the same, and the piece goes to
+  - replace it and keep a version: the whole file takes the place of the
+    piece, also for people who may only upload, and the piece goes to
     `.versions`. When you had a file of that name, it is still there and
     there is no piece.
 
@@ -326,8 +328,8 @@ Once you have shared a folder, the window lists each person with what they
 may do. Every change is saved at once, also while not sharing:
 
 - **Access…** sets, folder by folder: no access, read (download), upload
-  (add new files), read and write (download, upload and rename), or full
-  (also delete). What an upload over an existing file does is the choice
+  (add new files and folders), read and write (download, upload and rename),
+  or full (also delete). What an upload over an existing file does is the choice
   under **Server**.
 
   Someone who may only upload can neither read, change nor delete what is
@@ -401,12 +403,12 @@ address they came from.
 - **The filter** finds a person, a folder, a file or what happened, or
   several of them: `anna report` finds what anna did with files that have
   "report" in their name.
-- **Clear activity** hides everything so far, also what the filter leaves
-  out. The activity log keeps every entry.
+- **Clear activity** hides everything so far, also the warnings and what the
+  filter leaves out. The activity log keeps every entry.
 
-gosftpd's **Warnings** stand below, with the time and how often each came:
-the common ones in plain words, such as an address that is blocked after
-failed logins, others as gosftpd wrote them.
+gosftpd's latest ten **Warnings** stand below, with the time and how often
+each came: the common ones in plain words, such as an address that is blocked
+after failed logins, others as gosftpd wrote them.
 
 ## Stop sharing
 

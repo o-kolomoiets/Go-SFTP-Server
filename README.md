@@ -670,9 +670,9 @@ repository. The Linux archives carry a systemd unit with its user and
 directories;
 [docs/install.md](https://github.com/o-kolomoiets/go-sftp-server/blob/v0.5.0/docs/install.md)
 installs it as a service, with the binary in `/usr/bin`. Any other process
-supervisor works too: on SIGTERM gosftpd gives running transfers 30 seconds
-to finish, a second signal stops it at once, and SIGHUP applies a changed
-configuration without dropping connections.
+supervisor works too: on SIGTERM gosftpd gives connected clients 30 seconds
+to finish, a second signal does not wait for them, and SIGHUP applies a
+changed configuration without dropping connections.
 
 ## Released and on its way
 

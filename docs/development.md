@@ -16,7 +16,7 @@ is in [architecture.md](architecture.md); how to propose a change is in
 - For some tests and scripts: OpenSSH's `sftp`, `scp` and `ssh-keygen`; jq;
   Docker with Compose (the container image, the packages and the
   benchmarks); Python 3.
-- For the desktop GUI: cgo and Qt 6's development files (`qt6-base-dev` on
+- For the desktop app: cgo and Qt 6's development files (`qt6-base-dev` on
   Debian and Ubuntu, `qt6-qtbase-devel` on Fedora); on macOS, Xcode 26.
   `make`, `make test` and `make lint` include `gui/`, so they need them too;
   `go test ./...` and `go build ./cmd/gosftpd` at the top do not.
@@ -26,10 +26,10 @@ is in [architecture.md](architecture.md); how to propose a change is in
 | Path | What is there |
 |---|---|
 | `cmd/`, `internal/` | gosftpd ([architecture.md](architecture.md)) |
-| `gui/` | The desktop GUI, a Go module of its own (ADR 0013) |
+| `gui/` | The desktop app, a Go module of its own (ADR 0013) |
 | `tools/` | The development tools' module |
 | `test/` | Tests beyond the unit tests: scripts that run real clients, containers and systemd, and Go tests of the documentation and the release scripts |
-| `packaging/` | The container image, the systemd unit, the package scripts, the GUI's packages and macOS app |
+| `packaging/` | The container image, the systemd unit, the package scripts, the desktop app's packages and `.dmg` |
 | `docs/` | The documentation and the [design decisions](adr/) |
 | `.github/` | The workflows and the scripts the release runs |
 | `ROADMAP.md`, `TASKS.md` | The plan, and the record of what was done |
@@ -50,8 +50,8 @@ is in [architecture.md](architecture.md); how to propose a change is in
 | `make interop` | Real clients against a fresh build ([below](#interop)) |
 | `make bench` | The benchmarks against OpenSSH ([benchmarks.md](benchmarks.md)) |
 | `make gui` | Builds `bin/gosftpd-gui`, to run as `bin/gosftpd-gui --gosftpd bin/gosftpd`; its first build takes minutes |
-| `make gui-packages` | The GUI's deb, rpm and Arch packages, built in containers as a release builds them; about half an hour cold |
-| `make gui-macos` | The GUI's macOS app in a `.dmg`, on macOS |
+| `make gui-packages` | The desktop app's deb, rpm and Arch packages, built in containers as a release builds them; about half an hour cold |
+| `make gui-macos` | The desktop app for macOS in a `.dmg`, on macOS |
 | `make clean` | Removes `bin/`, `dist/`, `out/` and `coverage/` |
 
 `make` alone runs `lint`, `test` and `build`.
@@ -127,10 +127,10 @@ failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 | `test/ssh-audit.sh` | The algorithms a server offers, with ssh-audit | CI, or locally with ssh-audit |
 | `test/docker/run.sh`, `test/docker/atmoz.sh` | The container image: the commands of [install.md](install.md), and atmoz/sftp's examples | CI; locally with the image loaded (never pulled), as a user who is not root with passwordless sudo |
 | `test/packages/run.sh` | The deb, rpm and Arch packages under systemd: install, reload, upgrade, removal | CI; it installs into the machine it runs on, so elsewhere only with `GOSFTPD_PACKAGES_TEST=1` on a throwaway machine, or through `test/packages/container.sh` in a privileged container. Both need the packages of a snapshot release |
-| `test/packages/gui-containers.sh` | The GUI's packages, each installed and started on a fresh system of its kind | CI's `gui-packages` job; locally with Docker, after `make gui-packages` |
+| `test/packages/gui-containers.sh` | The desktop app's packages, each installed and started on a fresh system of its kind | CI's `gui-packages` job; locally with Docker, after `make gui-packages` |
 | `test/systemd/run.sh` | The packaged unit under the host's systemd: Landlock, reloads, hooks, capabilities | CI; elsewhere only with `GOSFTPD_SYSTEMD_TEST=1` on a throwaway machine, since it changes the system |
 | `test/systemd/lint.sh` | The unit, the sysusers and tmpfiles files, and the units shown in `docs/`, without a running systemd | CI's `lint` job; locally with systemd's tools, as root or with sudo |
-| `test/gui/e2e.py` | The GUI on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
+| `test/gui/e2e.py` | The desktop app on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
 | `test/bench/run.sh` | The benchmarks | Locally, or the Bench workflow |
 
 The Go tests in `test/docs` check parts of the documentation against the
@@ -178,12 +178,12 @@ required check.
 | `docker` | The image on amd64 and arm64 (`test/docker`) |
 | `packages` | The packages (`test/packages`) |
 | `vuln` | govulncheck |
-| `gui` | The GUI's module: `go mod tidy`, `go vet`, golangci-lint, the tests, the end-to-end test, govulncheck |
-| `gui-changes` | Whether the four jobs below run: on `main`, and when a change touches the GUI, its packaging, `internal/version`, the Makefile, `ci.yml`, the GUI's release scripts, or a `go.mod` or `go.sum` of gosftpd or the tools |
-| `gui-packages-build` | The GUI's Linux packages, built twice from two checkouts |
+| `gui` | The desktop app's module: `go mod tidy`, `go vet`, golangci-lint, the tests, the end-to-end test, govulncheck |
+| `gui-changes` | Whether the four jobs below run: on `main`, and when a change touches the app, its package tests, its packaging, `internal/version`, the Makefile, `ci.yml`, the app's release scripts, or a `go.mod` or `go.sum` of gosftpd or the tools |
+| `gui-packages-build` | The desktop app's Linux packages, built twice from two checkouts |
 | `gui-packages` | The two builds give the same packages; each is installed on a fresh system of its kind |
 | `gui-macos` | The macOS app, built and checked |
-| `gui-release-checks` | The release's checks of the GUI's files, on this run's |
+| `gui-release-checks` | The release's checks of the app's files, on this run's |
 | `ci-ok` | That every job above passed or was skipped |
 
 On a busy day GitHub has no macOS runner for hours, and cancels each job that

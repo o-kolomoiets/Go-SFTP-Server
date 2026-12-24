@@ -91,7 +91,7 @@ a wrong configuration.
 | Signal | Effect |
 |---|---|
 | SIGHUP | Reloads the configuration and reopens the audit log file ([Reload](operations.md#reload)). The atmoz and ephemeral modes ignore it. |
-| SIGTERM, SIGINT | Stop: new connections are refused, those that have not logged in are closed, and the others may finish within `server.shutdown_timeout` ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)). A second one stops at once. |
+| SIGTERM, SIGINT | Stop: new connections are refused, those that have not logged in are closed, and the others may finish within `server.shutdown_timeout` ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)). A second one closes the open connections at once, ends the hooks and still writes `server.stop`; a third ends the process as it is. |
 
 ### Output for programs
 
@@ -145,13 +145,14 @@ A hook's program gets these variables and no others, as
 - for renames, `GOSFTPD_TARGET_PATH`.
 
 gosftpd also reads, as their usual meaning says:
-- `HOME`, and `XDG_CONFIG_HOME` on Linux: the user config directory, for
-  the configuration and the state directory;
+- `HOME`, and `XDG_CONFIG_HOME` on Linux and FreeBSD: the user config
+  directory, for the configuration and the state directory;
 - `USER`: the default user of `gosftpd init`;
 - `TMPDIR`: where `serve --ephemeral` makes its directory;
 - `GOGC`: when set and not empty, gosftpd allocates no heap ballast and
   leaves the garbage collector to it
   ([operations.md](operations.md#memory-and-the-garbage-collector));
+- `GOMEMLIMIT` and `GOTRACEBACK`, which Go itself reads;
 - `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and
   `SSL_CERT_DIR`: webhooks ([hooks.md](hooks.md#webhook));
 - on Windows, `AppData`, `PATHEXT` and `SystemRoot`.
@@ -272,9 +273,10 @@ Files:
 - during a rotation, `KEY.next` and `KEY.old`, each with its `.pub`;
 - host certificates, `KEY-cert.pub`, `KEY.next-cert.pub` and
   `KEY.old-cert.pub`;
-- `.KEY.tmp-*`, which an interrupted write can leave behind.
+- `.KEY*.tmp-*`, which an interrupted write can leave behind.
 
-Bans and stat redirects live in memory.
+Bans, stat redirects and the record of what each user uploaded in the last
+hour live in memory.
 [operations.md](operations.md#backups-and-restore) says what a backup
 needs. A version that adds a file to this directory or changes its layout
 migrates it at start and says so in the CHANGELOG.
@@ -307,6 +309,7 @@ The deb, rpm and Arch packages named `gosftpd` provide these
   `gosftpd.conf` under `/usr/lib`;
 - the system user and group `gosftpd`;
 - the configuration `/etc/gosftpd/config.toml` and `/etc/gosftpd/users.d/`;
+- in the deb, `/etc/needrestart/conf.d/gosftpd.conf`;
 - the state directory `/var/lib/gosftpd`, which systemd creates at the
   first start;
 - the audit log directory `/var/log/gosftpd`;
@@ -338,7 +341,7 @@ listed in `checksums.txt`.
 ## Not covered
 
 - **The Go packages.** All of them are under `internal/`.
-- **The desktop GUI,** `gosftpd-gui`: its window, its own settings file, and
+- **The desktop app,** `gosftpd-gui`: its window, its own settings file, and
   where it keeps the configuration and the activity log of what it shares.
 - **Text meant for people** (see [Output for programs](#output-for-programs)),
   performance and resource use.

@@ -9,7 +9,7 @@ init` writes a commented starting point.
 ```sh
 gosftpd config validate --check-fs   # lists the problems, exit code 2; repeat it until it says OK
 gosftpd config show                  # the effective configuration, defaults included
-gosftpd config show --json           # part of it as one JSON object, for scripts and the GUI
+gosftpd config show --json           # part of it as one JSON object, for scripts and the desktop app
 ```
 
 Unknown keys are an error, and keys are case-sensitive (`Path` is not
@@ -24,7 +24,11 @@ that read or change the configuration use the first of:
 2. `$GOSFTPD_CONFIG` (must exist if set);
 3. `./gosftpd.toml`;
 4. `/etc/gosftpd/config.toml` (not on Windows);
-5. `<user config dir>/gosftpd/config.toml` (`~/.config/gosftpd/` on Linux).
+5. `<user config dir>/gosftpd/config.toml`.
+
+The user config directory is `~/.config` on Linux and FreeBSD (or
+`$XDG_CONFIG_HOME`), `~/Library/Application Support` on macOS and `%AppData%`
+on Windows.
 
 A file that `--config` or `$GOSFTPD_CONFIG` names must exist and must not
 be a directory. The search takes the first path that exists and stops at
@@ -108,7 +112,7 @@ check follows symlinks and, on Linux, bind mounts.
 | `handshake_timeout` | `"30s"` | Time a client has to finish the SSH handshake and authentication (1s–10m). |
 | `idle_timeout` | `"15m"` | Close a connection that has moved no SFTP data for this long; `"0s"` turns it off (otherwise 1s–168h). |
 | `keepalive_interval` | `"30s"` | Send `keepalive@openssh.com` this often and close the connection after 3 unanswered ones; `"0s"` turns it off (otherwise 1s–1h). |
-| `shutdown_timeout` | `"30s"` | On SIGTERM/SIGINT, how long running transfers may finish before connections are closed (1s–1h). Whoever has not logged in yet is disconnected at once. Keep it below Docker's `stop_grace_period`; with hooks, at least 10 s below, since hooks get up to 5 s more after the drain (see [Hooks](hooks.md#shutdown)). Under systemd, gosftpd extends `TimeoutStopSec` to this + 10 s when it stops (`EXTEND_TIMEOUT_USEC`), also after a reload raised it. |
+| `shutdown_timeout` | `"30s"` | On SIGTERM/SIGINT, how long gosftpd waits for connected clients, also idle ones, before it closes their connections (1s–1h). Whoever has not logged in yet is disconnected at once. Keep it below Docker's `stop_grace_period`; with hooks, at least 10 s below, since hooks get up to 5 s more after the drain (see [Hooks](hooks.md#shutdown)). Under systemd, gosftpd extends `TimeoutStopSec` to this + 10 s when it stops (`EXTEND_TIMEOUT_USEC`), also after a reload raised it. |
 | `trusted_proxies` | `[]` | Load balancers that send a PROXY protocol header (v1 or v2), as addresses or CIDR blocks such as `["10.0.0.5", "10.0.1.0/28"]`; `/0` is refused. A connection from one of them must begin with a header, which names the client for bans, limits, `allow_from` and the audit log; a header from any other peer is refused. Reloadable. See [Behind a load balancer](#behind-a-load-balancer). |
 | `landlock` | `"auto"` | Linux only: after binding its listeners, gosftpd confines itself with Landlock to its mounts, its configuration and key files, its audit log, `/proc/self` and the name-resolution files. `auto` applies it where the kernel allows it and logs why not elsewhere; `required` makes that an error at start (exit status 2); `off` never applies it. Landlock is not applied while exec hooks are configured, and `required` with an exec hook is an error. Changes only at restart; see [Landlock](#landlock) for the directory layout it needs. |
 
@@ -163,28 +167,28 @@ another user.
 
 ### `[auth.ban]`
 
-Failures count against the source, the IPv4 address or the IPv6 /64:
-every wrong password is one failure as soon as it is refused, also in a
-connection that then logs in; a connection that closes without logging in
-after rejected keys is one failure, however many keys an SSH agent offered.
-The time that connections which end without logging in held their slot
-before login counts too, less the time gosftpd spent on them itself
-(checking credentials, writing the audit log): each `handshake_timeout`
-of it, summed over the source's connections, is one failure, and one
-connection counts at most one. So a connection that waits for the
-timeout counts once, as in OpenSSH, and leaving just before it does not
-escape the count; a health check, which closes at once, takes
-milliseconds of it. An IPv6 /48 is also banned, as a whole, after 4 ×
-`after_failures` failures within `within` from at least four of its
-/64s, with the time its connections held slots summed over the /48, so a
-client cannot escape a ban by moving to another /64; one /64 alone bans
-only itself. Clients that share a /48, such as those of a mobile network, can
-then ban one another, as clients behind one NAT address can.
-Once a source is banned, its open connections start no further password
-checks. A source with
-`after_failures` failures within `within` is refused right after accept for
-`duration` (`conn.reject` with `reason=banned`; the ban itself is logged as
-`auth.ban`). Bans are kept in memory, for at most 65 536 sources.
+A source, an IPv4 address or an IPv6 /64, that has `after_failures` failures
+within `within` is refused right after accept for `duration` (`conn.reject`
+with `reason=banned`; the ban itself is logged as `auth.ban`). Its open
+connections start no further password checks. A failure is:
+
+- every wrong password, as soon as it is refused, also in a connection that
+  then logs in;
+- a connection that closes without logging in after rejected keys: one
+  failure, however many keys an SSH agent offered;
+- each `handshake_timeout` that connections which end without logging in were
+  open, summed over the source's connections, at most one per connection. The
+  time gosftpd itself needed for them (checking credentials, writing the audit
+  log) does not count. So a connection that waits for the timeout counts once,
+  as in OpenSSH, and leaving just before it does not escape the count; a
+  health check, which closes at once, takes milliseconds of it.
+
+An IPv6 /48 is also banned, as a whole, after 4 × `after_failures` failures
+within `within` from at least four of its /64s, with the time its connections
+were open summed over the /48, so a client cannot escape a ban by moving to
+another /64; one /64 alone bans only itself. Clients that share a /48, such as
+those of a mobile network, can then ban one another, as clients behind one NAT
+address can. Bans are kept in memory, for at most 65 536 sources.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -225,10 +229,12 @@ under systemd, the unit's `ProtectSystem=strict` makes every path outside
 **Home mounts.** With `path = "/srv/sftp/home/{user}"`, user `alice` gets
 `/srv/sftp/home/alice` (created as 0750 with `create = true`). The directory
 must be a real directory: if it is a symlink (even to another user's home) or
-a file, the mount is unavailable for that session and an `fs.denied` event
-with `reason = "home_not_dir"` is written. Without `create = true`, a user
-whose directory does not exist has no home mount either, with `reason =
-"home_missing"`.
+a file, or gosftpd may not open it, such as one that root made with mode 0700,
+the mount is unavailable for that session and an `fs.denied` event with
+`reason = "home_not_dir"` is written. Without `create = true`, a user whose
+directory does not exist has no home mount either, with `reason =
+"home_missing"`; one whose directory gosftpd cannot create, with `reason =
+"mount_unavailable"`. The operational log has the error.
 
 ### `[defaults]`
 
@@ -244,7 +250,7 @@ whose directory does not exist has no home mount either, with `reason =
 | `setstat_mode` | `"times"` | What SETSTAT may change: `times` (access and modification time), `ignore` (accept and do nothing) or `deny`. |
 | `symlinks` | `"inside-only"` | Existing symlinks on the host: `inside-only` follows relative symlinks that stay inside the mount and refuses absolute ones, also when their target is inside; `deny` refuses every path through a symlink and hides them from listings. |
 | `umask` | `"0027"` | Removed from the mode of new files (0666) and directories (0777); a quoted octal string. |
-| `require_mountpoint` | `false` | Refuse to start unless the path is a mount point (on another filesystem than its parent): protects against writing to the root disk when a disk is not mounted. |
+| `require_mountpoint` | `false` | Refuse to start unless the path is a mount point (on another filesystem than its parent): protects against writing to the root disk when a disk is not mounted. For a home mount, the parent of `{user}` must be the mount point. Not checked on Windows (a warning says so). |
 | `max_file_size` | `"0"` | Largest file an upload may write, e.g. `"10GiB"`; `"0"` means no limit. Units: B, kB, MB, GB, TB, KiB, MiB, GiB, TiB, or a plain number of bytes. |
 | `min_free_space` | `"1GiB"` | Refuse to open files for writing while the filesystem they are written to has less free space, and refuse further writes of uploads once it does (see [Size limits](#size-limits); `"0"` turns the check off). Not checked on Windows or on filesystems that report no size (some FUSE filesystems). |
 | `atomic_uploads` | `false` | Write each upload to a hidden temporary file and give it its name only when the client closes it, see below. |
@@ -257,7 +263,7 @@ Also `[mounts.NAME.versions]`, or inline: `versions = { keep = 5 }`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dir` | `".versions"` | Directory at the top of the mount that holds old versions, as `<dir>/<path of the file>/<stem>.<UTC time><ext>`, e.g. `.versions/docs/report.pdf/report.20261009T114500Z.pdf` (a second version within the same second gets `-1` after the time). It is not listed, so that sync tools do not try to delete it; users with `list` and `read` open it by path (`cd .versions`) and download versions. Nobody but the server can change it. |
+| `dir` | `".versions"` | Directory at the top of the mount that holds old versions, as `<dir>/<path of the file>/<stem>.<UTC time><ext>`, e.g. `.versions/docs/report.pdf/report.20261009T114500Z.pdf` (a second version within the same second gets `-1` after the time). It is not listed, so that sync tools do not try to delete it; users with `list` and `read` open it by path (`cd .versions`) and download versions. Nobody but the server can change it while the mount has `on_conflict = "version"`. Under another policy it is a directory like any other: move it out of the mount if the versions must stay. |
 | `keep` | `10` | Old versions kept per file, newest first; `0` keeps all (at most 10000). Extra versions are removed only when a user with the `delete` or `overwrite` permission saves a version: a user who may only write cannot push older versions out. |
 | `max_age` | `"720h"` | Versions older than this are removed when the next version of the file is saved; `"0s"` keeps them forever. |
 
@@ -306,9 +312,12 @@ What happens when an upload targets an existing file (`on_conflict`):
   copy on every run; use `on_conflict = "version"` for synced folders: the
   file keeps its name and the previous content goes to the versions
   directory (`fs.upload` and `fs.rename` record it in `version_path`).
-- An upload that is aborted (the connection breaks) under `version` or with
-  `atomic_uploads` leaves no trace: the temporary file is removed and the
-  original stays. Temporary files (`.gosftpd-*.part`) are hidden from
+- An upload through a temporary file (every one with `atomic_uploads`, and
+  under `version` one to a name that is taken) leaves no trace when it is
+  aborted (the connection breaks): the temporary file is removed and the
+  original stays. Under `version` an upload to a free name is written in
+  place: what has arrived stays under the name, and its user can continue it.
+  Temporary files (`.gosftpd-*.part`) are hidden from
   listings, and names starting with `.gosftpd-` (in any case) cannot be used
   by clients. Those left by a crash are removed at start and every 6 hours
   once they are 24 hours old, and when a client removes their directory.
@@ -422,11 +431,11 @@ upload that finds too little has every further write refused in the same
 way; a file written in place is cut where the first byte is missing, so a
 resume continues without a gap. A write that fails, on a full disk or with
 an I/O error, ends an upload in the same way, with `result = "error"`, but
-the client can still write to the part of the file that is there. The
-uploads together take about a MiB below the limit, plus the writes under way
-at that moment. The count is kept per filesystem as the kernel names it (by
-device number): Btrfs subvolumes and ZFS datasets of one pool each have
-their own MiB.
+the client can still write to the part of the file that is there. The free
+space can fall below the limit by about a MiB for all uploads together, plus
+the writes under way at that moment. The count is kept per filesystem as the
+kernel names it (by device number): Btrfs subvolumes and ZFS datasets of one
+pool each have their own MiB.
 
 ## Users
 
@@ -439,7 +448,7 @@ same way as a wrong key.
 | Key | Default | Meaning |
 |---|---|---|
 | `authorized_keys` | none | Public keys, one OpenSSH `authorized_keys` line each. |
-| `authorized_keys_file` | none | A file with more keys, read at start. |
+| `authorized_keys_file` | none | A file with more keys, read at start and at every reload. |
 | `password_hash` | none | argon2id (or imported bcrypt) hash from `gosftpd user hash-password`; used only when `auth.methods` includes `password`. |
 | `allow_from` | any | Client addresses or CIDR blocks the user may log in from. |
 | `expires` | never | TOML date-time after which logins are refused, e.g. `2027-12-31T23:59:59Z`. |
@@ -458,6 +467,10 @@ Supported key types: ed25519, ECDSA (P-256, P-384, P-521), RSA with at least
 `no-x11-forwarding`, `no-user-rc` (always in effect). A line with any other
 option, such as another `command=` or `verify-required`, is skipped with a
 warning naming the file and line.
+
+A public key that PuTTYgen saved begins with `---- BEGIN SSH2 PUBLIC KEY
+----`. Convert it with `ssh-keygen -i -f FILE`, or take the line that PuTTYgen
+shows for pasting into OpenSSH.
 
 Passwords are off unless `auth.methods` includes `password`. Prefer keys:
 a password can be guessed, and every attempt costs the server one hash
@@ -582,12 +595,13 @@ Differences from sshd:
 | `setstat` | setting times of any file |
 
 "Files the user created" means: created by the same user, in any of the
-user's connections, within the last hour, and not changed by anyone else
-since. A size change through SETSTAT is allowed on a file the session is
-uploading (OpenSSH `scp` truncates that way), under the permission the upload
-was opened with. Permission and ownership changes are always ignored. A
-refused operation returns "permission denied" and writes an `fs.denied` audit
-event.
+user's connections, within the last hour and since gosftpd started, and not
+changed by anyone else since. After a restart, a user with the `upload` preset
+can no longer rename a temporary upload from before it. A size change through
+SETSTAT is allowed on a file the session is uploading (OpenSSH `scp` truncates
+that way), under the permission the upload was opened with. Permission and
+ownership changes are always ignored. A refused operation returns "permission
+denied" and writes an `fs.denied` audit event.
 
 ## `[log]`
 
@@ -653,8 +667,8 @@ webhook = { url = "https://example.internal/hooks/sftp", secret_file = "/etc/gos
 | `glob` | all | File name patterns (`path.Match`, case-sensitive) matched against the base name of the event's file (`final_path` for uploads and renames); the hook fires if one matches. |
 | `exclude` | none | Patterns like `glob`; the hook does not fire if one matches. `["*.filepart", "*.partial"]` leaves out WinSCP's and rclone's temporary names. |
 | `delay` | `"0s"` | Wait this long after the event before running (at most 1h). A hook that moves or deletes the file needs at least `"1m"`: clients check a file right after uploading it. Events wait in the queue meanwhile. |
-| `concurrency` | `1` | Deliveries at a time (1–16). With 1, the events of a hook run in order. |
-| `queue` | `1000`, or `10000` with a `delay` | Events that may wait (1–10000), and at most 64 MiB of them; beyond that new events are dropped, with a warning. With a delay, the queue holds every event of the last `delay`. |
+| `concurrency` | `1` | Deliveries at a time (at most 16). With 1, the events of a hook run in order. |
+| `queue` | `1000`, or `10000` with a `delay` | Events that may wait (at most 10000), and at most 64 MiB of them; beyond that new events are dropped, with a warning. With a delay, the queue holds every event of the last `delay`. |
 
 `on`, `mounts`, `glob` and `exclude` select events; they are not a security
 filter.
@@ -664,7 +678,7 @@ filter.
 | Key | Default | Meaning |
 |---|---|---|
 | `argv` | required | The program (an absolute path) and its arguments; never run through a shell, and nothing from a client is an argument. Every absolute element that is not a directory must lie outside every mount; an existing regular file among them must belong to root or to gosftpd's user and not be writable by group or others. |
-| `timeout` | `"30s"` | The program and its process group are killed when it runs out (1s–1h). |
+| `timeout` | `"30s"` | The program and its process group are killed when it runs out (at most 1h). |
 
 The program gets the event line on stdin and `GOSFTPD_*` variables; see
 [hooks.md](hooks.md#exec).
@@ -675,7 +689,7 @@ The program gets the event line on stdin and `GOSFTPD_*` variables; see
 |---|---|---|
 | `url` | required | `https`, or `http` (a warning unless the host is loopback). No user info. |
 | `secret_file` | required | The HMAC key: at least 32 printable ASCII bytes after trimming white space (`openssl rand -hex 32`). Mode 0400, 0440, 0600 or 0640, owned by root or gosftpd's user, outside every mount. Read again on reload. |
-| `timeout` | `"10s"` | Per attempt (1s–60s). |
+| `timeout` | `"10s"` | Per attempt (at most 60s). |
 
 ## Host keys
 
@@ -691,16 +705,17 @@ directory:
 | `KEY.old` | The previous key after a rotation: announced until it is retired. |
 | `KEY-cert.pub` | Its certificate, served with `host_certificates = true`. |
 
-Private keys must have mode 0600, belong to root or to the user running
-gosftpd, and lie outside every mount. A reload reads them all again.
+Private keys must not be readable or writable by group or others (`chmod
+600`), belong to root or to the user running gosftpd, and lie outside every
+mount. A reload reads them all again.
 
 After a login, gosftpd announces the host keys with their next and previous
 keys to OpenSSH clients (`hostkeys-00@openssh.com`, once per connection).
 OpenSSH 8.5 and later then add keys they do not know to `known_hosts`, after
 asking gosftpd to prove that it holds them, and remove keys of the host that
 were not announced (`UpdateHostKeys`). Each proof is audited as
-`conn.hostkeys_proved`. It is sent only to OpenSSH clients;
-`announce_host_keys = false` turns it off.
+`conn.hostkeys_proved`. `announce_host_keys = false` turns the announcement
+off.
 
 ### Rotation
 
@@ -723,9 +738,11 @@ always exists, and a step that was interrupted is completed by running it
 again. Each step puts the `.pub` files and certificates with the keys they
 belong to, and removes those of keys that are gone. `--finish` refuses a
 next key of another owner (as root, it gives the key the owner of `KEY`,
-unless the file has other hard links), of the type of another host key, or
-with a certificate the server would refuse (with `--config` and
-`host_certificates` off, only a warning).
+unless the file has other hard links), or with a certificate the server would
+refuse (with `--config` and `host_certificates` off, only a warning). Give
+`--config` at every step, also where `rotate` prints the next one without it:
+only then does `--finish` refuse a next key of the type of another host key,
+with which gosftpd would not start again.
 
 OpenSSH 8.5 and later update `known_hosts` by default only when
 `UserKnownHostsFile` is the default one and `VerifyHostKeyDNS` is off (else, set
@@ -747,9 +764,10 @@ WinSCP scripts can list both fingerprints in `-hostkey`.
 
 Servers reached under one name must announce the same keys, or clients
 remove each other's: create `KEY.next` once, copy it and `KEY.next.pub` to
-every server (same owner and mode), check with `sudo -u gosftpd gosftpd
-hostkey show --config /etc/gosftpd/config.toml` that every server shows the
-same fingerprints, and take each step on all of them before the next.
+every server (same owner and mode), check with `sudo runuser -u gosftpd --
+gosftpd hostkey show --config /etc/gosftpd/config.toml` that every server
+shows the same fingerprints, and take each step on all of them before the
+next.
 
 If a host key may be compromised, do not rely on the announcement, since
 whoever holds the key can announce a key of their own. Run `rotate`, `rotate
@@ -967,10 +985,11 @@ Keep in directories of their own, as the packaged layout does:
 A `.ssh` directory, `/` and the home directory of the user running gosftpd
 are never dedicated: in zero-config mode the default
 `~/.ssh/authorized_keys` gets a rule on the file only, and the private keys
-next to it stay unreadable. Create `users.d/` before the first start
-(`gosftpd init` does): an include directory that does not exist at start
-needs a restart for its first file. Files created later in a dedicated
-directory are readable to gosftpd, so keep nothing else there.
+next to it stay unreadable. Files created later in a dedicated directory are
+readable to gosftpd, so keep nothing else there. When the configuration's
+directory holds other files, create `users.d/` before the first start
+(`gosftpd init` does): otherwise its first file makes every reload fail until
+a restart. In a dedicated directory a reload reads it.
 
 At start gosftpd warns about each file that got a rule of its own, naming
 its directory and up to three of the entries that make the directory
@@ -1006,12 +1025,14 @@ effect at the next restart.
 On SIGHUP gosftpd first reopens the audit log file (for logrotate), then
 reads the same configuration file as at start again, with the same
 command-line flags and environment, and checks it like `config validate
---check-fs`. Only if that succeeds does it switch:
+--check-fs`. Windows has no SIGHUP: there a change takes a restart. Only if
+the checks succeed does gosftpd switch:
 
 - **New logins** use the new users, keys, passwords, mounts, permissions,
-  limits, bans settings and log level. Every login is checked against the
-  configuration current when it completes, so a key removed by a reload is
-  refused even for a client that was half-way through logging in.
+  limits and ban settings. Every login is checked against the configuration
+  current when it completes, so a key removed by a reload is refused even for
+  a client that was half-way through logging in. A new log level applies to
+  the whole server at once.
 - **Open connections** keep the configuration they logged in under, for all
   their sessions, unless `disconnect_removed_users` closes them. A changed or
   remounted mount directory is opened anew for new logins (without
@@ -1049,20 +1070,14 @@ command-line flags and environment, and checks it like `config validate
   `server.crypto_policy`, `server.landlock`, `log.format`, `audit.events`,
   `audit.on_error` and `metrics.listen`. A change is logged as a warning and listed in the
   `server.reload` audit event; the running value stays.
-- **Under Landlock** (Linux) the ruleset applied at start stays as it is,
-  and a reload cannot reach beyond it ([Landlock](#landlock)). A mount, a
-  mount directory recreated or remounted since the start (unavailable), a
-  mount's new rights, a new `audit.output` or an exec hook that the ruleset
-  does not cover keeps its running value or is left out, and is named in
-  `restart_required` (`mounts.NAME.path`, `mounts.NAME.read_only`,
-  `mounts.NAME.create`, `audit.output`, `hooks`); with `server.landlock =
-  "required"` a configuration with an exec hook is invalid, and the reload
-  fails. A key, CA or secret file it does not cover is left out as an
-  unreadable one is, and its key is listed too; an include file, a
-  revocation list or the configuration file itself that it does not cover
-  (in a shared directory, replaced by rename: `sed -i`, most editors)
-  fails the reload, until a restart. Every such error in the log adds
-  "outside the Landlock ruleset applied at start; restart gosftpd".
+- **Under Landlock** (Linux) a reload cannot reach beyond the ruleset applied
+  at start; [Landlock](#landlock) has the list. What the ruleset does not
+  cover keeps its running value or is left out until a restart, and is named
+  in `restart_required` by its key (`mounts.NAME.path`,
+  `mounts.NAME.read_only`, `mounts.NAME.create`, `audit.output`, `hooks`, or
+  the key of a file); an include file, a revocation list or the configuration
+  file itself fails the reload. Every such error in the log adds "outside the
+  Landlock ruleset applied at start; restart gosftpd".
 
 Problems that concern one user or one mount do not stop a reload: an
 `authorized_keys_file` that is missing, unsafe, empty or not a regular file
@@ -1254,6 +1269,7 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 
 | Command | What it does |
 |---|---|
+| `gosftpd serve` | Runs the server, with the [configuration file](#where-the-file-comes-from) or without one ([Zero-config](#zero-config), [Ephemeral mode](#ephemeral-mode), [Atmoz mode](#atmoz-mode)). |
 | `gosftpd init` | Writes `./gosftpd.toml`, or `--out FILE`, with mode 0600, a host key in `--state-dir` (default `<user config dir>/gosftpd`) and an empty `users.d/` next to the file, for `user add --write`. The user from `--user` (default: your login name) gets full access to every `--dir` (default `./share`, created at the first start) with the keys of `--authorized-keys FILE` (default `~/.ssh/authorized_keys`; without that file, a placeholder that `config validate` refuses until you replace it with a key); `--no-user` adds none (it needs a `--dir`, and refuses one whose part before `=` is not a valid mount name). `--listen` (repeatable), `--on-conflict`, `--read-only MOUNT` (repeatable), `--no-create` (`create = false`; each directory must exist, or with `--allow-missing` one that is not there now, such as on a disk that is not connected or does not answer, gives a warning, and gosftpd starts once it is back), `--password-logins` (`auth.methods = ["publickey", "password"]`), `--disconnect-removed-users` and `--audit-output FILE` (a missing directory of the file is created with mode 0700) set the matching keys. Never overwrites without `--force`. With `--force` it checks the new file with the files it includes, as `config validate --check-fs` does, writes it only if it is valid, through a temporary file and a rename, and keeps `users.d/` and the host key; a user without keys and a symbolic link at `--out` are refused. |
 | `gosftpd config validate [--check-fs]` | Checks the configuration and lists the problems of one stage at a time: unknown keys, then values, then paths, keys and permissions, which `--check-fs` checks. Run it as the user that runs gosftpd: root is refused the host keys, which belong to that user. With `--check-fs`, on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
 | `gosftpd config show [--json]` | Prints the effective configuration, with the password hashes and the full webhook URLs, which may hold a token: do not post it. With `--json` it prints part of it as one JSON object instead; see [`config show --json`](#config-show---json). |
@@ -1268,17 +1284,19 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 | `gosftpd hostkey rotate [--type T] \| --finish \| --rollback \| --retire \| --abort` | Rotates a host key in steps, see [Rotation](#rotation). Selects the key like `show`; with `--config`, `--host-key` picks one of several. `--known-hosts HOST:PORT` also prints the `known_hosts` line of the new key. |
 | `gosftpd healthcheck [--config FILE] [--address HOST:PORT \| --url URL] [--ready] [--timeout 5s]` | Checks that the server answers, for container health checks; see [metrics.md](metrics.md#gosftpd-healthcheck). |
 | `gosftpd serve --print-details` | For a program that starts gosftpd, such as gosftpd-gui ([ADR 0013](adr/0013-desktop-gui.md)). Once it serves, prints the connection details as one JSON line on stdout, instead of the banner on stderr: `host`, `port`, `host_key_fingerprint`, `known_hosts`, `pid` and `version`, named as with `--ephemeral` and describing the first listener and the first host key; then `listen` (every listener), `host_keys` (`[{"type": …, "fingerprint": …}]`) and `addresses` (the addresses of the network interfaces that another machine can connect to: neither loopback nor link-local). For an unspecified listen address such as `:2022`, `host` is this machine's name, as in the banner, and `known_hosts` names it and every address (`[vm]:2022,[192.0.2.10]:2022 ssh-ed25519 …`). A start that fails after the command line is parsed prints `{"error": TEXT, "kind": "listen"\|"config"\|"sandbox"\|"other", "address": ADDR}` instead, with the same exit status, and the error on stderr as usual; `address` is the address that could not be listened on, empty for the other kinds. An argument gosftpd cannot parse ends it with exit status 2 and no line. The audit log must go to a file other than stdout: `audit.output = "stdout"`, also by default, or a path that is stdout's file such as `/dev/stdout`, is refused at start and fails a reload, and `--ephemeral` cannot be used with it. Later versions may add fields, never remove or rename one. |
-| `gosftpd serve --stop-on-stdin-eof` | Stops as on SIGTERM (it drains and writes `server.stop`) when its stdin reaches end of file: the program that started gosftpd holds the other end, and gosftpd stops when that program exits, even when it is killed. A SIGTERM after that ends gosftpd at once, as a second one does. Stdin must be a pipe or a socket (exit status 2 otherwise); what is written to it is discarded. |
+| `gosftpd serve --stop-on-stdin-eof` | Stops as on SIGTERM (it drains and writes `server.stop`) when its stdin reaches end of file: the program that started gosftpd holds the other end, and gosftpd stops when that program exits, even when it is killed. A SIGTERM after that counts as the second one: gosftpd closes the open connections at once, ends the hooks and still writes `server.stop`. Stdin must be a pipe or a socket (exit status 2 otherwise); what is written to it is discarded. |
 | `gosftpd version [--json]` | Prints the version, commit, build date and Go version. |
 | `gosftpd completion bash\|zsh\|fish\|powershell` | Prints a completion script for the shell. |
 
-Exit codes: 0 success, 1 runtime error, 2 invalid usage or configuration.
+Exit codes: 0 success; 1 runtime error, such as a port in use; 2 invalid
+usage or configuration, or a file system error, such as a mount that cannot be
+opened.
 `gosftpd healthcheck` exits with 0 or 1 only: Docker reserves 2.
 
 ### `config show --json`
 
 `gosftpd config show --json` prints one JSON object, indented, with a
-newline after it, for the desktop GUI and for scripts. It shows what
+newline after it, for the desktop app and for scripts. It shows what
 `config show` would print, defaults and environment variables included,
 and each field has the name and value of its key:
 

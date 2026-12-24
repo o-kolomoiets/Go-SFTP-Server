@@ -141,8 +141,11 @@ trusted.
   `after_failures`. Clients that share an IPv6 /48 can get one another
   banned.
 - An attacker with many source addresses can still hold every slot before
-  login (`max_preauth_connections`): each address gets one
-  `handshake_timeout` before its ban, and meanwhile nobody else can log in.
+  login (`max_preauth_connections`), and meanwhile nobody else can log in. An
+  address is banned once its connections have held slots for ten times
+  `handshake_timeout` within 10 minutes: after one round of ten connections
+  or more, after 5 minutes with one at a time. One that holds less is not
+  banned.
 - A bug in the libraries can still end the process, and with it everyone's
   connections: a panic in a goroutine that runs only code of `pkg/sftp` or
   x/crypto, or an error that Go does not let a program recover from, such as
@@ -173,9 +176,10 @@ trusted.
   identity check a local user who can write the directory can still swap
   the file (see [../hooks.md](../hooks.md#exec)). Hook events can be lost
   (a full queue, shutdown, a crash); the audit log is the record.
-- Tags are not signed. Until Immutable Releases (M6), whoever has write
-  access can replace a published release's assets or move an image tag:
-  verify with the exact identity, and run the image by its digest
+- Tags are not signed. Until GitHub's immutable releases are turned on for
+  the repository, which is planned before v1.0, whoever has write access can
+  replace a published release's assets or move an image tag: verify with the
+  exact identity, and run the image by its digest
   ([../install.md](../install.md#verify-a-release)). Man pages,
   completions and `THIRD_PARTY_LICENSES` come from go-licenses and
   cobra/doc, which run without credentials but whose output goes into the

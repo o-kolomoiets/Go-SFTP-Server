@@ -82,7 +82,9 @@ Uploading over an existing file does not replace it: the upload goes to
 `notes (1).txt`. Use `--on-conflict overwrite`, `reject` or `version` (keeps
 the old file in `.versions`) to change that.
 
-Stop the server with Ctrl-C before you go on: the next one needs its port.
+Leave `sftp` with `bye`, then stop the server with Ctrl-C before you go on:
+the next one needs its port. While a client is connected, the server waits for
+it for up to 30 seconds; a second Ctrl-C does not wait.
 
 ## Several users with a configuration file
 
@@ -96,7 +98,9 @@ directory it starts in, and the host key, unless you have one from the first
 part. It serves `share` with full access for `alice`.
 
 Add a partner who may only drop files into the folder. `--key` takes the
-public key they sent you; to play the partner yourself, make a second pair:
+public key they sent you. (One that begins with `---- BEGIN SSH2 PUBLIC KEY
+----` was saved by PuTTYgen: `ssh-keygen -i -f FILE` converts it.) To play the
+partner yourself, make a second pair:
 
 ```sh
 ssh-keygen -t ed25519 -f ../partner
@@ -124,8 +128,8 @@ sftp -P 2022 alice@localhost
 sftp -i partner -P 2022 partner@localhost
 ```
 
-`partner` can list and upload, but not download, delete or overwrite; an
-upload over an existing name becomes a copy.
+`partner` can list, upload and create folders, but not download, delete or
+overwrite; an upload over an existing name becomes a copy.
 
 ### Change something while it runs
 
@@ -206,7 +210,7 @@ instead, and a copy left in `/usr/local/bin` should be removed. The service
 has a configuration and a host key of its own;
 [install.md](install.md#take-the-quickstarts-key-users-and-files-along) says
 how to take along what you set up here. Any other supervisor works too:
-gosftpd stops cleanly on SIGTERM (running transfers get `shutdown_timeout`,
-30 s by default) and applies its configuration again on SIGHUP without
-dropping connections
+gosftpd stops cleanly on SIGTERM (connected clients get `shutdown_timeout`,
+30 s by default, to finish) and applies its configuration again on SIGHUP
+without dropping connections
 ([What a reload does](configuration.md#what-a-reload-does)).

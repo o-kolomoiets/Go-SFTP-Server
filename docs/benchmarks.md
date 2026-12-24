@@ -204,7 +204,7 @@ and `-B 261120 -R 64`, and W2.
 - **Allocation and copying per packet**, in `golang.org/x/crypto/ssh` (a
   new buffer for every packet read) and `pkg/sftp` (one for every packet
   and for the data of every READ), and the garbage collector that follows:
-  about 40% of an upload's CPU time (copying 17%, allocating 11%, the
+  about 45% of an upload's CPU time (copying 17%, allocating 11%, the
   collector's marking 11% and returning memory to the system 6%). Both are
   in the libraries; a heap ballast now cuts the collections
   ([below](#a-heap-ballast-2026-12-22)).
@@ -275,7 +275,7 @@ gosftpd's throughput, with its ratio to OpenSSH's in the same run:
 | Idle, after the start / right after the workloads, MiB | 11.6 / 25.2 | 12.1 / 38.1 |
 
 The spread was up to 56% for the time and 44% for the memory (W4) in this
-run. The memory of one transfer, and of W2 and W3, grew by 7–10 MiB: up to
+run. The memory of one transfer, and of W2 and W3, grew by 4–11 MiB: up to
 8 MiB more garbage waits for a collection. With 32 clients (W4) it stayed
 within the spread. Right after the workloads, the idle process kept 13 MiB
 more; outside containers, after downloads, it took 31 MiB instead of 20

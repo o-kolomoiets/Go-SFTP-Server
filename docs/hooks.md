@@ -179,8 +179,9 @@ checks that `GOSFTPD_HOST_PATH` still names that file, of the same type,
 and that it is a regular file or a directory. If the file is gone, a
 symlink took its place or was what the client renamed, or another file is
 there (a later upload under `version`, a mount repointed), the run is
-skipped,
-logged at info and counted as `skipped`. A file deleted and created again
+skipped, logged at info and counted as `skipped`. After `fs.remove` and
+`fs.rmdir` there is nothing to check: the hook runs, and `GOSFTPD_HOST_PATH`
+is where the file or directory was. A file deleted and created again
 under the same name can get the same inode and pass. Nothing closes the
 race after the check: the script resolves the path with gosftpd's
 privileges, so never run gosftpd, or its hooks, as root. Hooks on the same
@@ -277,9 +278,9 @@ def accept(secret: bytes, headers, body: bytes, seen: set[str]) -> int:
 
 **Rotating the secret.** Add the new secret to the receiver next to the old
 one; write the new `secret_file` (0600 owned by gosftpd's user, or 0640
-`root:gosftpd`); check it as the service's user, `sudo -u gosftpd gosftpd
-config validate --check-fs` (root is refused the host keys, which belong to
-that user); reload gosftpd and check that
+`root:gosftpd`); check it as the service's user, `sudo runuser -u gosftpd --
+gosftpd config validate --check-fs` (root is refused the host keys, which
+belong to that user); reload gosftpd and check that
 `gosftpd_hooks_not_updated` is 0, or, without the admin listener, that the
 reload logged no warning for the hook (a secret file that cannot be used
 keeps the old secret, with a warning); then remove the old secret from the

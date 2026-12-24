@@ -155,10 +155,11 @@ that uploads to it fail.
 - **uid** and **gid** must be numbers and are ignored, with one line in the
   log: the users are virtual, and files belong to the user gosftpd runs as.
 - **dirs** are directories directly under `/home/<user>`, separated by `,`.
-  Each must be a mount name (letters, digits, `.`, `_`, `-` and spaces, not
-  starting with `.`, not a device name such as `NUL`), not `.ssh`, and not
-  nested (`a/b`); two whose names differ only in case are an error. A
-  spec with more fields than the syntax has is an error too.
+  Each must be a mount name (a letter or digit, then letters, digits, `.`,
+  `_`, `-` and spaces, at most 64 characters; not a device name such as
+  `NUL`), so neither `.ssh` nor nested (`a/b`); two whose names differ only
+  in case are an error. A spec with more fields than the syntax has is an
+  error too.
 
 User `foo` with directory `upload` sees `/upload`, stored in
 `/home/foo/upload`; the top level `/` is read-only, as atmoz's root-owned

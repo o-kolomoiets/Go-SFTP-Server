@@ -10,7 +10,7 @@ The documentation moves with the program, in two ways:
   GIFs and screenshots again. Small pull requests keep each page correct;
   only a full update keeps the whole readable, complete and current.
 
-A weekly scheduled check asks whether a full update is due. It
+A weekly task outside this repository asks whether a full update is due. It
 can also be started by hand at any time: work through this page.
 
 ## When a full update is due

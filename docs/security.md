@@ -93,6 +93,10 @@ another handle sent right after an OPEN or CLOSE waits for its answer.
 directory in parallel, by listing it, which could crash the server too:
 gosftpd lists a directory for one request at a time.
 
+From v0.6.0, a bug that makes gosftpd panic while it serves a client ends
+that client's session or connection, not the server
+([Internal errors](operations.md#internal-errors)).
+
 ## Confinement
 
 Each mount is opened as an `os.Root` at start. Every operation resolves the
@@ -451,8 +455,9 @@ commands, so everything above applies to what it shares. What the app adds
   to run as root. If a bug in gosftpd let a client out of a shared folder,
   [Landlock](#landlock) would still keep it from that person's other files on
   Linux; on macOS, which has nothing like it here, they would be open to it.
-- While it shares, gosftpd listens on port 2022 on every network the computer
-  is on. The app opens no port of its own and links no network library of Qt.
+- While it shares, gosftpd listens on every network the computer is on, on
+  port 2022 unless the person chose another. The app opens no port of its own
+  and links no network library of Qt.
 - Passwords go to gosftpd through a pipe, never as an argument, and only
   their argon2id hash is stored. A generated one has 100 random bits; one that
   is typed can be as weak as the person makes it.

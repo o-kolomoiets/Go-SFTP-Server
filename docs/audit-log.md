@@ -11,15 +11,6 @@ separate.
 Configure it in `[audit]` ([configuration.md](configuration.md#audit)):
 `output` (stdout or a file), `events` (categories) and `on_error`.
 
-## Stability
-
-The `schema` field is the format version. Within schema 1, events, fields
-and the values of a field that lists them are only added; renaming,
-removing or retyping a field means schema 2. A reader must ignore what it
-does not know ([compatibility.md](compatibility.md#audit-log)). The test
-`TestAuditSchema` checks every line of a session that uses every operation
-against [`internal/server/testdata/audit.schema.json`](../internal/server/testdata/audit.schema.json).
-
 ## Fields
 
 Every line has `time`, `level`, `msg` (`"audit"`), `schema` and `event`, and,
@@ -43,7 +34,7 @@ never host paths. Strings from clients are JSON-escaped.
 | `server.start` | server | `version`, `listen`; `metrics_listen` with an admin listener ([metrics.md](metrics.md)); on Linux `landlock`: `v2` to `v5` (the Landlock ABI applied), `off`, `unavailable` (no Landlock in the kernel, or disabled at boot), `blocked` (a seccomp filter) or `not_applied` (ABI 1, exec hooks, a rule on `/`); see [Landlock](security.md#landlock); `trusted_proxies` (comma-separated, as gosftpd reads them: `10.0.0.5/32,10.0.1.0/28`) when proxies are trusted |
 | `server.reload` | server | `result` (`ok` or `error`), `duration_ms`; on error `reason`: `config` (the configuration cannot be read or is invalid), `mounts` or `audit_output` (the new `audit.output` cannot be opened), or `internal` (an error in gosftpd itself, which the operational log describes); on success `restart_required` (comma-separated keys that changed but apply only at restart, and under Landlock the keys whose files or directories the ruleset applied at start does not cover, see [Landlock](security.md#landlock)), `disconnected` (connections closed by `reload.disconnect_removed_users`) and `trusted_proxies` as in `server.start`, when proxies are trusted after the reload; `trigger`: `disk` when gosftpd reloads by itself, because a [disk that did not answer](operations.md#a-disk-that-does-not-answer) does, none after SIGHUP. The error itself goes to the operational log, since it can name host paths |
 | `server.stop` | server | |
-| `server.audit_recovered` | server | written when the log works again after a failure |
+| `server.audit_recovered` | server | written when the log works again after a failure; with `on_error = "fail-open"` not when another event could be written first, so watch the metric `gosftpd_audit_log_failing` |
 | `conn.reject` | conn | A connection refused before the SSH handshake. `reason`: `banned`, `max_connections`, `max_connections_per_ip` or `max_preauth_connections`; `proxy_header` (a peer in `server.trusted_proxies` sent no valid PROXY protocol header: none, an incomplete or invalid one, one for a client that is not on TCP, or a loopback client from a proxy on another host); `untrusted_proxy` (the connection began with a PROXY protocol header, after the server's banner, from a peer that is not trusted or behind a trusted proxy's own header). Behind a trusted proxy, the ban and `max_connections_per_ip` apply to the client the header names, which is then `remote_addr`. `suppressed` (see below) |
 | `conn.accept` | conn | `client_version`; written after the key exchange, when the client starts to authenticate |
 | `conn.close` | conn | `duration_ms`, `result` (`ok`, `error`, `idle_timeout`, `keepalive_timeout`, `revoked`: a reload refused the login, or closed the connection with `reload.disconnect_removed_users`) |
@@ -57,7 +48,7 @@ never host paths. Strings from clients are JSON-escaped.
 | `fs.download` | transfer | `path`, `bytes`, `duration_ms`, `result` |
 | `fs.rename` | modify | `path`, `target_path`, `final_path`, `conflict` (posix-rename: `none`, `renamed`, `overwritten`, `versioned`), `version_path` (with `versioned`), `uploaded` (`true` for the first rename by its uploader, within an hour, of a file whose upload closed ok: the rename that completes a temp-file upload, or a plain upload renamed later; see [hooks.md](hooks.md#a-file-arrived)), `result` |
 | `fs.mkdir`, `fs.rmdir`, `fs.remove`, `fs.setstat` | modify | `path`, `result`. `fs.setstat` is `ok` also for a chmod or chown, which gosftpd accepts and ignores |
-| `fs.denied` | denied | `reason`, `result`, `op` (the refused operation as an event name, such as `fs.upload`; also `fs.symlink`, `fs.link`, `fs.readlink` and `fs.statvfs`) and `path`. For a mount missing from a session, `mount` instead, once at the start of the session, with `reason` `home_missing` (no directory, and `create` is off), `home_not_dir` (a file or a symlink) or `mount_unavailable` (the last reload left it out) |
+| `fs.denied` | denied | `reason`, `result`, `op` (the refused operation as an event name, such as `fs.upload`; also `fs.symlink`, `fs.link`, `fs.readlink` and `fs.statvfs`) and `path`. For a mount missing from a session, `mount` instead, once at the start of the session, with `reason` `home_missing` (no directory, and `create` is off), `home_not_dir` (a file, a symlink, or a directory that gosftpd may not open) or `mount_unavailable` (the last reload left it out, or the user's directory cannot be created) |
 | `fs.list` | list (opt-in) | `path`, `result` |
 | `fs.stat` | stat (opt-in) | `path`, `result` |
 
@@ -141,7 +132,8 @@ until the file can be opened: with `on_error = "fail-closed"` it refuses
 connections and changes, and the events go to stderr, as above. It retries every 5
 seconds and recovers on its own, with one exception under Landlock (below).
 `copytruncate` works too: the file is opened with `O_APPEND`, so truncating
-it leaves no hole.
+it leaves no hole. Atmoz mode and `serve --ephemeral` need it for a file that
+`--audit-output` names, since they ignore SIGHUP.
 
 Under Landlock (Linux, [configuration.md](configuration.md#landlock)) gosftpd
 may create files only in an audit directory that holds nothing but the
@@ -155,3 +147,12 @@ Landlock ruleset applied at start; restart gosftpd", and with `on_error =
 "fail-closed"` every new connection is refused meanwhile. Give the audit log
 a directory of its own, or use `copytruncate`. `gosftpd config validate
 --check-fs` and the start warn about this layout.
+
+## Stability
+
+The `schema` field is the format version. Within schema 1, events, fields
+and the values of a field that lists them are only added; renaming,
+removing or retyping a field means schema 2. A reader must ignore what it
+does not know ([compatibility.md](compatibility.md#audit-log)). The test
+`TestAuditSchema` checks every line of a session that uses every operation
+against [`internal/server/testdata/audit.schema.json`](../internal/server/testdata/audit.schema.json).
