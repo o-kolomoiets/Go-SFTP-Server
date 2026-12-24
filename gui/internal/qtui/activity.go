@@ -177,9 +177,12 @@ func activityNote(shown int, s app.Snapshot, path string) string {
 // of this width, as long as the last one, the file, stays in sight. What
 // does not fit ends in "…", and its tooltip has all of it.
 func (w *Window) fitActivity(width int) {
-	const person, what, folder = 1, 2, 4
-	left := width - 140 // for the file
-	for i, needs := range w.actWidths {
+	const person, what, folder, file = 1, 2, 4, 5
+	if len(w.actWidths) <= file {
+		return // nothing to list yet
+	}
+	left := width - min(w.actWidths[file], 140)
+	for i, needs := range w.actWidths[:file] {
 		if i == person || i == folder {
 			needs = min(needs, max(width/5, 60))
 		}
@@ -188,9 +191,7 @@ func (w *Window) fitActivity(width int) {
 			left -= needs
 		}
 	}
-	if len(w.actWidths) > what {
-		w.actTable.SetColumnWidth(what, min(w.actWidths[what], max(left, 100)))
-	}
+	w.actTable.SetColumnWidth(what, min(w.actWidths[what], max(left, 100)))
 }
 
 // fillActivity lists the entries in the table.
@@ -208,10 +209,10 @@ func (w *Window) fillActivity(entries []app.Entry) {
 	// The columns are measured here, once. QHeaderView__ResizeToContents
 	// would do it after every cell that changes, over all the rows: seconds
 	// for a full table.
+	header := w.actTable.HorizontalHeader()
 	w.actWidths = w.actWidths[:0]
-	for i := range len(activityColumns) - 1 {
-		w.actTable.ResizeColumnToContents(i)
-		w.actWidths = append(w.actWidths, w.actTable.ColumnWidth(i))
+	for i := range activityColumns {
+		w.actWidths = append(w.actWidths, max(w.actTable.SizeHintForColumn(i), header.SectionSizeHint(i)))
 	}
 	w.fitActivity(w.actTable.Viewport().Width())
 }
