@@ -66,9 +66,10 @@ type running struct {
 	// from them, and after a panic in it until the next one is through.
 	replaced []*vfs.Table
 	keys     config.KeyFiles
-	// hostKeys are the host keys in use; reloaded gets a value after each
-	// reload, for watchHostCerts.
-	hostKeys hostKeys
+	// hostKeys are the host keys in use, and loggedKeys those that the log
+	// last named; reloaded gets a value after each reload, for
+	// watchHostCerts.
+	hostKeys, loggedKeys hostKeys
 	// hookSpecs are the hooks in use, by name: a reload keeps the running
 	// secret of a hook whose secret file cannot be used.
 	hookSpecs map[string]hooks.Spec
@@ -339,7 +340,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		return nil, 0, reloadConfig, err
 	}
 
-	oldKeys, hooksByName, replaced := r.hostKeys, specsByName(hookSpecs), append(slices.Clone(r.replaced), r.mounts)
+	hooksByName, replaced := specsByName(hookSpecs), append(slices.Clone(r.replaced), r.mounts)
 
 	// The switch. The new values count from here on: after a panic the next
 	// reload starts from them, and the tables before stay open until then,
@@ -370,7 +371,8 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		r.log.InfoContext(ctx, "pprof changed", "enabled", c.Metrics.Pprof)
 	}
 	r.closeReplaced()
-	hostKeys.logChanges(ctx, r.log, oldKeys)
+	hostKeys.logChanges(ctx, r.log, r.loggedKeys)
+	r.loggedKeys = hostKeys
 	select {
 	case r.reloaded <- struct{}{}:
 	default:

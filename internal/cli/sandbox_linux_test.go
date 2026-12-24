@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -85,6 +86,7 @@ func needLandlock(t *testing.T) {
 //	rootread NAME  read a file through the os.Root opened before serving
 //	hang NAME      the disk of the directories with this name does not answer
 //	answer NAME    it does again
+//	trap TEXT      the next line of the log with this text panics
 //	stop           stop serving; the answer is "exit CODE"
 //
 // A file command answers "ok" or the error.
@@ -137,7 +139,8 @@ func serveChild(t *testing.T) bool {
 	ctx, cancel := context.WithCancel(disks.in(context.WithValue(t.Context(), hupKey{}, (<-chan os.Signal)(hup))))
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- run(ctx, append([]string{"serve", "--allow-root"}, args...), os.Stdout, os.Stderr) }()
+	logs := &trappedStderr{}
+	go func() { done <- run(ctx, append([]string{"serve", "--allow-root"}, args...), os.Stdout, logs) }()
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
@@ -184,6 +187,9 @@ func serveChild(t *testing.T) bool {
 		case "answer":
 			disks.answer(arg)
 			reply("ok")
+		case "trap":
+			logs.trap.Store(&arg)
+			reply("ok")
 		case "stop":
 			cancel()
 			reply("exit " + strconv.Itoa(<-done))
@@ -192,6 +198,17 @@ func serveChild(t *testing.T) bool {
 			reply("unknown command " + strconv.Quote(line))
 		}
 	}
+}
+
+// trappedStderr is stderr, which panics once at a line with the text trap.
+type trappedStderr struct{ trap atomic.Pointer[string] }
+
+func (w *trappedStderr) Write(p []byte) (int, error) {
+	if text := w.trap.Load(); text != nil && bytes.Contains(p, []byte(*text)) {
+		w.trap.Store(nil)
+		panic("test")
+	}
+	return os.Stderr.Write(p)
 }
 
 func closeFile(f *os.File, err error) error {
@@ -430,7 +447,7 @@ func (sb *sandboxed) allowed(t *testing.T, command string) {
 // reloaded counts the reloads that the log reports as ended; a reload logs
 // one of these lines after everything else it logs.
 func reloaded(log string) int {
-	return strings.Count(log, `msg="configuration reloaded"`) + strings.Count(log, `msg="configuration reload failed; the running configuration stays"`)
+	return strings.Count(log, `msg="configuration reloaded"`) + strings.Count(log, `msg="`+reloadFailed) + strings.Count(log, `msg="`+reloadHalfWay)
 }
 
 // reload reloads and returns the server.reload event that audit, the

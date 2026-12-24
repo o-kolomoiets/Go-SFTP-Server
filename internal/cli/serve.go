@@ -639,7 +639,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	r := &running{
 		flags: flags, opts: o, getenv: getenv, log: log, level: level, out: out, al: al, srv: srv,
 		metrics: metrics, hooks: dispatcher, c: c, mounts: mounts, tables: []*vfs.Table{mounts}, keys: keyFiles,
-		hostKeys: keys, hookSpecs: specsByName(hookSpecs), reloaded: make(chan struct{}, 1),
+		hostKeys: keys, loggedKeys: keys, hookSpecs: specsByName(hookSpecs), reloaded: make(chan struct{}, 1),
 		disks: disks, again: make(chan struct{}, 1),
 	}
 	r.setInUse()

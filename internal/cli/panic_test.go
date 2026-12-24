@@ -22,6 +22,7 @@ import (
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
 	"github.com/o-kolomoiets/go-sftp-server/internal/hostkey"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/server"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -39,7 +40,9 @@ func openIn(dir string) (n int) {
 
 // A panic before the new configuration is put in use fails the reload, as any
 // error does: the audit log and the metrics say so, nothing of the new
-// configuration stays open, and the next reload works.
+// configuration stays open, and the next reload works. After one that comes
+// while the server takes it over, the mounts from before stay open: the server
+// may go on with them.
 func TestReloadPanic(t *testing.T) {
 	t.Parallel()
 
@@ -47,6 +50,7 @@ func TestReloadPanic(t *testing.T) {
 		"the audit log is opened again": func(r *running) { r.out = nil },
 		"the configuration is read":     func(r *running) { r.getenv = func(string) string { panic("test") } },
 		"the switch is next":            func(*running) {}, // to a server that is nil
+		"the server switches":           func(r *running) { r.srv = &server.Server{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -85,19 +89,26 @@ access = { next = "full" }
 			if ok, restart := r.reload(t.Context(), ""); ok || restart != nil {
 				t.Errorf("reload() = %v, %v after a panic", ok, restart)
 			}
-			if _, err := os.Stat(filepath.Join(dir, "audit.log")); name == "the switch is next" && err != nil {
+			if _, err := os.Stat(filepath.Join(dir, "audit.log")); strings.Contains(name, "switch") && err != nil {
 				t.Errorf("the reload did not open the new audit log: %v\n%s", err, logs.String())
+			}
+			failed := reloadFailed
+			if name == "the server switches" {
+				failed = reloadHalfWay
+				if r.mounts == mounts || !mounts.Live() {
+					t.Error("the mounts from before are closed, or the next reload would start from them")
+				}
+				r.release()
+			} else if r.mounts != mounts || !mounts.Live() {
+				t.Error("the mounts in use are not those from before")
 			}
 			if n, m := openIn(next), openIn(dir); n+m != 0 {
 				t.Errorf("the new mount is open %d times, the new audit log %d times", n, m)
 			}
-			if r.mounts != mounts || !mounts.Live() {
-				t.Error("the mounts in use are not those from before")
-			}
 			if want := `"event":"server.reload","result":"error","reason":"internal","duration_ms":`; !strings.Contains(events.String(), want) {
 				t.Errorf("no %s in the audit log:\n%s", want, events.String())
 			}
-			for _, want := range []string{`level=ERROR msg="` + reloadPanicked + `" panic=`, reloadFailed} {
+			for _, want := range []string{`level=ERROR msg="` + reloadPanicked + `" panic=`, failed} {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("no %q in the log:\n%s", want, logs.String())
 				}
@@ -267,6 +278,86 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 	}
 	if err := c.Mkdir("/extra/dir"); err != nil {
 		t.Errorf("a connection made after the panic lost its mount: %v", err)
+	}
+}
+
+// What cannot be used keeps its running value: after the panic, that of the
+// configuration that was being put in use. A stop closes what the reload has
+// replaced.
+func TestReloadPanicKeepsRunning(t *testing.T) {
+	t.Parallel()
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, share := filepath.Join(dir, "gosftpd.toml"), filepath.Join(dir, "share")
+	files(t, dir, map[string]string{"share/f": "", "hook.secret": strings.Repeat("secret", 6)})
+	user := newSigner(t)
+	configure := func(name, hook string) { // the user and the host key
+		writeFile(t, path, `config_version = 1
+[server]
+listen = ["127.0.0.1:0"]
+host_keys = ["`+name+`_key"]
+host_key_auto_generate = true
+[reload]
+disconnect_removed_users = true
+[mounts.share]
+path = "`+filepath.ToSlash(share)+`"
+[users.`+name+`]
+authorized_keys = ["`+authorizedKey(user)+`"]
+access = { share = "full" }
+`+hook)
+	}
+	configure("old", "")
+	ts := startServe(t, "--config", path)
+	ts.panics = true
+	halfWay := func(from string) {
+		t.Helper()
+		held, err := ts.login(from, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		ts.stderr.setTrap("closing connection") // held
+		if ev := ts.reload(t, ts.stdout.String); ev["reason"] != "internal" {
+			t.Errorf("server.reload = %v\n%s", ev, ts.stderr.String())
+		}
+	}
+
+	const hook = "[[hooks]]\nname = \"notify\"\non = [\"fs.upload\"]\nwebhook = { url = \"http://127.0.0.1:9/\", secret_file = \"hook.secret\" }\n"
+	next, err := hostkey.Generate(filepath.Join(dir, "next_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure("next", hook)
+	halfWay("old")
+	files(t, dir, map[string]string{"next_key": "not a key", "hook.secret": "short"})
+	for range 2 {
+		if ev := ts.reload(t, ts.stdout.String); ev["result"] != "ok" {
+			t.Errorf("server.reload after the panic = %v", ev)
+		}
+	}
+	log := ts.stderr.String()
+	for _, want := range []string{"the running host keys stay", `hook \"notify\" keeps its running secret`, `msg="host key" role=current fingerprint=` + ssh.FingerprintSHA256(next.PublicKey())} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %s in the log:\n%s", want, log)
+		}
+	}
+	if n := strings.Count(log, `msg="host key"`); n != 1 {
+		t.Errorf("the log names the new host key %d times, want once:\n%s", n, log)
+	}
+	if used, _ := ts.hostKeyOf(t, "next", user); !sameKeys(used, next.PublicKey()) {
+		t.Errorf("the server has the host key %s", ssh.FingerprintSHA256(used))
+	}
+
+	configure("last", "")
+	halfWay("next")
+	if code := ts.stop(t); code != exitOK {
+		t.Errorf("exit code %d", code)
+	}
+	if n := openIn(share); n != 0 {
+		t.Errorf("the mount is still open %d times", n)
 	}
 }
 
