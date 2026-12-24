@@ -733,19 +733,12 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var background sync.WaitGroup // until the stop has waited for them
-	// A disk that does not answer can hold this one up: the stop goes on
-	// without it.
-	cleaned := make(chan struct{})
-	go func() {
-		defer close(cleaned)
-		cleanTemp(serveCtx, r.currentMounts, log, metrics)
-	}()
-	defer func() {
-		select {
-		case <-cleaned:
-		case <-time.After(time.Second):
-		}
-	}()
+	// These open the directories of the mounts, and Windows removes none that
+	// is open: serve --ephemeral removes its own at the end. A disk that does
+	// not answer can hold them up: the stop goes on without them.
+	var looking sync.WaitGroup
+	defer func() { waitAtMost(context.WithoutCancel(ctx), &looking, time.Second) }()
+	looking.Go(func() { cleanTemp(serveCtx, r.currentMounts, log, metrics) })
 	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, metrics, time.Minute) })
 	background.Go(func() { r.reloadLoop(serveCtx, hup) })
 	probe := auditProbeInterval // which a test sets; a stop may not wait for the goroutine
@@ -825,7 +818,7 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	sctx, cancelShutdown := context.WithTimeout(hurry, timeout)
 	defer cancelShutdown()
 	waiting, endWait := context.WithCancel(context.WithoutCancel(ctx))
-	err = srv.Shutdown(sctx, r.giveUp(waiting, sctx))
+	err = srv.Shutdown(sctx, r.giveUp(waiting, sctx, &looking))
 	endWait()
 	switch {
 	case err == nil:

@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
 	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
@@ -37,7 +40,7 @@ func TestMayEnd(t *testing.T) {
 
 // A stop waits for the connections it has closed while the disks answer, but
 // not for ever, and gives them up once a disk does not. Before the end of the
-// drain, and once they have ended, it gives nothing up.
+// drain, and once they have ended, it gives nothing up and looks at no disk.
 func TestGiveUp(t *testing.T) {
 	t.Parallel()
 	const patience, drain = 5 * time.Second, 30 * time.Second
@@ -67,7 +70,9 @@ func TestGiveUp(t *testing.T) {
 			defer table.Close()
 			synctest.Test(t, func(t *testing.T) {
 				answer := make(chan struct{})
+				var looks atomic.Int32
 				r := &running{log: slog.New(testutil.NoPanics(t, nil)), disks: &config.Disks{Patience: patience, Look: func(path string) {
+					looks.Add(1)
 					if tc.hung != "" && filepath.Base(path) == tc.hung {
 						<-answer
 					}
@@ -81,8 +86,9 @@ func TestGiveUp(t *testing.T) {
 				if tc.end > 0 {
 					time.AfterFunc(tc.end, ended)
 				}
+				var wg sync.WaitGroup
 				select {
-				case <-r.giveUp(waiting, drained):
+				case <-r.giveUp(waiting, drained, &wg):
 					if got := time.Since(began) - drain; got != tc.want || tc.want == 0 {
 						t.Errorf("given up %v after the drain, want %v", got, tc.want)
 					}
@@ -92,8 +98,62 @@ func TestGiveUp(t *testing.T) {
 					}
 				}
 				close(answer)
+				wg.Wait()
+				if during := tc.end > 0 && tc.end < drain; during != (looks.Load() == 0) {
+					t.Errorf("%d looks at the disks", looks.Load())
+				}
+				// The connections ended, and so did the stop, before this ran.
+				cancel()
+				ended()
+				looks.Store(0)
+				for range 20 {
+					r.giveUp(waiting, drained, &wg)
+				}
+				wg.Wait()
+				if n := looks.Load(); n != 0 {
+					t.Errorf("%d looks at the disks after the stop", n)
+				}
 			})
 		})
+	}
+}
+
+// A stop waits for a look at a disk that answers: serve --ephemeral removes
+// its directory at the end, and Windows removes none that is open.
+func TestStopEndsLooks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	alice := newSigner(t)
+	path := filepath.Join(dir, "gosftpd.toml")
+	files(t, dir, map[string]string{"inbox/": ""})
+	writeFile(t, path, `config_version = 1
+[server]
+listen = ["127.0.0.1:0"]
+host_keys = ["state/host_key"]
+host_key_auto_generate = true
+shutdown_timeout = "1s"
+[mounts.inbox]
+path = "`+filepath.ToSlash(filepath.Join(dir, "inbox"))+`"
+[users.alice]
+authorized_keys = ["`+authorizedKey(alice)+`"]
+access = { inbox = "full" }
+`)
+	var looks atomic.Int32 // that have not ended
+	disks := &config.Disks{Patience: 5 * time.Second, Look: func(string) {
+		looks.Add(1)
+		defer looks.Add(-1)
+		time.Sleep(200 * time.Millisecond)
+	}}
+	ts := startRunWith(t, func(ctx context.Context) context.Context { return context.WithValue(ctx, disksKey{}, disks) },
+		"serve", "--allow-root", "--config", path)
+	c := mustLogin(t, ts.addr, "alice", ssh.PublicKeys(alice)) // which stays until the stop closes it
+	defer c.Close()
+	if code := ts.stop(t); code != exitOK {
+		t.Errorf("exit %d:\n%s", code, ts.stderr.String())
+	}
+	// Now and then there was none: the connection had ended by then.
+	if n := looks.Load(); n != 0 {
+		t.Errorf("%d looks at the disk have not ended", n)
 	}
 }
 
