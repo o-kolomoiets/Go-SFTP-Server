@@ -14,6 +14,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
 )
 
 // The Activity section (M5b-05, ADR 0013 "Activity"): the server's
@@ -51,8 +52,12 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	// Tab moves on to the next control, not from cell to cell.
 	w.actTable.SetTabKeyNavigation(false)
 	w.actTable.VerticalHeader().SetVisible(false)
-	w.actTable.HorizontalHeader().SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
+	w.actTable.HorizontalHeader().SetSectionResizeMode(qt.QHeaderView__Fixed)
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
+	w.actTable.OnResizeEvent(func(super func(*qt.QResizeEvent), ev *qt.QResizeEvent) {
+		super(ev)
+		w.fitActivity(ev.Size().Width())
+	})
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
 	w.actNote = newLabel("")
@@ -71,26 +76,21 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 }
 
 // readActivity reads what gosftpd wrote to the audit log since the last
-// time: who is connected, what waits for a restart, and the activity.
-func (w *Window) readActivity() {
+// time: who is connected, what waits for a restart, and the activity. behind
+// is whether gosftpd has read its configuration since the window has; loaded
+// says that the window has just done so.
+func (w *Window) readActivity(loaded bool) (behind bool) {
 	snap, err := w.app.Activity()
 	if err != nil {
 		w.actState.SetText("The activity log cannot be read: " + err.Error())
-		return
+		return false
 	}
 	w.snap = snap
-	has := map[string]map[string]string{}
-	for _, s := range snap.Connected {
-		access, known := w.has[s.ConnID]
-		if !known {
-			access, _ = w.now().to(s.User)
-		}
-		has[s.ConnID] = access
+	if behind = w.state == sharing && snap.Reloads != w.reads; behind && loaded {
+		w.obeyed()
+		behind = false
 	}
-	w.has = has
-	if w.state == sharing {
-		w.pending = snap.Pending
-	}
+	w.has = w.granted(snap.Connected)
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who
@@ -103,6 +103,27 @@ func (w *Window) readActivity() {
 		w.whoChanged()
 	}
 	w.showActivity(false)
+	return behind
+}
+
+// granted is what the connections of sessions got, by connection: what
+// gosftpd served when somebody signed in on each.
+func (w *Window) granted(sessions []supervisor.Session) map[string]grant {
+	has := map[string]grant{}
+	for _, s := range sessions {
+		got, known := w.has[s.ConnID]
+		switch {
+		case known:
+		case s.Reloads < w.reads: // before gosftpd read this configuration
+			got, _ = w.before.grant(s.User)
+		case s.Reloads > w.reads: // after it read one that the window has not
+			continue
+		default:
+			got, _ = w.serves.grant(s.User)
+		}
+		has[s.ConnID] = got
+	}
+	return has
 }
 
 // showActivity shows the last snapshot; force redraws the table even
@@ -169,13 +190,29 @@ func activityNote(shown int, s app.Snapshot, path string) string {
 	return strings.Join(note, " ")
 }
 
+// fitActivity gives the columns the width that their texts need, in a table
+// of this width, as long as the last one, the file, stays in sight. What
+// does not fit ends in "…", and its tooltip has all of it.
+func (w *Window) fitActivity(width int) {
+	const person, what, folder, file = 1, 2, 4, 5
+	if len(w.actWidths) <= file {
+		return // nothing to list yet
+	}
+	left := width - min(w.actWidths[file], 140)
+	for i, needs := range w.actWidths[:file] {
+		if i == person || i == folder {
+			needs = min(needs, max(width/5, 60))
+		}
+		if i != what {
+			w.actTable.SetColumnWidth(i, needs)
+			left -= needs
+		}
+	}
+	w.actTable.SetColumnWidth(what, min(w.actWidths[what], max(left, 100)))
+}
+
 // fillActivity lists the entries in the table.
 func (w *Window) fillActivity(entries []app.Entry) {
-	// Columns that fit their contents are measured again after every cell
-	// that changes, over all the rows: seconds for a full table. So once,
-	// at the end.
-	header := w.actTable.HorizontalHeader()
-	header.SetSectionResizeMode(qt.QHeaderView__Fixed)
 	w.actTable.SetRowCount(len(entries))
 	now := time.Now()
 	for i, e := range entries {
@@ -186,7 +223,15 @@ func (w *Window) fillActivity(entries []app.Entry) {
 			w.actTable.SetItem(i, j, item)
 		}
 	}
-	header.SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
+	// The columns are measured here, once. QHeaderView__ResizeToContents
+	// would do it after every cell that changes, over all the rows: seconds
+	// for a full table.
+	header := w.actTable.HorizontalHeader()
+	w.actWidths = w.actWidths[:0]
+	for i := range activityColumns {
+		w.actWidths = append(w.actWidths, max(w.actTable.SizeHintForColumn(i), header.SectionSizeHint(i)))
+	}
+	w.fitActivity(w.actTable.Viewport().Width())
 }
 
 // plainToolTip is a tooltip that shows text as it is. Qt takes a tooltip
@@ -216,7 +261,7 @@ func (w *Window) clearActivity() {
 		w.fail("Could not keep where the activity was cleared", err.Error())
 		return
 	}
-	w.readActivity()
+	w.readActivity(false)
 	w.showActivity(true)
 	w.setStatus("Cleared the activity view, also of what the filter left out. The activity log keeps every entry.")
 }

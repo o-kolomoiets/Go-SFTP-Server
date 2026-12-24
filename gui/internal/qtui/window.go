@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -74,6 +75,7 @@ type Window struct {
 	stop       *qt.QPushButton
 	stopNow    *qt.QPushButton
 	restartNow *qt.QPushButton
+	portNote   *qt.QLabel // why the port cannot be changed now
 
 	details *qt.QGroupBox
 	fields  map[string]*qt.QLineEdit
@@ -86,6 +88,7 @@ type Window struct {
 	actFilter    *qt.QLineEdit
 	actClear     *qt.QPushButton
 	actTable     *qt.QTableWidget
+	actWidths    []int // what the texts of each column need
 	actNote      *qt.QLabel
 	actWarnings  *qt.QPlainTextEdit
 	actWarnLabel *qt.QLabel
@@ -107,14 +110,20 @@ type Window struct {
 	shown    supervisor.Details // the connection details shown
 	who      []string           // who is connected, as last shown
 	quitDone bool               // quit once gosftpd has exited
-	// has is what the people connected could do when they connected, by
-	// connection: folder name to permissions.
-	has map[string]map[string]string
-	// pending are the settings that apply only once gosftpd starts again.
-	// The window restarts it once nobody is connected. held is set after
-	// an error, until the next change: then only Restart now does.
-	pending []string
-	held    bool
+	// serves is what gosftpd serves since it read a configuration last, for
+	// the reads'th time (Snapshot.Reloads), and before what it did until
+	// then. Once nobody is connected, the window restarts it for what waits
+	// for that. held is set after an error, until the next change: then only
+	// Restart now does.
+	serves, before served
+	reads          int
+	held           bool
+	// unread is why gosftpd has not read the configuration as it is now, and
+	// retell is set once the status said so, until it says that it has.
+	unread unread
+	retell bool
+	// has is what the people connected got, by connection.
+	has map[string]grant
 	// hurry ends the wait of a restart under way when it is closed; nil
 	// when there is none, or it was closed.
 	hurry chan struct{}
@@ -134,6 +143,10 @@ type Window struct {
 	// last began at checked.
 	checking bool
 	checked  time.Time
+	// told is what the status told last of the folders that are not simply
+	// shared, by name. A change that finds another one says nothing of it:
+	// the next look does.
+	told map[string]standing
 	// lost is the control that gets the focus back, nil for none, and
 	// keeping is set while keepFocus runs.
 	lost    *lostFocus
@@ -199,9 +212,6 @@ func New(a *app.App, opts Options) *Window {
 	frame := qt.NewQVBoxLayout2()
 	frame.AddWidget2(w.scroll.QWidget, 1)
 	frame.AddLayout(w.buildButtons().QLayout)
-	w.waiting = newLabel("")
-	w.waiting.SetVisible(false)
-	frame.AddWidget(w.waiting.QWidget)
 	w.status = newLabel("")
 	w.status.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 	frame.AddWidget(w.status.QWidget)
@@ -210,6 +220,10 @@ func New(a *app.App, opts Options) *Window {
 	w.more.SetAccessibleName("Details of the last message")
 	w.more.SetVisible(false)
 	frame.AddWidget(w.more.QWidget)
+	// Below what a change did: what of it does not apply yet.
+	w.waiting = newLabel("")
+	w.waiting.SetVisible(false)
+	frame.AddWidget(w.waiting.QWidget)
 	central := qt.NewQWidget2()
 	central.SetLayout(frame.QLayout)
 	w.win.SetCentralWidget(central)
@@ -225,7 +239,7 @@ func New(a *app.App, opts Options) *Window {
 func (w *Window) buildButtons() *qt.QHBoxLayout {
 	w.start = newButton("Start sharing", w.startSharing)
 	w.stop = newButton("Stop sharing", w.stopClicked)
-	w.stopNow = newButton("Stop now", func() { w.stopSharing(true) })
+	w.stopNow = newButton("Stop now", w.stopNowClicked)
 	w.stopNow.SetAccessibleDescription("Ends the connections still open")
 	w.restartNow = newButton("Restart now", w.restartClicked)
 	w.restartNow.SetAccessibleDescription("Starts the server again, to apply what waits for that")
@@ -329,7 +343,11 @@ func (w *Window) buildServer() *qt.QGroupBox {
 	w.port.SetValue(app.DefaultPort)
 	w.port.SetAccessibleName("Port")
 	w.port.SetMaximumWidth(120)
-	form.AddRow3("Port:", w.port.QWidget)
+	w.portNote = newLabel("")
+	port := qt.NewQHBoxLayout2()
+	port.AddWidget(w.port.QWidget)
+	port.AddWidget2(w.portNote.QWidget, 1)
+	form.AddRow4("Port:", port.QLayout)
 	w.onConflict = newComboBox()
 	for _, ch := range onConflictChoices {
 		w.onConflict.AddItem(ch.label)
@@ -373,7 +391,7 @@ func (w *Window) Show() {
 			case w.opts.StartSharing:
 				w.startSharing()
 			case len(cur.Missing) > 0:
-				w.setStatus(notFound(cur.Settings.Folders, cur.Missing))
+				w.setStatus(w.tellOf(cur.Unshared))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -400,6 +418,8 @@ func (w *Window) show(cur app.Current) {
 		w.port.SetValue(cur.Port())
 	}
 	w.cur = cur
+	others := w.app.Replaced()
+	maps.DeleteFunc(w.told, func(name string, _ standing) bool { return w.standing(name, others) == isShared })
 	w.showConfig()
 }
 
@@ -417,10 +437,15 @@ func (w *Window) showConfig() {
 }
 
 // tick is the window's own work, every pollEvery: it reads the activity,
-// starts gosftpd again when that waited for the last person to disconnect,
-// and looks for the folders now and then.
+// and the configuration when gosftpd has without being asked, as for a
+// SIGHUP or a disk that answers again; it starts gosftpd again when that
+// waited for the last person to disconnect, and looks for the folders now
+// and then.
 func (w *Window) tick() {
-	w.readActivity()
+	if w.readActivity(false) && w.quiet() {
+		w.do(change{look: true, run: func(context.Context, app.Current) (app.Change, error) { return app.Change{Reloaded: true}, nil }})
+		return
+	}
 	if w.restartDue() {
 		w.restart("")
 		return
@@ -563,31 +588,39 @@ func (w *Window) startSharing() {
 }
 
 // startFailed shows why gosftpd did not start; before is what to say
-// first.
+// first. A folder that another one took the place of is told with it: the
+// next look would tell of it instead of the error.
 func (w *Window) startFailed(err error, before, warnings string) {
+	fail := func(summary, more string) {
+		if others := w.app.Replaced(); len(others) > 0 {
+			summary = strings.TrimSuffix(summary, ".") + ". " + replaced(others, sharedLater)
+			w.app.Told(others)
+		}
+		w.fail(before+summary, more)
+	}
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
-		w.setMissing(me.Names)
-		w.fail(cmp.Or(before, "Sharing did not start. ")+notFound(w.cur.Settings.Folders, me.Names), warnings)
+		before = cmp.Or(before, "Sharing did not start. ")
+		fail(w.tellOf(me.Unshared), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
-		w.fail(before+"This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", err.Error())
+		fail("This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", err.Error())
 		return
 	}
 	se, ok := errors.AsType[*supervisor.StartError](err)
 	if !ok {
-		w.fail(before+err.Error(), joinNonEmpty(commandOf(err), warnings))
+		fail(err.Error(), joinNonEmpty(commandOf(err), warnings))
 		return
 	}
 	if se.Kind != "listen" {
-		w.fail(before+se.Error(), joinNonEmpty(warnings, se.Stderr))
+		fail(se.Error(), joinNonEmpty(warnings, se.Stderr))
 		return
 	}
 	why := "Another program may use this port: choose another one."
 	if strings.Contains(se.Message, "permission denied") {
 		why = "This system keeps ports below 1024 for itself: choose a higher one, such as 2022."
 	}
-	w.fail(fmt.Sprintf("%sCould not listen on %s: %s. %s", before, se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
+	fail(fmt.Sprintf("Could not listen on %s: %s. %s", se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
 	w.focus(w.port.QWidget)
 }
 
@@ -609,11 +642,18 @@ func joinNonEmpty(parts ...string) string {
 // without the person added next would mislead.
 func (w *Window) started(d supervisor.Details, user, msg string) {
 	w.showDetails(d, user)
-	w.who, w.has, w.pending, w.held = nil, nil, nil, false
+	w.who, w.has, w.held, w.unread, w.retell, w.told = nil, nil, false, unread{}, false, nil
+	w.serves, w.reads = served{cur: w.cur}, w.snap.Reloads
+	w.serves.cur.Dirs = w.app.Opened(w.cur.Settings.Folders)
+	w.before = w.serves
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
 	if msg == "" {
 		msg = fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port)
+	}
+	if names := w.app.Replaced(); len(names) > 0 {
+		msg += " " + replaced(names, sharedNow)
+		w.app.Told(names)
 	}
 	w.setStatus(msg)
 	w.showMore(joinNonEmpty(w.note, strings.Join(w.app.LogTail(), "\n")))
@@ -644,12 +684,22 @@ func (w *Window) stopClicked() {
 	}
 }
 
+// stopNowClicked is Stop now: with people connected it asks first and
+// names them, as Stop sharing does, unless that was pressed before it.
+func (w *Window) stopNowClicked() {
+	if w.state == sharing && len(w.who) > 0 && !w.confirm("Stop sharing now?", isAre(w.who)+" connected. Their connections end at once, and transfers under way are cut off.") {
+		return
+	}
+	w.stopSharing(true)
+}
+
 // stopSharing stops gosftpd: at once with now, else after the open
 // connections end, for up to 30 s.
 func (w *Window) stopSharing(now bool) {
 	switch {
 	case w.state == sharing:
 		w.setState(stopping)
+		w.showMore("") // an error before does not matter any more
 		w.app.Stop()
 		if now {
 			w.stopSharing(true)
@@ -669,7 +719,8 @@ func (w *Window) exited() {
 		return // the exit of the server Restart replaces: restarted reports
 	}
 	err := w.app.Exited()
-	w.who, w.has, w.pending, w.held = nil, nil, nil, false
+	w.who, w.has, w.held, w.unread, w.retell = nil, nil, false, unread{}, false
+	w.serves, w.before = served{}, served{}
 	w.setState(idle)
 	if err != nil {
 		// Also on stderr: a window closed to quit is gone before anyone
@@ -678,7 +729,7 @@ func (w *Window) exited() {
 		first, more, _ := strings.Cut(err.Error(), "\n")
 		w.fail(first, more)
 	} else {
-		w.setStatus("Sharing stopped.")
+		w.setStatus("Sharing stopped.") // below may stand what a change made meanwhile says
 	}
 }
 
@@ -773,6 +824,12 @@ func (w *Window) enable() {
 	w.onConflict.SetEnabled(editable)
 	// The port changes when sharing starts.
 	w.port.SetEnabled(!w.busy && w.state == idle)
+	note := ""
+	if w.state == sharing || w.state == stopping || w.state == restarting {
+		note = "Stop sharing to change it."
+	}
+	w.portNote.SetText(note)
+	w.port.SetAccessibleDescription(note)
 	w.start.SetEnabled(!w.busy && w.state == idle)
 	w.stop.SetEnabled(w.state == sharing)
 	w.stopNow.SetEnabled(w.state == sharing || w.state == stopping)

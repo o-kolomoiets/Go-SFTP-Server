@@ -125,7 +125,7 @@ func TestErrorHoldsRestart(t *testing.T) {
 	mainthread.Wait(func() { access("full") })
 	settled(t, w, "partner's access", sharing)
 	mainthread.Wait(func() {
-		if len(w.pending) == 0 {
+		if len(w.serves.pending) == 0 {
 			t.Error("nothing waits for a restart")
 		}
 		w.AddFolder(inbox + "/{user}") // refused before gosftpd is asked

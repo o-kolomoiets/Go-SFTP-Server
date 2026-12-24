@@ -243,12 +243,12 @@ server grows by a few kilobytes.
     folder X was moved or deleted"). Today an empty folder would be
     created again at the old path.
   - `--allow-missing`: with `--no-create`, a folder that cannot be used
-    now gives a warning, as on a reload, and not an error. Without it,
-    one folder on a disk that is not connected keeps the GUI from writing
-    any other change, also one that takes a folder from someone. The
-    first version kept such changes in the window until the folder was
-    found; a review showed a folder reported as removed that people still
-    used.
+    now, as one that is missing or that its user may not open, gives a
+    warning, as on a reload, and not an error. Without it, one folder on a
+    disk that is not connected keeps the GUI from writing any other change,
+    also one that takes a folder from someone. The first version kept such
+    changes in the window until the folder was found; a review showed a
+    folder reported as removed that people still used.
   - With `--force`, `init` checks the new file together with its
     includes, as `config validate --check-fs` does, and refuses to write
     an invalid one. It loads or generates the host key, then replaces
@@ -364,12 +364,93 @@ Otherwise the environment could:
     for the folders every 10 s, off its own thread, and marks those that
     are gone. A folder whose path ends in `{user}` is there when the
     directory above it is.
+  - A folder that the person has no permission to open holds up a start as
+    well. In v0.6.0-rc.3 the window took any folder, the start failed with
+    gosftpd's own words, and `config validate --check-fs` found nothing
+    wrong: a newcomer who added somebody else's folder could no longer
+    share at all. Now the check opens every directory, as a start does. The
+    window asks the system before it adds a folder (access(2), which opens
+    nothing and so brings up no question of macOS), and refuses one that
+    the person may not open; one that they may not write to becomes
+    read-only. A folder that is closed to them later is marked, and what to
+    do about it said, as for one that is gone. Only `EACCES` counts: macOS
+    answers `EPERM` for Documents and the like until the person allows
+    them, which it asks once gosftpd opens them.
+  - What people can still do in a closed folder depends on what gosftpd has
+    open, and the window says it. A folder that was closed itself
+    (`chmod 0`) gosftpd keeps: whoever is connected is refused like
+    everybody else, and all can use it again as soon as it is opened. When
+    only listing it is denied (`chmod a-r`), people can still get files by
+    name, so the window does not say that it cannot be shared. When a
+    directory above it was closed, or another closed one took its place,
+    the window has gosftpd reload, which lets go of it: nobody who connects
+    gets it, but whoever is connected keeps it and is named. So is whoever
+    is connected when the directory is closed that holds a folder of each
+    person's own (`{user}`): gosftpd opened theirs when they connected.
+  - The window does not work out by itself what gosftpd has open. Three
+    reviews in a row found a case where it was wrong: a folder that was gone
+    and came back between two looks, a reload that gosftpd refused, someone
+    who connected meanwhile. gosftpd says it: `server.reload` names the
+    mounts that it does not serve (`mounts_unavailable`, ADR 0005), and
+    `fs.denied` those that a session lacks from its start. What a connection
+    got the window takes from the last reload that succeeded before its
+    login, since gosftpd holds a connection to the configuration that it
+    signed in under, and not from the files or from what is there now. A
+    connection counts from its login to its end, also while no session is
+    open on it: OpenSSH keeps one open with `ControlPersist`, and a session
+    started there later has what the login had.
+  - gosftpd also reads its configuration without the window having asked: for
+    a SIGHUP from a terminal, or once a disk answers again. The window then
+    reads it too, and looks for the folders: it must not show one
+    configuration while gosftpd uses another.
+  - What gosftpd refuses by its rules the window refuses before it asks
+    gosftpd, in words that name the folder and not the mount, such as one
+    that holds the app's own state directory. For one inside another or
+    around it, the window asks whether to share it instead: "remove the
+    other one first" could not be followed when that was the only folder,
+    as the last one cannot be removed. Nobody gets access to the new folder
+    by it, whatever its name is.
   - gosftpd keeps a folder's directory open, and so would share it on after
     it was moved, deleted or replaced by another one at the same path. The
-    window compares the directory it finds with the one gosftpd opened, and
-    has it reload when they differ, also when a folder is back. Not when the
-    folder's disk does not answer: then a reload changes nothing, and
-    gosftpd makes one by itself when it does.
+    window compares what it finds with what it found when it last had
+    gosftpd reload, and has it reload again when that differs, also when a
+    folder is back, or was gone only at the look before: gosftpd may have
+    opened it, or let go of it, in between. It asks once more when gosftpd
+    says otherwise than the look, since the two do not look at the same
+    moment, but not twice about the same directory: gosftpd may have a
+    reason that no look tells. Not when the folder's disk does not answer:
+    then a reload changes nothing, and gosftpd makes one by itself when it
+    does. A folder on a disk that is mounted on demand is looked at with a
+    slash at the end of its path, which mounts the disk as opening it does:
+    the look would find the mount point otherwise, and gosftpd the disk.
+  - A reload that fails, as while somebody edits `config.toml`, is made
+    again only once gosftpd would find another configuration: another text,
+    another owner or mode of a file (gosftpd refuses one that others may
+    write to), one more or less. The files that editors keep beside a
+    person's, such as `.#partner.toml`, do not count, as gosftpd does not
+    read them. Until then the window says that gosftpd shares as before. It
+    waits for another configuration, too, when somebody breaks the one that
+    gosftpd has just read before the window has read it. What a setting made
+    by hand names outside `config.toml` and `users.d`, such as a
+    `revoked_keys_file`, is not looked at: when that file was the reason, the
+    next change in the window has gosftpd read everything again.
+  - Another directory in a folder's place may hold files that nobody meant
+    to share, so the window says that it is another one. It compares, by
+    device and inode number, with the last one there that could be shared,
+    also when there was none for a while or a closed one, and also while it
+    does not share. When that one is shared it says as gosftpd has it: at
+    once, once the server has started again (under Landlock), or not. When
+    the folder's disk goes too, it forgets which one it was: FAT, exFAT and
+    network disks may number a folder anew once they are back, and a window
+    that calls a folder another one each time its disk is connected teaches
+    people not to read that. So another folder on a disk that was away goes
+    unnoticed, and so does one made anew in place of a deleted one when it
+    gets the number of that one, as on ext4. Nothing but an open directory
+    keeps a number from being used again: gosftpd has it open while the app
+    shares, until a look finds the folder gone and has gosftpd let go of it.
+    Under Landlock the kernel keeps it for as long as gosftpd runs. The time
+    of birth would tell the two apart, but on Linux Go's standard library
+    does not read it, and not every file system has one.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give
@@ -398,8 +479,9 @@ Otherwise the environment could:
   - After `user set` narrows someone's access, or a folder is removed or
     made read-only, the GUI names those of the people connected who keep
     more than they have now, until they disconnect, and offers the same
-    restart as below. When a change gives someone connected more, it says
-    that they have it once they connect again.
+    restart as below. When a change gives someone connected more, or a folder
+    is back that they do not have, it names the folder and says that they
+    have it once they connect again: the same message may tell of others.
 - **Restarts.** The GUI restarts gosftpd only for the keys a reload lists
   in `restart_required`, or when the person asks.
   - On Linux, under Landlock, a new folder and upload rights on a
@@ -413,15 +495,18 @@ Otherwise the environment could:
     writes `session.end` and `server.stop` to the audit log, whose events
     carry no pid. A second server on the same port and log would mix its
     events with the new one's; a review reproduced this with v0.5.0.
-  - So the GUI restarts only when no session is open: a `session.start`
-    without its `session.end`. While one is, it names what waits and for
-    whom, and restarts by itself once the last one ends.
+  - So the GUI restarts only while nobody is signed in: while the audit log
+    has no `auth.success` without the `conn.close` of its connection (with
+    `audit.events` made by hand without `conn`: no `session.start` without
+    its `session.end`). While somebody is, it names what waits and for whom,
+    and restarts by itself once the last of them has disconnected.
   - **Restart now** does not wait for that: it asks, naming the people
     connected, and says that their transfers may be cut. Pressed again
     while gosftpd drains, it sends the second SIGTERM.
   - Before it stops gosftpd the GUI checks what a start would refuse: the
-    version, that every folder is there, and `config validate --check-fs`.
-    When one fails, gosftpd is not stopped, and shares as before.
+    version, that every folder is there and can be opened, and
+    `config validate --check-fs`. When one fails, gosftpd is not stopped,
+    and shares as before.
   - After an error it does not restart by itself, so that the error stays
     on the screen, until the next change or Restart now.
   - M5b-04's "never by a restart that drops uploads" becomes: never

@@ -133,6 +133,16 @@ failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 | `test/gui/e2e.py` | The desktop app on Linux through its accessibility tree, sharing a folder and receiving a file | CI's `gui` job |
 | `test/bench/run.sh` | The benchmarks | Locally, or the Bench workflow |
 
+One of the desktop app's Go tests, `TestFoldersAtRandom` in
+`gui/internal/qtui`, moves, closes and replaces a shared folder in a random
+order, the same one each time, and compares what the window says with what
+people get. After a change of what the window tells of folders, try more and
+other orders, in `gui/`:
+
+```sh
+GUI_RANDOM_LOOKS=100 GUI_RANDOM_SEED=2 go test -count=1 -run '^TestFoldersAtRandom$' ./internal/qtui
+```
+
 The Go tests in `test/docs` check parts of the documentation against the
 code:
 

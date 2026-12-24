@@ -5,6 +5,8 @@ package supervisor
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -331,12 +333,48 @@ func CheckKey(key string) error {
 	case strings.ContainsFunc(key, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }):
 		return errors.New("the public key holds a line break: paste one key, which is one line")
 	}
-	if !slices.ContainsFunc(strings.Fields(key), func(f string) bool {
-		return slices.ContainsFunc(keyTypes, func(t string) bool { return strings.HasPrefix(f, t) })
-	}) {
-		return errors.New("that is not a public key: paste the whole line, which begins with its type, such as ssh-ed25519")
+	typed := false
+	fields := strings.Fields(key)
+	for i, f := range fields {
+		if !slices.ContainsFunc(keyTypes, func(t string) bool { return strings.HasPrefix(f, t) }) {
+			continue // an option, the key itself or a word of the comment
+		}
+		if i+1 < len(fields) && wholeKey(f, fields[i+1]) {
+			return nil
+		}
+		typed = true
 	}
-	return nil
+	if typed {
+		return errors.New("a part of the public key is missing: paste the whole line in one piece, " +
+			"from its type, such as ssh-ed25519, to its end")
+	}
+	return errors.New("that is not a public key: paste the whole line, which begins with its type, such as ssh-ed25519")
+}
+
+// wholeKey reports whether blob, the base64 text after the type typ in an
+// authorized_keys line, is a whole key: fields that each begin with their
+// length, the first of which repeats the type.
+func wholeKey(typ, blob string) bool {
+	if strings.Contains(typ, "-cert-") { // which has other fields too
+		return true
+	}
+	b, err := base64.StdEncoding.DecodeString(blob)
+	if err != nil {
+		return false
+	}
+	n := 0
+	for ; len(b) > 0; n++ {
+		if len(b) < 4 {
+			return false
+		}
+		size := int64(binary.BigEndian.Uint32(b))
+		b = b[4:]
+		if size > int64(len(b)) || n == 0 && string(b[:size]) != typ {
+			return false
+		}
+		b = b[size:]
+	}
+	return n > 1
 }
 
 // passwordChars are the characters of a generated password: 32, none of

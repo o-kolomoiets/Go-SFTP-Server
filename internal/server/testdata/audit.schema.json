@@ -5,7 +5,7 @@
   "context": ["conn_id", "remote_addr", "local_addr", "proxy_addr", "user", "session_id"],
   "events": {
     "server.start": {"required": ["version", "listen"], "optional": ["metrics_listen", "trusted_proxies", "landlock"]},
-    "server.reload": {"required": ["result", "duration_ms"], "optional": ["reason", "restart_required", "disconnected", "trusted_proxies", "trigger"]},
+    "server.reload": {"required": ["result", "duration_ms"], "optional": ["reason", "restart_required", "mounts_unavailable", "disconnected", "trusted_proxies", "trigger"]},
     "server.stop": {},
     "server.audit_recovered": {},
     "conn.reject": {"required": ["reason"], "optional": ["suppressed"]},

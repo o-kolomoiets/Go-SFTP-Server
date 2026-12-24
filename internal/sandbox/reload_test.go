@@ -208,8 +208,8 @@ func TestCheckDedicatedLater(t *testing.T) {
 	checkFindings(t, rs.Check(Uses(c)), "users.bob.authorized_keys_file /etc/gosftpd/bob.pub have=none")
 }
 
-// TestCheckUnresolvable: a path that exists but cannot be resolved is not
-// covered.
+// TestCheckUnresolvable: what cannot be resolved is not covered, but a
+// restart is not what it needs.
 func TestCheckUnresolvable(t *testing.T) {
 	t.Parallel()
 	m := newMemFS(t).files("/etc/gosftpd/config.toml", "/etc/gosftpd/keys/a.pub").dirs("/srv/sftp/inbox")
@@ -223,13 +223,24 @@ func TestCheckUnresolvable(t *testing.T) {
 	addUser(c, "b", "/etc/gosftpd/keys/b.pub")
 	checkFindings(t, rs.Check(Uses(c)))
 
+	// Nor for a file in a directory that may not be searched, which Landlock
+	// does not deny.
 	m.noSearch("/etc/gosftpd/keys")
-	checkFindings(t, rs.Check(Uses(c)),
-		"users.a.authorized_keys_file /etc/gosftpd/keys/a.pub have=none",
-		"users.b.authorized_keys_file /etc/gosftpd/keys/b.pub have=none")
-	if rs.Covers(native("/etc/gosftpd/keys/a.pub"), ReadFile) {
+	checkFindings(t, rs.Check(Uses(c)))
+	key := native("/etc/gosftpd/keys/a.pub")
+	if rs.Covers(key, ReadFile) {
 		t.Error("Covers is true for a path that cannot be resolved")
 	}
+	denied := &fs.PathError{Op: "open", Path: key, Err: fs.ErrPermission}
+	if got := rs.Explain(denied, ReadFile); got.Error() != denied.Error() {
+		t.Errorf("Explain = %v", got)
+	}
+
+	// A link that leads nowhere for another reason is reported.
+	m.remove("/etc/gosftpd/keys/b.pub").symlink("/etc/gosftpd/loop.pub", "loop.pub")
+	c.Users = map[string]*config.User{}
+	addUser(c, "c", "/etc/gosftpd/loop.pub")
+	checkFindings(t, rs.Check(Uses(c)), "users.c.authorized_keys_file /etc/gosftpd/loop.pub have=none")
 }
 
 func TestNilRuleset(t *testing.T) {

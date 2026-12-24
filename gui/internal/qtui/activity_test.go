@@ -77,12 +77,67 @@ func TestSizeAndWhen(t *testing.T) {
 	}
 }
 
+// A long text does not push the file out of sight, and has all the room
+// that the others leave, whatever the fonts.
+func TestActivityColumns(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	mainthread.Wait(w.poll.Stop)
+	const what, file = 2, 5
+	renamed := "Uploaded under another name: /report.pdf existed"
+	long := strings.Repeat("Refused to upload: they can add to the end of their own unfinished uploads only. ", 2)
+	for _, tc := range []struct {
+		window int // its width; it opens with 720
+		e      app.Entry
+		cut    bool // not all of What is in sight
+	}{
+		{1200, app.Entry{User: "partner", Folder: "Inbox", What: renamed, File: "/2026/report.pdf"}, false},
+		{720, app.Entry{User: "partner", Folder: "Inbox", What: long, File: "/a"}, true},
+		{720, app.Entry{User: "anna.smith", Folder: "From clients", What: long, File: "/2026/report.pdf"}, true},
+		{720, app.Entry{User: strings.Repeat("m", 32), Folder: strings.Repeat("M", 40), What: long, File: "/" + long}, true},
+		{1200, app.Entry{}, true}, // the same entry: only the window changes
+		{720, app.Entry{}, true},
+	} {
+		mainthread.Wait(func() {
+			w.win.Resize(tc.window, 760)
+			if tc.e.What == "" {
+				tc.e = w.snap.Entries[0]
+				return
+			}
+			tc.e.Time = time.Now()
+			w.snap = app.Snapshot{Entries: []app.Entry{tc.e}}
+			w.showActivity(true)
+		})
+		width := 0
+		waitFor(t, "the table", func() bool {
+			width = w.actTable.Viewport().Width()
+			return w.actTable.IsVisible() && width < tc.window && width > tc.window-200
+		})
+		mainthread.Wait(func() {
+			got, needs := w.actTable.ColumnWidth(what), w.actWidths[what]
+			if (got < needs) != tc.cut || got < 100 {
+				t.Errorf("%+v: What is %d wide and needs %d", tc.e, got, needs)
+			}
+			x := w.actTable.ColumnViewportPosition(file)
+			switch room := width - x; {
+			case room < min(w.actWidths[file], 100):
+				t.Errorf("%+v: the file begins at %d of %d", tc.e, x, width)
+			case tc.cut && got > 100 && room > min(w.actWidths[file], 140):
+				t.Errorf("%+v: What is cut, and the file has %d and needs %d", tc.e, room, w.actWidths[file])
+			}
+			if tip := w.actTable.Item(0, what).ToolTip(); tip != plainToolTip(tc.e.What) {
+				t.Errorf("the tooltip of what happened: %q", tip)
+			}
+		})
+	}
+}
+
 // Uploads appear in the activity, the filter narrows them, and Clear
 // activity hides them.
 func TestActivityView(t *testing.T) {
 	w, a, share := newWindow(t, Options{})
 	key, pub := gosftpdtest.KeyPair(t)
 	port := gosftpdtest.FreePort(t)
+	add(t, w, share)
 	mainthread.Wait(func() {
 		a.PrefsPath = filepath.Join(t.TempDir(), "gosftpd-gui.conf")
 		if w.actFilter.AccessibleName() == "" || w.actTable.AccessibleName() == "" || w.actTable.TabKeyNavigation() {
@@ -91,7 +146,6 @@ func TestActivityView(t *testing.T) {
 		if !w.actNote.IsVisible() || w.actTable.IsVisible() || w.actState.Text() != "Not sharing." {
 			t.Errorf("before the first share: state %q", w.actState.Text())
 		}
-		w.AddFolder(share)
 		w.name.SetText("partner")
 		w.useKey.SetChecked(true)
 		w.key.SetText(pub)

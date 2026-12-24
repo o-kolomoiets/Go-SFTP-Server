@@ -110,7 +110,7 @@ func TestFormCheck(t *testing.T) {
 	folders := []supervisor.Folder{{Name: "Inbox", Path: "/srv/inbox"}}
 	nobody := Current{}
 	someone := Current{Configured: true, People: []supervisor.Person{{Name: "alice"}}}
-	const key = "ssh-ed25519 AAAA"
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB5c4KVv9tJouc2wDHtXSkI5C/pTUjQ0U5HIEIX2y/Sk"
 	for _, tc := range []struct {
 		name  string
 		form  Form
@@ -335,7 +335,7 @@ func TestStartErrors(t *testing.T) {
 // not found.
 func isMissing(err error, names ...string) bool {
 	me, ok := errors.AsType[*MissingError](err)
-	return ok && slices.Equal(me.Names, names)
+	return ok && slices.Equal(me.Missing, names)
 }
 
 // A server that dies is reported with what it logged.

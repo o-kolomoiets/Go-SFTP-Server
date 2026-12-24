@@ -1093,16 +1093,22 @@ the checks succeed does gosftpd switch:
   `mounts.NAME.read_only`, `mounts.NAME.create`, `audit.output`, `hooks`, or
   the key of a file); an include file, a revocation list or the configuration
   file itself fails the reload. Every such error in the log adds "outside the
-  Landlock ruleset applied at start; restart gosftpd".
+  Landlock ruleset applied at start; restart gosftpd". What lies in a
+  directory that gosftpd may not search is not among them: there the
+  directory's permissions deny it, and the log says `permission denied` only.
 
 Problems that concern one user or one mount do not stop a reload: an
 `authorized_keys_file` that is missing, unsafe, empty or not a regular file
 gives that user no keys (so deleting the file, or linking it to `/dev/null`,
 revokes them), and a mount that fails its checks (a disk that is not
-mounted with `require_mountpoint`, a missing directory, a missing `--dir`)
-is unavailable until the next reload. A mount whose disk does not answer
-stays as it was, or is left out when it is new, and gosftpd reloads once
-more by itself when the disk answers ([A disk that does not
+mounted with `require_mountpoint`, a missing directory, one that gosftpd may
+not open, a missing `--dir`) is unavailable until the next reload; the audit
+log's `server.reload` names it in `mounts_unavailable`. A directory that
+gosftpd serves already and that now denies it access (`chmod 0`) it keeps
+open: users are refused there, by the directory's permissions, until these
+allow it again, which takes no reload. A mount whose disk
+does not answer stays as it was, or is left out when it is new, and gosftpd
+reloads once more by itself when the disk answers ([A disk that does not
 answer](operations.md#a-disk-that-does-not-answer)). Only a pipe, such as
 that of `--authorized-keys <(...)`, which can be read once, keeps the keys
 read from it before. Likewise a missing or unsafe `auth.trusted_user_ca_keys_file`
@@ -1110,8 +1116,9 @@ trusts no CA. The revocation list is the exception: a
 `revoked_keys_file` that cannot be read or parsed fails the reload, since
 reading less of it would un-revoke keys.
 Anything else (a syntax error, an invalid value, an unsafe configuration
-file) keeps the running configuration; the error goes to the log, and the
-audit log gets `server.reload` with `"result":"error"`. Only a bug in gosftpd
+file, a new `audit.output` that cannot be opened) keeps the running
+configuration; the error goes to the log, and the audit log gets
+`server.reload` with `"result":"error"`. Only a bug in gosftpd
 (`"reason":"internal"`) can stop a reload half way: the log then says that some
 of the new settings may be in use, and to reload again or restart gosftpd.
 
@@ -1286,8 +1293,8 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 | Command | What it does |
 |---|---|
 | `gosftpd serve` | Runs the server, with the [configuration file](#where-the-file-comes-from) or without one ([Zero-config](#zero-config), [Ephemeral mode](#ephemeral-mode), [Atmoz mode](#atmoz-mode)). |
-| `gosftpd init` | Writes `./gosftpd.toml`, or `--out FILE`, with mode 0600, a host key in `--state-dir` (default `<user config dir>/gosftpd`) and an empty `users.d/` next to the file, for `user add --write`. The user from `--user` (default: your login name) gets full access to every `--dir` (default `./share`, created at the first start) with the keys of `--authorized-keys FILE` (default `~/.ssh/authorized_keys`; without that file, a placeholder that `config validate` refuses until you replace it with a key); `--no-user` adds none (it needs a `--dir`, and refuses one whose part before `=` is not a valid mount name). `--listen` (repeatable), `--on-conflict`, `--read-only MOUNT` (repeatable), `--no-create` (`create = false`; each directory must exist, or with `--allow-missing` one that is not there now, such as on a disk that is not connected or does not answer, gives a warning, and gosftpd starts once it is back), `--password-logins` (`auth.methods = ["publickey", "password"]`), `--disconnect-removed-users` and `--audit-output FILE` (a missing directory of the file is created with mode 0700) set the matching keys. Never overwrites without `--force`. With `--force` it checks the new file with the files it includes, as `config validate --check-fs` does, writes it only if it is valid, through a temporary file and a rename, and keeps `users.d/` and the host key; a user without keys and a symbolic link at `--out` are refused. |
-| `gosftpd config validate [--check-fs]` | Checks the configuration and lists the problems of one stage at a time: unknown keys, then values, then paths, keys and permissions, which `--check-fs` checks. Run it as the user that runs gosftpd: root is refused the host keys, which belong to that user. With `--check-fs`, on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
+| `gosftpd init` | Writes `./gosftpd.toml`, or `--out FILE`, with mode 0600, a host key in `--state-dir` (default `<user config dir>/gosftpd`) and an empty `users.d/` next to the file, for `user add --write`. The user from `--user` (default: your login name) gets full access to every `--dir` (default `./share`, created at the first start) with the keys of `--authorized-keys FILE` (default `~/.ssh/authorized_keys`; without that file, a placeholder that `config validate` refuses until you replace it with a key); `--no-user` adds none (it needs a `--dir`, and refuses one whose part before `=` is not a valid mount name). `--listen` (repeatable), `--on-conflict`, `--read-only MOUNT` (repeatable), `--no-create` (`create = false`; each directory must exist, and the user that runs `init` must be able to open it, or with `--allow-missing` one that cannot be used now, such as on a disk that is not connected or does not answer, gives a warning, and gosftpd starts once it can), `--password-logins` (`auth.methods = ["publickey", "password"]`), `--disconnect-removed-users` and `--audit-output FILE` (a missing directory of the file is created with mode 0700) set the matching keys. Never overwrites without `--force`. With `--force` it checks the new file with the files it includes, as `config validate --check-fs` does, writes it only if it is valid, through a temporary file and a rename, and keeps `users.d/` and the host key; a user without keys and a symbolic link at `--out` are refused. |
+| `gosftpd config validate [--check-fs]` | Checks the configuration and lists the problems of one stage at a time: unknown keys, then values, then paths, keys and permissions, which `--check-fs` checks. Run it as the user that runs gosftpd: root is refused the host keys, which belong to that user, and could open directories that that user cannot. With `--check-fs`, on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
 | `gosftpd config show [--json]` | Prints the effective configuration, with the password hashes and the full webhook URLs, which may hold a token: do not post it. With `--json` it prints part of it as one JSON object instead; see [`config show --json`](#config-show---json). |
 | `gosftpd config example [--full]` | Prints an example. |
 | `gosftpd user add NAME --key FILE\|KEY --access MOUNT=PERMISSIONS…` | Prints a `[users.NAME]` block to append. `--password-hash` adds a password, or `--password-stdin` reads it from the first line of standard input and stores its argon2id hash (neither the password nor its hash is then an argument). `--expires` adds an expiry: a duration from now (`720h`) or a date, which means the start of that day in this machine's time zone. `--principal` sets `principals`, `--allow-from` (repeatable) sets `allow_from`. With `--write` it checks the configuration with the new user, writes `users.d/NAME.toml` (the directory of an `include` pattern; mode and group like the configuration file) and prints the connection details for the user: host, port, host key fingerprint, `sftp` command (`--host` sets the host name), and the `ssh-keygen` command to sign a certificate when CAs are trusted. A user that could not log in (disabled, expired, no key, password or certificate principal that `auth.methods` allows) is refused unless `--force`; with trusted CAs, a user needs no key. |

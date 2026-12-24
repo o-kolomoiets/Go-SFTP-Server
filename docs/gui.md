@@ -9,7 +9,7 @@ a team taking a partner's upload. It shares while its window is open. For a
 server that runs all the time, use the [server packages](install.md)
 instead.
 
-This page describes the app as it is from the release candidate v0.6.0-rc.3
+This page describes the app as it is from the release candidate v0.6.0-rc.4
 on; the window of v0.6.0-rc.2 looks different. To build it from the source,
 run `make gui`, then `bin/gosftpd-gui --gosftpd bin/gosftpd`
 ([development.md](development.md) says what that needs).
@@ -161,8 +161,12 @@ files](#where-it-keeps-its-files) says which to delete.
    the window shows. It holds only letters from a to z, digits, spaces, dots,
    hyphens and underscores. When the folder's own name has others, or
    another folder has the same, the window asks for a name and suggests one:
-   `Ubergabe` for Übergabe. A folder inside another shared one, or around it,
-   cannot be shared as well.
+   `Ubergabe` for Übergabe. The window refuses a folder that cannot be
+   shared, and says why: one that you have no permission to open, and your
+   whole home folder, which holds the app's own keys. A folder and one inside
+   it cannot both be shared: the window asks whether to share the new one
+   instead. A folder that you may not write to yourself becomes **Read
+   only**.
 2. Under **People**, give the person a **Name** and say how they sign in.
    They type the name as their user name. The window says below it which
    names can be used, and suggests one when yours cannot: `ben.miller` for
@@ -170,8 +174,8 @@ files](#where-it-keeps-its-files) says which to delete.
    - A **Password**: type one, or **Generate…** a strong one. The app shows a
      generated password only once, in a window of its own: **Copy password**,
      and send it before you copy anything else. Do not put it into the message
-     with the connection details: send it another way, such as by phone. The
-     app does not refuse a weak password.
+     with the connection details: send it in one of its own or, better, another
+     way, such as by phone. The app does not refuse a weak password.
    - Their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
      which they [make and send you](#a-key-instead-of-a-password). It is not
      a secret. Never accept a private key.
@@ -365,8 +369,8 @@ the window says *not found* next to it within about ten seconds, and stops
 sharing it. The other folders stay shared. **Find…** shares it from its new
 place, and the people who may use it keep their access. When it comes back
 to its old place, the window shares it again by itself. When another folder
-takes its name and place, that one is shared from then on; the window tells you
-only if you were sharing when it happened.
+takes its name and place, that one is shared instead, and the window says so:
+look whether it holds only what those people may have.
 
 Someone who was connected before keeps the folder that you moved until they
 disconnect: the window names them.
@@ -376,6 +380,8 @@ Two things can wait, and the window says below its buttons which, and for
 whom:
 
 - Someone who is connected keeps the access they had until they disconnect.
+  Some programs stay connected when they are done: gosftpd ends a connection
+  after 15 minutes without use.
 - Some changes need gosftpd to start again, such as a new folder on Linux,
   where Landlock, a protection in the kernel, keeps gosftpd inside the
   folders it shared when it started. The app does that by itself as soon as
@@ -419,7 +425,7 @@ after failed logins, others as gosftpd wrote them.
 ## Stop sharing
 
 **Stop sharing** asks first when someone is connected, then waits up to 30
-seconds for them to finish. **Stop now** asks nothing: it ends their
+seconds for them to finish. **Stop now** does not wait: it asks, then ends their
 connections at once, which cuts what they are uploading. Closing the window
 stops sharing too: it asks as **Stop sharing** does, and stays open while they
 finish. The app keeps the folders, the people and the host key: the next time
@@ -508,21 +514,33 @@ key, which people's programs will warn about.
   connect it; if you were not sharing, press **Start sharing** then. Remove a
   folder that is gone for good. When it was the only one, first add another
   folder and give each person access to it under **Access…**.
+- **"You have no permission to open the folder …"**: the folder belongs to
+  another user of this computer, or its permissions keep you out. Its owner
+  can change that; else choose another folder. While such a folder is in the
+  list, sharing does not start: press **Remove** next to it to share the
+  others. When it is the only one, first add another folder and give each
+  person access to it under **Access…**. A folder that you lose the
+  permission for while you share it is named too, and the others stay shared.
+  Whoever is connected may keep that folder until they disconnect: the window
+  names them, and **Stop sharing** ends their connections.
 - **"The disk of the folder … does not answer"**, a warning under
   **Activity**: the folder is on a network drive whose server is gone, or on
   a disk that fails. The other folders stay shared, and what you change
   applies as always. People can use the folder again once its disk answers:
   gosftpd then looks at it by itself, and the warning goes away. **Stop
-  sharing** can take longer meanwhile.
+  sharing** can take longer meanwhile. On macOS the reason may also be a
+  question on the screen, whether the app may use the folder: answer it.
 - **"gosftpd does not answer"** after a change: it is saved, but gosftpd did
   not say within 20 seconds that it uses it. **Stop now**, then **Start
   sharing**, applies it.
 - **macOS says the app is damaged or cannot be opened**: download the
   `.dmg` again and check it against `checksums.txt`, then follow the steps
   under [macOS](#macos).
-- **A shared folder on macOS shows no files to people**: macOS has not
-  given the app access to it. Allow it in System Settings, Privacy &
-  Security, Files and Folders, then stop and start sharing.
+- **On macOS, sharing does not start and says "operation not permitted"**,
+  or a shared folder shows no files to people: macOS has not given the app
+  access to that folder, as it asks before a program may use Documents,
+  Desktop, Downloads or another disk. Allow it in System Settings, Privacy &
+  Security, Files and Folders, then start sharing again.
 - **"… because of an error in gosftpd"**, a warning under **Activity**: a
   bug ended somebody's connection, or something that gosftpd does in the
   background. Sharing goes on, and they can connect again. Copy the warning

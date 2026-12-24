@@ -392,7 +392,7 @@ func initDirs(o initOptions, mounts []initMount) error {
 	for i, m := range mounts {
 		problem := initDirProblem(m.path, slices.Contains(silent, m.path))
 		if problem != "" && !o.allowMissing {
-			return usageError{fmt.Errorf("--dir %q: %s (with --no-create each directory must exist, unless --allow-missing is given)", o.dirs[i], problem)}
+			return usageError{fmt.Errorf("--dir %q: %s (with --no-create gosftpd must find each directory and be able to open it, unless --allow-missing is given)", o.dirs[i], problem)}
 		}
 		mounts[i].missing = problem
 	}
@@ -417,6 +417,9 @@ func initDirProblem(path string, silent bool) string {
 		return err.Error()
 	case !fi.IsDir():
 		return path + " is not a directory"
+	}
+	if err := vfs.CheckDir(path); err != nil {
+		return err.Error()
 	}
 	return ""
 }

@@ -271,6 +271,9 @@ func TestReloadUnavailableMount(t *testing.T) {
 	if len(warns) != 1 || !strings.Contains(warns[0].Error(), "zfile") {
 		t.Errorf("warnings = %v", warns)
 	}
+	if was, is := t1.Unavailable(), t2.Unavailable(); len(was) != 0 || !slices.Equal(is, []string{"disk", "zfile"}) {
+		t.Errorf("Unavailable = %q before, %q after the reload", was, is)
+	}
 	if t1.Mount("keep").dir.refs != 2 {
 		t.Errorf("shared directory has %d references, want 2", t1.Mount("keep").dir.refs)
 	}
@@ -453,6 +456,9 @@ func TestReloadSilentMount(t *testing.T) {
 	if t2.Mount("keep").dir != t1.Mount("keep").dir || t2.Mount("keep").Options().OnConflict != ConflictReject || len(t2.Reopened()) != 0 {
 		t.Errorf("the mount got another directory (reopened %v) or not its new options", t2.Reopened())
 	}
+	if got := t2.Unavailable(); len(got) != 0 {
+		t.Errorf("Unavailable = %q, with the directory open", got)
+	}
 	if got := readVirtual(t, session(t, t2, "alice", t2.FullAccess()), "/keep/f.txt"); got != "keep" {
 		t.Errorf("read %q", got)
 	}
@@ -475,8 +481,8 @@ func TestReloadSilentMount(t *testing.T) {
 		if want := `mount "` + tc.spec.Name + `" is unavailable: ` + NoAnswer(keep); len(warns) != 1 || warns[0].Error() != want {
 			t.Errorf("warnings %v, want %s", warns, want)
 		}
-		if next.Mount(tc.spec.Name) != nil || next.Mount("move") == nil {
-			t.Errorf("%s was opened, or the other mount left out", tc.spec.Name)
+		if next.Mount(tc.spec.Name) != nil || next.Mount("move") == nil || !slices.Equal(next.Unavailable(), []string{tc.spec.Name}) {
+			t.Errorf("%s was opened, or the other mount left out: %q", tc.spec.Name, next.Unavailable())
 		}
 		_ = next.Close()
 	}

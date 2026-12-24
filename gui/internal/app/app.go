@@ -64,9 +64,24 @@ type App struct {
 	// having been asked to; itselfFrom is logSeq when that began.
 	itself     bool
 	itselfFrom int
-	// seen is what the last look found where a folder should be, by path:
-	// nil for nothing. shared is what of it gosftpd opened (Look).
-	seen, shared map[string]fs.FileInfo
+	// seen is what the last look found where a folder should be, by path,
+	// and asked what it was when gosftpd was last asked to look too: nil once
+	// a look found something else, for which it has to be asked again. It had
+	// read its configuration askedAt times then (Activity.Reloads). It says
+	// which folders it does not share (Activity.Unavailable): disputed is what
+	// it was asked again for because it said otherwise.
+	seen, asked, disputed map[string]*look
+	askedAt               int
+	// opened is what asked was at first (Opened).
+	opened map[string]*look
+	// refused is set when gosftpd did not use the configuration then. It
+	// does not before that reports another one.
+	refused func() bool
+	// known is the directory that is shared as the folder there, also while
+	// it is gone or closed, and replaced are the folders where the last look
+	// found another one (Replaced).
+	known    map[string]fs.FileInfo
+	replaced []supervisor.Folder
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -105,12 +120,9 @@ type Current struct {
 	ByHand []string
 	// Drop is set for a change whose person agreed to lose ByHand with it.
 	Drop bool
-	// Missing are the names of the folders that are not where they were:
-	// moved, renamed or deleted, or on a disk that is not connected.
-	// gosftpd does not start while one is; one that runs shares the
-	// others.
-	Missing []string
-	People  []supervisor.Person
+	Unshared
+	Dirs   map[string]fs.FileInfo // the directories of the folders, as Found has them
+	People []supervisor.Person
 }
 
 // PasswordRewrites reports whether giving someone a password writes
@@ -138,8 +150,22 @@ func (c Current) Port() int {
 // before. It refuses a state directory whose users.d/ holds people
 // without a configuration: a first share would keep their files, and
 // their grants would go to new folders that happen to have the names of
-// their old ones.
+// their old ones. When it cannot be read while sharing, gosftpd is to read
+// it once it is another one (Look), and so are the callers.
 func (a *App) Load(ctx context.Context) (Current, error) {
+	another := a.G.Layout.Changed()
+	cur, err := a.load(ctx)
+	if err != nil {
+		a.mu.Lock()
+		if a.srv != nil && a.refused == nil {
+			a.refused = another
+		}
+		a.mu.Unlock()
+	}
+	return cur, err
+}
+
+func (a *App) load(ctx context.Context) (Current, error) {
 	if !a.G.Layout.Exists() {
 		files, err := filepath.Glob(filepath.Join(a.G.Layout.UsersDir(), "*.toml"))
 		if err != nil {
@@ -168,7 +194,9 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	// The first read of the audit log may take a moment: here, off the
 	// window's thread, and not at its first Poll.
 	_, _ = a.Poll()
-	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: a.Missing(s.Folders), People: ps}, nil
+	a.forgetOthers(s.Folders)
+	found := a.Look(s.Folders)
+	return Current{Configured: true, Settings: s, ByHand: byHand, Unshared: found.Unshared, Dirs: found.Dirs, People: ps}, nil
 }
 
 // Form is what the person filled in to share.
@@ -370,7 +398,7 @@ var ErrSharing = errors.New("already sharing")
 // a server that a GUI before this one started has exited. waiting, if not
 // nil, gets that server's pid before Start waits for it. Done then tells
 // when gosftpd exits. It fails with a *MissingError when a folder is not
-// there.
+// there, or closed.
 func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Details, error) {
 	a.mu.Lock()
 	running := a.srv != nil
@@ -390,9 +418,9 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	// sessions follow, and may come before Start returns.
 	a.mu.Lock()
 	a.logTail, a.warnings, a.reloaded, a.itself = nil, nil, false, false
-	a.opensLocked()
 	_ = a.pollLocked()
 	a.activity.Exited()
+	a.asksLocked()
 	a.mu.Unlock()
 	srv, err := a.G.Start(ctx, a.log)
 	if err != nil {
@@ -411,7 +439,7 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 }
 
 // startable refuses a start that cannot succeed: with a gosftpd of another
-// version than the GUI's, or with a folder that is not there (a
+// version than the GUI's, or with a folder that is not there, or closed (a
 // *MissingError).
 func (a *App) startable(ctx context.Context) error {
 	if a.Version != "" {
@@ -423,8 +451,8 @@ func (a *App) startable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if names := a.Missing(s.Folders); len(names) > 0 {
-		return &MissingError{Names: names}
+	if found := a.Look(s.Folders); len(found.Missing) > 0 {
+		return &MissingError{found.Unshared}
 	}
 	return nil
 }
@@ -630,6 +658,11 @@ func (a *App) pollLocked() error {
 	}
 	for _, e := range events {
 		a.activity.Apply(e)
+		if e.Name == "server.reload" && e.Result != "ok" && a.srv != nil && a.refused == nil {
+			// Nobody waits for the answer: gosftpd reads by itself, or was
+			// slow. It is asked again, which says what is wrong.
+			a.refused = func() bool { return true }
+		}
 	}
 	return err
 }

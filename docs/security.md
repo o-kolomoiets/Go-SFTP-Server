@@ -283,7 +283,9 @@ restart, and `server.reload` names its key in `restart_required`
 
 Every permission error on a path the rules do not cover adds "outside the
 Landlock ruleset applied at start; restart gosftpd" in the operational log,
-also when the configuration file itself is read. An audit log on `stderr`
+also when the configuration file itself is read. Only one in a directory that
+gosftpd may not search does not: that is for the directory's permissions to
+allow, not for Landlock. An audit log on `stderr`
 (`/dev/stderr`) has no rule and is not opened again at reload: the
 descriptor opened at start stays. When `/etc/resolv.conf` or `/etc/hosts`
 was replaced by rename after the start, webhooks resolve names again only

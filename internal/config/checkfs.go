@@ -106,7 +106,7 @@ func (c *Config) checkMounts(p *problems, reload bool, silent []string) (unavail
 		mp := &problems{}
 		switch path := c.Mounts[name].Path; {
 		case !slices.Contains(silent, path):
-			c.checkMount(mp, name)
+			c.checkMount(mp, name, reload)
 		case !reload:
 			mp.errorf(c.mountKey(name), "%s", vfs.NoAnswer(hostDir(path)))
 		}
@@ -125,7 +125,10 @@ func (c *Config) checkMounts(p *problems, reload bool, silent []string) (unavail
 	return unavailable
 }
 
-func (c *Config) checkMount(p *problems, name string) {
+// checkMount checks the directory of the mount name. On a reload it does not
+// try to open it: the mount table does, which may still have it open from
+// before, and under Landlock a new one opens only after a restart.
+func (c *Config) checkMount(p *problems, name string, reload bool) {
 	m, k := c.Mounts[name], c.mountKey(name)
 	dir := hostDir(m.Path)
 	fi, err := os.Stat(dir)
@@ -149,8 +152,14 @@ func (c *Config) checkMount(p *problems, name string) {
 		p.errorf(k, "%s is not a directory", dir)
 		return
 	}
-	if m.RequireMountpoint {
-		checkMountpoint(p, key("mounts", name, "require_mountpoint"), dir, fi)
+	if m.RequireMountpoint && !checkMountpoint(p, key("mounts", name, "require_mountpoint"), dir, fi) {
+		return // what is below the disk that is missing may well be closed
+	}
+	if !reload {
+		if err := vfs.CheckDir(dir); err != nil {
+			p.errorf(k, "%v", err)
+			return
+		}
 	}
 	if !m.ReadOnly {
 		warnReadOnlyFS(p, k, m.Path, dir)
@@ -339,13 +348,14 @@ func (mi mountInfo) locate(path string) (dev, rel string, ok bool) {
 // internal name: by the user's directory.
 func AtmozKey(m *Mount) string { return "atmoz directory " + m.Path }
 
-// checkMountpoint fails if dir is on the same filesystem as its parent:
-// the disk meant to be mounted there is missing (ROADMAP §6.1 item 9).
-func checkMountpoint(p *problems, k, dir string, fi fs.FileInfo) {
+// checkMountpoint fails, and returns false, if dir is on the same
+// filesystem as its parent: the disk meant to be mounted there is missing
+// (ROADMAP §6.1 item 9).
+func checkMountpoint(p *problems, k, dir string, fi fs.FileInfo) bool {
 	parent, err := os.Stat(filepath.Dir(dir))
 	if err != nil {
 		p.errorf(k, "%v", err)
-		return
+		return false
 	}
 	same, known := sameDevice(fi, parent)
 	switch {
@@ -353,7 +363,9 @@ func checkMountpoint(p *problems, k, dir string, fi fs.FileInfo) {
 		p.warnf(k, "cannot be checked on %s", runtime.GOOS)
 	case same:
 		p.errorf(k, "%s is not a mount point (it is on the same filesystem as its parent); is the disk mounted?", dir)
+		return false
 	}
+	return true
 }
 
 func (c *Config) checkHostKeys(p *problems) {

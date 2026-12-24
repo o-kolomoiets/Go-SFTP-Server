@@ -36,6 +36,7 @@ type Event struct {
 	Result          string    `json:"result"`
 	Reason          string    `json:"reason"`
 	RestartRequired string    `json:"restart_required"`
+	Unavailable     string    `json:"mounts_unavailable"`
 	Trigger         string    `json:"trigger"` // of a reload that gosftpd made by itself: disk
 	Disconnected    int       `json:"disconnected"`
 	Landlock        string    `json:"landlock"`
@@ -53,19 +54,29 @@ type ReloadResult struct {
 	// restart; under Landlock also a new folder, or upload rights on a
 	// read-only one (ADR 0011).
 	RestartRequired []string
+	// Unavailable are the folders that gosftpd does not share since.
+	Unavailable []string
 	// Disconnected is how many connections the reload closed: those of
 	// the people disabled or removed (disconnect_removed_users).
 	Disconnected int
 }
 
 func (e Event) reloadResult() ReloadResult {
-	r := ReloadResult{OK: e.Result == "ok", Reason: e.Reason, Disconnected: e.Disconnected}
-	for k := range strings.SplitSeq(e.RestartRequired, ",") {
-		if k = strings.TrimSpace(k); k != "" {
-			r.RestartRequired = append(r.RestartRequired, k)
+	return ReloadResult{
+		OK: e.Result == "ok", Reason: e.Reason, Disconnected: e.Disconnected,
+		RestartRequired: split(e.RestartRequired), Unavailable: split(e.Unavailable),
+	}
+}
+
+// split returns the names of a comma-separated list.
+func split(list string) []string {
+	var names []string
+	for name := range strings.SplitSeq(list, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
 		}
 	}
-	return r
+	return names
 }
 
 // Follower reads the audit log as it grows.
@@ -198,11 +209,27 @@ func (f *Follower) Poll() (events []Event, reset bool, err error) {
 }
 
 // Session is a person connected: an SFTP session that has started and
-// not ended.
+// not ended, or a connection without one, on which they can start another
+// at any time.
 type Session struct {
-	ConnID, SessionID string
+	ConnID, SessionID string // SessionID is "" for a connection without one
 	User, RemoteAddr  string
 	Since             time.Time
+	// Without are the folders that gosftpd could not open for the session,
+	// though the person may use them. Homeless are those of them that hold a
+	// folder of each person's own, but none of this one's.
+	Without, Homeless []string
+	// Reloads is Activity's when the person signed in: what gosftpd had read
+	// by then applies to the connection for as long as it lasts.
+	Reloads int
+}
+
+// lacks notes that gosftpd could not open the folder named name.
+func (s *Session) lacks(name, reason string) {
+	s.Without = append(slices.Clip(s.Without), name)
+	if reason == "home_missing" || reason == "home_not_dir" {
+		s.Homeless = append(slices.Clip(s.Homeless), name)
+	}
 }
 
 // MaxTransfers is how many transfers Activity keeps.
@@ -211,14 +238,21 @@ const MaxTransfers = 2000
 // Activity is what the audit log says now: whether gosftpd serves, who
 // is connected and the latest transfers.
 type Activity struct {
-	Running   bool
-	Landlock  string // server.start's landlock: v2 to v5, off, unavailable, ...
-	Sessions  map[string]Session
+	Running  bool
+	Landlock string // server.start's landlock: v2 to v5, off, unavailable, ...
+	Sessions map[string]Session
+	// conns are the connections open, by ConnID; User is "" before a login.
+	conns     map[string]Session
 	Transfers []Event // the newest last
 	Dropped   bool    // there were more transfers, older ones
 	// Pending are the settings that wait for a restart: what the last
 	// reload named, also one that gosftpd made by itself.
 	Pending []string
+	// Unavailable are the folders that gosftpd does not share, by the same
+	// reload: whoever connects gets them no more.
+	Unavailable []string
+	// Reloads counts the reloads that succeeded.
+	Reloads int
 	// Known are the people of the configuration. Failed logins of others
 	// are not listed: anyone who finds the server tries names.
 	Known map[string]bool
@@ -235,26 +269,41 @@ var transferEvents = map[string]bool{
 // Apply takes in an event, in the order of the log.
 func (a *Activity) Apply(e Event) {
 	if a.Sessions == nil {
-		a.Sessions = map[string]Session{}
+		a.Sessions, a.conns = map[string]Session{}, map[string]Session{}
 	}
 	key := e.ConnID + "/" + e.SessionID
 	switch {
 	case e.Name == "server.start":
 		// Only sessions after the last server.start count: a stop that
 		// was cut short wrote no session.end.
-		a.Running, a.Landlock, a.Pending = true, e.Landlock, nil
+		a.Running, a.Landlock, a.Pending, a.Unavailable = true, e.Landlock, nil, nil
 		clear(a.Sessions)
+		clear(a.conns)
 	case e.Name == "server.reload":
 		if r := e.reloadResult(); r.OK { // else it serves what it did
-			a.Pending = r.RestartRequired
+			a.Pending, a.Unavailable = r.RestartRequired, r.Unavailable
+			a.Reloads++
 		}
 	case e.Name == "server.stop":
 		a.Exited()
+	case e.Name == "conn.accept":
+		a.conns[e.ConnID] = Session{}
+	case e.Name == "auth.success":
+		// With audit.events set by hand, the log may not tell when the
+		// connection ends: then only sessions count.
+		if _, ok := a.conns[e.ConnID]; ok {
+			a.conns[e.ConnID] = Session{ConnID: e.ConnID, User: e.User, RemoteAddr: e.RemoteAddr, Since: e.Time, Reloads: a.Reloads}
+		}
 	case e.Name == "session.start":
-		a.Sessions[key] = Session{ConnID: e.ConnID, SessionID: e.SessionID, User: e.User, RemoteAddr: e.RemoteAddr, Since: e.Time}
+		s := Session{ConnID: e.ConnID, SessionID: e.SessionID, User: e.User, RemoteAddr: e.RemoteAddr, Since: e.Time, Reloads: a.Reloads}
+		if c := a.conns[e.ConnID]; c.User != "" {
+			s.Reloads = c.Reloads
+		}
+		a.Sessions[key] = s
 	case e.Name == "session.end":
 		delete(a.Sessions, key)
 	case e.Name == "conn.close":
+		delete(a.conns, e.ConnID)
 		for k, s := range a.Sessions {
 			if s.ConnID == e.ConnID {
 				delete(a.Sessions, k)
@@ -274,6 +323,15 @@ func (a *Activity) Apply(e Event) {
 		}
 		a.list(e)
 	case transferEvents[e.Name]:
+		// Without an op it is about the folder itself.
+		if s, ok := a.Sessions[key]; ok && e.Name == "fs.denied" && e.Op == "" && e.Mount != "" {
+			s.lacks(e.Mount, e.Reason)
+			a.Sessions[key] = s
+			if c := a.conns[e.ConnID]; c.User != "" && !slices.Contains(c.Without, e.Mount) {
+				c.lacks(e.Mount, e.Reason)
+				a.conns[e.ConnID] = c
+			}
+		}
 		a.list(e)
 	}
 }
@@ -307,22 +365,29 @@ func (a *Activity) Clear() { a.Transfers, a.Dropped = nil, false }
 // stop that wrote neither session.end nor server.stop (Stop now, or a
 // stop after the GUI died).
 func (a *Activity) Exited() {
-	a.Running, a.Pending = false, nil
+	a.Running, a.Pending, a.Unavailable = false, nil, nil
 	clear(a.Sessions)
+	clear(a.conns)
 }
 
 // Reset forgets the transfers: the log became another file or shorter, and
-// Poll reads it again from its start. Who is connected stays, and what
-// waits for a restart: that log does not tell of what came before.
-func (a *Activity) Reset() {
-	*a = Activity{Running: a.Running, Landlock: a.Landlock, Sessions: a.Sessions, Pending: a.Pending, Known: a.Known}
-}
+// Poll reads it again from its start. The rest stays, such as who is
+// connected: that log does not tell of what came before.
+func (a *Activity) Reset() { a.Clear() }
 
-// Connected returns the sessions, the oldest first.
+// Connected returns the sessions, and the connections of people that have
+// none, the oldest first.
 func (a *Activity) Connected() []Session {
 	out := make([]Session, 0, len(a.Sessions))
+	busy := map[string]bool{}
 	for _, s := range a.Sessions {
 		out = append(out, s)
+		busy[s.ConnID] = true
+	}
+	for id, c := range a.conns {
+		if c.User != "" && !busy[id] {
+			out = append(out, c)
+		}
 	}
 	slices.SortFunc(out, func(x, y Session) int {
 		if c := x.Since.Compare(y.Since); c != 0 {

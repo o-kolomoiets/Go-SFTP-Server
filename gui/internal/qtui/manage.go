@@ -360,7 +360,13 @@ func (w *Window) applyPassword(p supervisor.Person, pw string, warned bool) {
 // mayCut asks before a change that ends the connections of the person
 // named name, when they are connected.
 func (w *Window) mayCut(name, question, when string) bool {
-	return !w.cuts() || !slices.Contains(w.who, name) || w.confirm(question, fmt.Sprintf("%s is connected. Their connection ends at once%s, and a transfer under way is cut off.", name, when))
+	return !w.cuts() || !slices.Contains(w.who, name) || w.confirm(question, endsNow(name, when))
+}
+
+// endsNow says that a change ends the connection of the person named name;
+// when is on what condition, "" for none.
+func endsNow(name, when string) string {
+	return fmt.Sprintf("%s is connected. Their connection ends at once%s, and a transfer under way is cut off.", name, when)
 }
 
 // cuts reports whether gosftpd ends the connections of people who may not
@@ -399,11 +405,11 @@ func expired(p supervisor.Person, now time.Time) bool {
 }
 
 func (w *Window) removePerson(p supervisor.Person) {
-	ends := ""
-	if w.cuts() {
-		ends = ", and their connections end"
+	text := p.Name + " may no longer log in."
+	if w.cuts() && slices.Contains(w.who, p.Name) {
+		text += " " + endsNow(p.Name, "")
 	}
-	if !w.confirm("Remove "+p.Name+"?", p.Name+" may no longer log in"+ends+". To let them in again, add them again.") {
+	if !w.confirm("Remove "+p.Name+"?", text+" To let them in again, add them again.") {
 		return
 	}
 	w.do(change{done: fmt.Sprintf("Removed %s.", p.Name), run: func(ctx context.Context, _ app.Current) (app.Change, error) {

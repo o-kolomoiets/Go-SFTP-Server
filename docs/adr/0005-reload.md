@@ -87,7 +87,9 @@ reload in progress.
 - So before a reload touches a mount it asks all mount directories at once,
   each in a goroutine of its own, and waits at most 5 seconds for them
   together. The time counts from when a disk was asked: a reload that comes
-  meanwhile does not ask it again.
+  meanwhile does not ask it again. The question is all that gosftpd does
+  next, opening the directory too: a disk may answer the rest from the
+  kernel's memory and still hold up whoever opens it.
 - One that is known to be silent is asked again, as another disk may be
   mounted there by now or the old one detached, but gets a fifth of the time;
   at most 32 such questions wait at a time, each holds a thread. One that did
@@ -168,9 +170,10 @@ answers. A time limit on every request would cut slow disks that work.
    the old table.
 4. Audit `server.reload` with `result`, `duration_ms`, and `reason`
    (`config`, `mounts`, `audit_output`; `internal` since ADR 0016) or
-   `restart_required` and
-   `disconnected`, and `trigger` when no SIGHUP caused it. The error text goes only to the operational log: it can
-   name host paths, which the audit log never does.
+   `restart_required`, `mounts_unavailable` (the mounts that the new table
+   does not serve; the desktop app goes by it, ADR 0013) and `disconnected`,
+   and `trigger` when no SIGHUP caused it. The error text goes only to the
+   operational log: it can name host paths, which the audit log never does.
 
 Everything that can fail happens in step 2, and nothing in step 2 changes
 running state; step 3 cannot fail.

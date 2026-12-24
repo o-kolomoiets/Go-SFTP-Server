@@ -221,6 +221,12 @@ type Snapshot struct {
 	// (Restart), as the last reload named them. That may be one that
 	// gosftpd made by itself, because a disk answered again.
 	Pending []string
+	// Unavailable are the folders that gosftpd does not share, by the same
+	// reload.
+	Unavailable []string
+	// Reloads counts the reloads that succeeded: a session with a lower
+	// number began before the last one.
+	Reloads int
 }
 
 // Warning is a warning or error of gosftpd, in plain words.
@@ -233,12 +239,13 @@ type Warning struct {
 // Activity polls the audit log and returns what the activity view
 // shows. Before the first share there is no log, and nothing to show.
 func (a *App) Activity() (Snapshot, error) {
-	connected, err := a.Poll()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := Snapshot{Sharing: a.srv != nil, Connected: connected}
+	err := a.pollLocked()
+	s := Snapshot{Sharing: a.srv != nil, Reloads: a.activity.Reloads}
 	if s.Sharing {
-		s.Landlock, s.Pending = a.activity.Landlock, a.activity.Pending
+		s.Connected = a.activity.Connected()
+		s.Landlock, s.Pending, s.Unavailable = a.activity.Landlock, a.activity.Pending, a.activity.Unavailable
 	}
 	s.Older = a.activity.Dropped || a.skipped
 	for _, e := range slices.Backward(a.activity.Transfers) {
@@ -454,10 +461,12 @@ var plainDetails = []struct {
 	text string // $1 is the person or the folder
 }{
 	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .* does not answer: `), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .*: permission denied$`), "You have no permission to open the folder $1. People who sign in now cannot use it until you have."},
 	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
 	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
 	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},
-	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* (?:does not exist|is not a directory)\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.*: permission denied; the mount is unavailable\b`), "You have no permission to open the folder $1. People who sign in now cannot use it until you have."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not answer; the mount stays as it was`), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* outside the Landlock ruleset\b`), "The folder $1 is shared only once sharing starts again."},
 }

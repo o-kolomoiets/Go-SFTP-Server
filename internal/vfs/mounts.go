@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -531,9 +532,15 @@ func reopened(prev, next *Table) (names []string) {
 	return names
 }
 
-// NoAnswer says that the disk of the directory dir does not answer.
+// NoAnswer says that the disk of the directory dir does not answer. macOS
+// holds up a program in the same way that opens a folder which it protects,
+// such as Documents, until somebody has said whether it may.
 func NoAnswer(dir string) string {
-	return dir + " does not answer: its disk hangs, or the server that has it is gone"
+	text := dir + " does not answer: its disk hangs, or the server that has it is gone"
+	if runtime.GOOS == "darwin" {
+		text += ", or macOS asks on the screen whether gosftpd may open it"
+	}
+	return text
 }
 
 // openMount opens the directory of s. When its disk does not answer, kept is
@@ -570,13 +577,8 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 			return nil, err
 		}
 	}
-	root, err := os.OpenRoot(path)
+	root, info, err := openServed(path)
 	if err != nil {
-		return nil, err
-	}
-	info, err := root.Stat(".")
-	if err != nil {
-		_ = root.Close()
 		return nil, err
 	}
 	held, dev, ino, err := holdDir(root)
@@ -588,6 +590,33 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 	t.opened(d)
 	m.dir, m.root = d, root
 	return m, nil
+}
+
+// openServed opens the directory at path for a mount.
+func openServed(path string) (*os.Root, fs.FileInfo, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil { // it opens, but nothing in it does
+		_ = root.Close()
+		if pe, ok := errors.AsType[*fs.PathError](err); ok { // which names "."
+			err = &fs.PathError{Op: "open", Path: path, Err: pe.Err}
+		}
+		return nil, nil, err
+	}
+	return root, info, nil
+}
+
+// CheckDir returns the error that keeps gosftpd from serving the directory
+// at path, such as a missing permission to open it.
+func CheckDir(path string) error {
+	root, _, err := openServed(path)
+	if err != nil {
+		return err
+	}
+	return root.Close()
 }
 
 // opened makes d the directory that openings of its path share.
@@ -755,6 +784,10 @@ func (t *Table) Mounts() []*Mount { return slices.Clone(t.mounts) }
 
 // Mount returns the mount called name, or nil.
 func (t *Table) Mount(name string) *Mount { return t.byName[name] }
+
+// Unavailable returns the names of the configured mounts that t does not
+// serve, sorted.
+func (t *Table) Unavailable() []string { return slices.Sorted(maps.Keys(t.missing)) }
 
 // Reopened returns the mounts of a table from Reload whose path names
 // another directory than in the table Reload was called on, such as a disk

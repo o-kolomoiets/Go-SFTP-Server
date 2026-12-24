@@ -3,6 +3,8 @@
 package supervisor
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +68,44 @@ func TestLayout(t *testing.T) {
 	}
 	if l.AuditLog() != filepath.Join(l.Dir, "audit", "audit.jsonl") || l.Config() != filepath.Join(l.Dir, "config.toml") {
 		t.Errorf("paths: %s %s", l.AuditLog(), l.Config())
+	}
+}
+
+// The configuration is another one when gosftpd finds another one: also when
+// only its permissions changed, for which gosftpd refuses it, or when it can
+// be read again.
+func TestChanged(t *testing.T) {
+	l := Layout{Dir: t.TempDir()}
+	bob := filepath.Join(l.UsersDir(), "bob.toml")
+	do := func(errs ...error) {
+		t.Helper()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(os.Mkdir(l.UsersDir(), 0o700), os.WriteFile(l.Config(), []byte("a = 1\n"), 0o600), os.WriteFile(bob, nil, 0o600))
+	for _, tc := range []struct {
+		what string
+		do   func() error
+		want bool
+	}{
+		{"nothing", func() error { return nil }, false},
+		{"another text", func() error { return os.WriteFile(l.Config(), []byte("a = 2\n"), 0o600) }, true},
+		{"the text of a person's file", func() error { return os.WriteFile(bob, []byte("b = 1\n"), 0o600) }, true},
+		{"others may write to it", func() error { return os.Chmod(l.Config(), 0o666) }, true},
+		{"no more", func() error { return os.Chmod(l.Config(), 0o600) }, true},
+		{"it is gone", func() error { return os.Rename(l.Config(), l.Config()+".old") }, true},
+		{"it is still gone", func() error { return nil }, false},
+		{"it is back", func() error { return os.Rename(l.Config()+".old", l.Config()) }, true},
+		{"an editor's lock, which gosftpd does not read", func() error { return os.Symlink("bob@host.1:2", filepath.Join(l.UsersDir(), ".#bob.toml")) }, false},
+		{"a file that is none of a person", func() error { return os.WriteFile(bob+"~", nil, 0o600) }, false},
+		{"a new person", func() error { return os.WriteFile(filepath.Join(l.UsersDir(), "eve.toml"), nil, 0o600) }, true},
+		{"one less", func() error { return os.Remove(bob) }, true},
+	} {
+		changed := l.Changed()
+		if do(tc.do()); changed() != tc.want {
+			t.Errorf("%s: Changed is %v, want %v", tc.what, !tc.want, tc.want)
+		}
 	}
 }
 
@@ -181,17 +221,51 @@ func TestFolderDir(t *testing.T) {
 	}
 }
 
+// keyBlob is a public key as an authorized_keys line has it after its type:
+// the fields, each with its length before it, in base64.
+func keyBlob(fields ...string) string {
+	var b []byte
+	for _, f := range fields {
+		b = append(binary.BigEndian.AppendUint32(b, uint32(len(f))), f...)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
 func TestCheckKey(t *testing.T) {
+	ed := keyBlob("ssh-ed25519", strings.Repeat("k", 32))
+	// By ssh-keygen -s: its numbers are fields without a length.
+	const cert = "AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAINIqR2QKVJSQdV+wtQ7NW3L/hF45vTIx3xU+okLOfUGfAAAAIATNcTrN3Kjluu97sdr3" +
+		"OrjYq1rdxuz11GGDB8SilEMkAAAAAAAAAAAAAAABAAAAA2JvYgAAAAcAAAADYm9iAAAAAAAAAAD//////////wAAAAAAAACCAAAAFXBlcm1pdC1YMTEtZm9y" +
+		"d2FyZGluZwAAAAAAAAAXcGVybWl0LWFnZW50LWZvcndhcmRpbmcAAAAAAAAAFnBlcm1pdC1wb3J0LWZvcndhcmRpbmcAAAAAAAAACnBlcm1pdC1wdHkAAAAA" +
+		"AAAADnBlcm1pdC11c2VyLXJjAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAICOjUwTb2dKjlQiDD1VYEtzeFT37tZFuMWukbhmwYkuUAAAAUwAAAAtz" +
+		"c2gtZWQyNTUxOQAAAECo5MI9rQTv8Tvupq58BbuBI/aVa1bpqV0paSuD8t4vDkS2v2vizrD+QqlHJu+unatrdDY/NOZSoigfz8aEBHwH"
 	for _, k := range []string{
-		"ssh-ed25519 AAAA",
-		"ssh-ed25519\tAAAA\tbob",
-		"ssh-rsa AAAAB3Nza bob@laptop",
-		"ecdsa-sha2-nistp256 AAAA bob",
-		"sk-ssh-ed25519@openssh.com AAAA",
-		`restrict,from="192.0.2.0/24" ssh-ed25519 AAAA bob`,
+		"ssh-ed25519 " + ed,
+		"ssh-ed25519\t" + ed + "\tbob",
+		"ssh-rsa " + keyBlob("ssh-rsa", "\x01\x00\x01", strings.Repeat("n", 385)) + " bob@laptop",
+		"ecdsa-sha2-nistp256 " + keyBlob("ecdsa-sha2-nistp256", "nistp256", strings.Repeat("q", 65)) + " bob",
+		"sk-ssh-ed25519@openssh.com " + keyBlob("sk-ssh-ed25519@openssh.com", strings.Repeat("k", 32), "ssh:"),
+		"ssh-ed25519-cert-v01@openssh.com " + cert + " bob",
+		`restrict,from="192.0.2.0/24" ssh-ed25519 ` + ed + " bob",
+		`command="run ssh-add now" ssh-ed25519 ` + ed + " ssh-key of bob",
 	} {
 		if err := CheckKey(k); err != nil {
 			t.Errorf("CheckKey(%q) = %v", k, err)
+		}
+	}
+	// A line copied only in part, or broken by a mail program.
+	for _, k := range []string{
+		"ssh-ed25519",
+		"ssh-ed25519 " + ed[:len(ed)-1],
+		"ssh-ed25519 " + ed[:len(ed)-4],
+		"ssh-ed25519 " + ed[:20] + " " + ed[20:],
+		"ssh-ed25519 " + ed[4:] + " bob",
+		"ssh-ed25519 bob@laptop",
+		"ssh-rsa " + ed,
+		"ssh-ed25519 " + keyBlob("ssh-ed25519"),
+	} {
+		if err := CheckKey(k); err == nil || !strings.HasPrefix(err.Error(), "a part of the public key is missing: ") || strings.Contains(err.Error(), ed[4:20]) {
+			t.Errorf("CheckKey(%q) = %v, want that a part is missing, and nothing of the key", k, err)
 		}
 	}
 	const secret = "c2VjcmV0"
@@ -202,7 +276,7 @@ func TestCheckKey(t *testing.T) {
 		{"b3BlbnNzaC1rZXktdjEAAAAA" + secret, "private key"},
 		{"PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\n" + secret, "private key"},
 		{"---- BEGIN SSH2 PUBLIC KEY ----\n" + secret, "another format"},
-		{"ssh-ed25519 AAAA\nssh-ed25519 " + secret, "line break"},
+		{"ssh-ed25519 " + ed + "\nssh-ed25519 " + secret, "line break"},
 		{secret, "not a public key"},
 		{"/home/bob/.ssh/" + secret + ".pub", "not a public key"},
 	} {
@@ -522,9 +596,95 @@ func TestActivityPending(t *testing.T) {
 	}
 }
 
+// Which folders are not shared the last reload that succeeded says, until
+// gosftpd starts again, and an event of its own for each that a session did
+// not get. A session began before a reload or after it.
+func TestActivityUnavailable(t *testing.T) {
+	var a Activity
+	for _, tc := range []struct {
+		what        string
+		e           Event
+		unavailable []string
+		reloads     int
+	}{
+		{"a start", Event{Name: "server.start"}, nil, 0},
+		{"a reload", Event{Name: "server.reload", Result: "ok", Unavailable: "Docs,Old files"}, []string{"Docs", "Old files"}, 1},
+		{"a session", Event{Name: "session.start", ConnID: "c1", SessionID: "s1", User: "bob"}, []string{"Docs", "Old files"}, 1},
+		{"it lacks a folder", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", User: "bob", Mount: "Home", Reason: "home_missing"}, []string{"Docs", "Old files"}, 1},
+		{"it is refused a file", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", User: "bob", Mount: "Inbox", Op: "remove"}, []string{"Docs", "Old files"}, 1},
+		{"a reload that failed", Event{Name: "server.reload", Result: "error", Reason: "config"}, []string{"Docs", "Old files"}, 1},
+		{"one that did not", Event{Name: "server.reload", Result: "ok"}, nil, 2},
+		{"another session", Event{Name: "session.start", ConnID: "c2", SessionID: "s1", User: "eve", Time: time.Now()}, nil, 2},
+	} {
+		if a.Apply(tc.e); !slices.Equal(a.Unavailable, tc.unavailable) || a.Reloads != tc.reloads {
+			t.Errorf("after %s: %q unavailable, %d reloads, want %q and %d", tc.what, a.Unavailable, a.Reloads, tc.unavailable, tc.reloads)
+		}
+	}
+	if c := a.Connected(); len(c) != 2 || !slices.Equal(c[0].Without, []string{"Home"}) || c[0].Reloads != 1 || c[1].Without != nil || c[1].Reloads != 2 {
+		t.Errorf("connected: %+v", c)
+	}
+	a.Apply(Event{Name: "server.reload", Result: "ok", Unavailable: "Docs"})
+	if a.Reset(); len(a.Unavailable) != 1 || a.Reloads != 3 {
+		t.Errorf("after the log was emptied: %+v", a)
+	}
+	if a.Exited(); a.Unavailable != nil || a.Reloads != 3 {
+		t.Errorf("after the exit: %+v", a)
+	}
+}
+
+// Somebody is connected from their login until the connection ends, also
+// while no session is open on it: what gosftpd had read by the login applies
+// to every session that they start there. Of a log that does not tell of
+// connections, only the sessions count.
+func TestActivityConnections(t *testing.T) {
+	var a Activity
+	connected := func() string {
+		var out []string
+		for _, s := range a.Connected() {
+			out = append(out, fmt.Sprintf("%s/%s %s %d %v %v", s.ConnID, s.SessionID, s.User, s.Reloads, s.Without, s.Homeless))
+		}
+		return strings.Join(out, ", ")
+	}
+	at := time.Now()
+	for _, tc := range []struct {
+		what string
+		e    Event
+		want string
+	}{
+		{"a start", Event{Name: "server.start"}, ""},
+		{"a client", Event{Name: "conn.accept", ConnID: "c1"}, ""},
+		{"a login", Event{Name: "auth.success", ConnID: "c1", User: "bob", Time: at}, "c1/ bob 0 [] []"},
+		{"a reload", Event{Name: "server.reload", Result: "ok"}, "c1/ bob 0 [] []"},
+		{"a session", Event{Name: "session.start", ConnID: "c1", SessionID: "s1", User: "bob", Time: at}, "c1/s1 bob 0 [] []"},
+		{"without a folder", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", Mount: "Docs", Reason: "mount_unavailable"}, "c1/s1 bob 0 [Docs] []"},
+		{"nor one of their own", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", Mount: "Home", Reason: "home_missing"}, "c1/s1 bob 0 [Docs Home] [Home]"},
+		{"another session", Event{Name: "session.start", ConnID: "c1", SessionID: "s2", User: "bob", Time: at}, "c1/s1 bob 0 [Docs Home] [Home], c1/s2 bob 0 [] []"},
+		{"its end", Event{Name: "session.end", ConnID: "c1", SessionID: "s2"}, "c1/s1 bob 0 [Docs Home] [Home]"},
+		{"the end of the first", Event{Name: "session.end", ConnID: "c1", SessionID: "s1"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"a client that does not sign in", Event{Name: "conn.accept", ConnID: "c2"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"its end", Event{Name: "conn.close", ConnID: "c2"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"the end of the connection", Event{Name: "conn.close", ConnID: "c1"}, ""},
+		{"a login without its connection", Event{Name: "auth.success", ConnID: "c3", User: "eve"}, ""},
+		{"its session", Event{Name: "session.start", ConnID: "c3", SessionID: "s1", User: "eve"}, "c3/s1 eve 1 [] []"},
+		{"the end of that", Event{Name: "session.end", ConnID: "c3", SessionID: "s1"}, ""},
+		{"a client", Event{Name: "conn.accept", ConnID: "c4"}, ""},
+		{"a login", Event{Name: "auth.success", ConnID: "c4", User: "bob"}, "c4/ bob 1 [] []"},
+		{"a start, after one that was killed", Event{Name: "server.start"}, ""},
+	} {
+		if a.Apply(tc.e); connected() != tc.want {
+			t.Errorf("after %s: %q, want %q", tc.what, connected(), tc.want)
+		}
+	}
+	a.Apply(Event{Name: "conn.accept", ConnID: "c5"})
+	a.Apply(Event{Name: "auth.success", ConnID: "c5", User: "bob"})
+	if a.Exited(); connected() != "" {
+		t.Errorf("after the exit: %q", connected())
+	}
+}
+
 func TestReloadResult(t *testing.T) {
-	r := Event{Name: "server.reload", Result: "ok", RestartRequired: "mounts.photos.path, mounts.inbox.read_only"}.reloadResult()
-	if !r.OK || !slices.Equal(r.RestartRequired, []string{"mounts.photos.path", "mounts.inbox.read_only"}) {
+	r := Event{Name: "server.reload", Result: "ok", RestartRequired: "mounts.photos.path, mounts.inbox.read_only", Unavailable: "photos"}.reloadResult()
+	if !r.OK || !slices.Equal(r.RestartRequired, []string{"mounts.photos.path", "mounts.inbox.read_only"}) || !slices.Equal(r.Unavailable, []string{"photos"}) {
 		t.Errorf("%+v", r)
 	}
 	if r := (Event{Name: "server.reload", Result: "error", Reason: "config"}).reloadResult(); r.OK || r.Reason != "config" || r.RestartRequired != nil {

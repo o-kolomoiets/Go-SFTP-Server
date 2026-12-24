@@ -114,7 +114,7 @@ func TestLandlockRemountedMount(t *testing.T) {
 	sb := startSandboxed(t, sandboxOpts{args: args, bind: []string{}})
 	mountInChild(t, sb, disk, inbox)
 	sb.denied(t, "create "+filepath.Join(inbox, "probe"))
-	if ev := sb.reload(t, sb.audit); ev["result"] != "ok" || ev["restart_required"] != "mounts.inbox.path" {
+	if ev := sb.reload(t, sb.audit); ev["result"] != "ok" || ev["restart_required"] != "mounts.inbox.path" || ev["mounts_unavailable"] != "inbox" {
 		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
 	}
 	if !hinted(sb.logs(), inbox) {
