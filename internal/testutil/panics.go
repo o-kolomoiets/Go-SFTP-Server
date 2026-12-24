@@ -5,8 +5,19 @@ package testutil
 import (
 	"context"
 	"log/slog"
+	"runtime"
 	"testing"
 )
+
+// NeedMemoryFaults skips a test that makes gosftpd panic by a nil pointer
+// where that can end the process although something recovers: on Windows, on
+// a processor with AMX (golang/go#81238). A call of panic is safe everywhere.
+func NeedMemoryFaults(tb testing.TB) {
+	tb.Helper()
+	if runtime.GOOS == "windows" {
+		tb.Skip("on Windows, Go does not survive a memory fault on every processor: golang/go#81238")
+	}
+}
 
 // NoPanics returns a log handler that fails the test for every panic in the
 // log, which obs.Metrics.Recovered reports. A server goes on after a panic

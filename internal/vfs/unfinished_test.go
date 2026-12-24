@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 // needMarks skips a test where temporary directories have no extended
@@ -1521,6 +1523,9 @@ func TestWritePanics(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name != "its bytes arrived" {
+				testutil.NeedMemoryFaults(t)
+			}
 			dir := t.TempDir()
 			s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
 			h, err := s.OpenWrite("a.bin", put)

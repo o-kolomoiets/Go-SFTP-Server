@@ -4,10 +4,12 @@ package sftpd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +27,7 @@ import (
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/hooks"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -33,6 +36,7 @@ import (
 // of them panic.
 func TestMethodsRecover(t *testing.T) {
 	t.Parallel()
+	testutil.NeedMemoryFaults(t)
 
 	// Those that the server calls, in goroutines that recover.
 	own := []string{"Gate", "Handlers", "Serve", "SetHooks"}
@@ -332,6 +336,21 @@ func TestPanicOnTheChannel(t *testing.T) {
 	}
 }
 
+// panicLog is a log that panics once, at its first record.
+type panicLog struct {
+	slog.Handler
+	done atomic.Bool
+}
+
+func (*panicLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *panicLog) Handle(ctx context.Context, r slog.Record) error {
+	if l.done.CompareAndSwap(false, true) {
+		panic("test")
+	}
+	return l.Handler.Handle(ctx, r)
+}
+
 // A panic behind the event of a change ends the session, but the change was
 // made: that stays its only event, and the client hears of it.
 func TestPanicAfterTheEvent(t *testing.T) {
@@ -366,7 +385,12 @@ func TestPanicAfterTheEvent(t *testing.T) {
 			}
 			events := &syncBuffer{}
 			h, m := panicky(t, share, vfs.DefaultMountOptions(), events)
-			h.SetHooks(new(hooks.Dispatcher), "conn") // panics when it is asked anything
+			// A hook without room for the event says so in the log, which
+			// panics.
+			full := hooks.New(hooks.Options{Log: slog.New(&panicLog{Handler: slog.DiscardHandler}), Transport: http.DefaultTransport})
+			full.Update([]hooks.Spec{{Name: "full", On: []string{"fs." + tc.op}}})
+			defer full.Close(time.Now())
+			h.SetHooks(full, "conn")
 			c := dial(h)
 			answers := make(chan []byte, 1)
 			go func() { b, _ := io.ReadAll(c.answers); answers <- b }()
@@ -407,6 +431,9 @@ func TestTransfersAfterPanic(t *testing.T) {
 	for _, late := range []bool{false, true} { // whether they came after the panic or panicked themselves
 		t.Run(fmt.Sprintf("late=%v", late), func(t *testing.T) {
 			t.Parallel()
+			if !late {
+				testutil.NeedMemoryFaults(t)
+			}
 			share := shareWith(t, "old.txt", string(data))
 			events := &syncBuffer{}
 			down, _ := panicky(t, share, vfs.DefaultMountOptions(), events)

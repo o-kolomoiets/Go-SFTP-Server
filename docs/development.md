@@ -61,8 +61,10 @@ is in [architecture.md](architecture.md); how to propose a change is in
 
 `go test ./...` runs in a few minutes. The tests start real servers in the
 process, on loopback, and some log in with OpenSSH's `sftp`; those skip when
-it is not installed. They pass on Linux, macOS and Windows; the tests of
-`internal/sandbox` apply Landlock where the kernel has it.
+it is not installed. They pass on Linux, macOS and Windows, where those that
+need a nil pointer skip
+([ADR 0016](adr/0016-contain-panics.md#what-still-ends-the-server)); the
+tests of `internal/sandbox` apply Landlock where the kernel has it.
 
 Golden files are rewritten with `-update`, given after `-args`:
 

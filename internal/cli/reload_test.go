@@ -132,13 +132,24 @@ func (ts *testServer) reload(t *testing.T, audit func() string) map[string]any {
 	}
 }
 
+// login logs user in and waits until the server counts the connection, which
+// the client's side of a login does not wait for: a reload at that moment
+// refuses the login, instead of closing the connection of a user it removes.
 func (ts *testServer) login(user string, key ssh.Signer) (*ssh.Client, error) {
-	return ssh.Dial("tcp", ts.addr, &ssh.ClientConfig{
+	conn, err := ssh.Dial("tcp", ts.addr, &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(key)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := conn.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // TestServeReload: reloads add and remove users, keep restart-only

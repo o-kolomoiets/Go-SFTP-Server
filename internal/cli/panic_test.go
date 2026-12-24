@@ -23,6 +23,7 @@ import (
 	"github.com/o-kolomoiets/go-sftp-server/internal/hostkey"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
 	"github.com/o-kolomoiets/go-sftp-server/internal/server"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -54,6 +55,9 @@ func TestReloadPanic(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name != "the configuration is read" {
+				testutil.NeedMemoryFaults(t)
+			}
 			mounts, err := vfs.Open([]vfs.MountSpec{{Name: "share", Path: t.TempDir(), Options: vfs.DefaultMountOptions()}}, vfs.Options{})
 			if err != nil {
 				t.Fatal(err)

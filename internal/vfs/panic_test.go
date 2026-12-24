@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 // What a panic must not leave behind (ADR 0016): a file that stays busy, or a
@@ -41,6 +44,8 @@ func isClosed(f *os.File) bool { return errors.Is(f.Close(), os.ErrClosed) }
 func TestClosePanics(t *testing.T) {
 	t.Parallel()
 	file := func(h *WriteHandle) { h.f = new(os.File) } // whose methods panic
+	atOnce := func(h *WriteHandle) { h.v = new(view) }
+	last := func(h *WriteHandle) { h.s.t.now = func() time.Time { panic("test") } } // once the file is closed
 	for name, tt := range map[string]struct {
 		atomic, aborted bool
 		spoil           func(h *WriteHandle)
@@ -48,11 +53,16 @@ func TestClosePanics(t *testing.T) {
 		"in place":             {false, false, file},
 		"in place, broken off": {false, true, file},
 		"atomic":               {true, false, file},
-		"at once":              {false, false, func(h *WriteHandle) { h.v = new(view) }},
-		"atomic, at once":      {true, false, func(h *WriteHandle) { h.v = new(view) }},
+		"at once":              {false, false, atOnce},
+		"atomic, at once":      {true, false, atOnce},
+		"at last":              {false, false, last},
+		"atomic, at last":      {true, false, last},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if !strings.HasSuffix(name, "at last") {
+				testutil.NeedMemoryFaults(t)
+			}
 			opts := DefaultMountOptions()
 			opts.OnConflict, opts.AtomicUploads = ConflictOverwrite, tt.atomic
 			tbl := inbox(t, t.TempDir(), opts)
@@ -61,15 +71,16 @@ func TestClosePanics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := h.f
+			f, now := h.f, tbl.now
 			defer f.Close()
 			tt.spoil(h)
 			panics(t, func() { _ = h.Close(tt.aborted) })
+			tbl.now = now
 			isFree(t, tbl)
 			if h.f == f && !isClosed(f) {
 				t.Error("the file is still open")
 			}
-			if name == "in place" && len(s.writers) != 0 {
+			if (name == "in place" || name == "at last") && len(s.writers) != 0 {
 				t.Error("the session counts the upload as open")
 			}
 			piece(t, as(t, tbl, "bob", "full"), "a.bin", "piece")
@@ -112,6 +123,7 @@ func TestSessionClosesUploads(t *testing.T) {
 // A write that panics gives up its turn for a large growth.
 func TestLargeGrowthPanics(t *testing.T) {
 	t.Parallel()
+	testutil.NeedMemoryFaults(t)
 	s, _ := freeSpaceFixture(t, func(*MountOptions) {})
 	h, err := s.OpenWrite("a.bin", put)
 	if err != nil {
