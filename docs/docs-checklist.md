@@ -15,7 +15,7 @@ can also be started by hand at any time: work through this page.
 
 ## When a full update is due
 
-Last full update: `7121d1f`, 2026-12-23, for v0.6.0.
+Last full update: `10a3745`, 2026-12-24, for v0.6.0.
 
 One of these since that commit is enough:
 
@@ -38,7 +38,7 @@ full update that is already open as a pull request: finish that one.
 To see what changed since the last one:
 
 ```sh
-BASE=7121d1f   # the commit above
+BASE=10a3745   # the commit above
 git fetch origin main
 git log --first-parent --oneline "$BASE..origin/main"
 git diff "$BASE" origin/main -- CHANGELOG.md
