@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -202,16 +203,37 @@ func (h *WriteHandle) markRunning(gapStays bool) {
 // ended brings the file's mark up to date when the upload ends: finished is
 // whether the client closed it with nothing refused or failed. That is all a
 // server can know: a client that cancels an upload closes it like one that
-// has sent everything. A file that is not the user's own keeps no mark.
+// has sent everything.
 func (h *WriteHandle) ended(finished bool) {
 	h.markDue.Store(markNever)
 	h.marking.Lock() // a write may be setting the mark
 	defer h.marking.Unlock()
-	if finished || !h.owned {
+	if finished || h.renamedWhole() {
 		h.unmark()
 	} else if fi, err := h.f.Stat(); err == nil {
-		h.mark(mark{user: h.s.user, size: fi.Size(), noResume: h.broken.Load()})
+		m := mark{user: h.s.user, size: fi.Size(), noResume: h.broken.Load()}
+		if !h.owned {
+			m.user = ""
+		}
+		h.mark(m)
 	}
+}
+
+// renamed notes that the user has renamed the file on another connection, and
+// said by that that it is whole: the one of this upload may have broken after
+// the last byte, which a server can learn much later.
+func (h *WriteHandle) renamed() {
+	h.marking.Lock()
+	defer h.marking.Unlock()
+	h.unmark()
+	h.ahead.Store(false) // if the client writes on, it marks the file again
+	h.renamedAt.Store(h.written.Load() + 1)
+}
+
+// renamedWhole reports whether the user has done so, and nothing was written to
+// the file, or lost, since.
+func (h *WriteHandle) renamedWhole() bool {
+	return h.renamedAt.Load() == h.written.Load()+1 && h.lost.Load() == math.MaxInt64
 }
 
 // mark marks the file; h.marking is held.
@@ -296,12 +318,22 @@ func (h *WriteHandle) passOver() {
 	}
 }
 
-// endMark ends the user's mark on a file that the user has renamed to rel: a
-// client that sends files under a temporary name renames them once they are
-// whole, also when its connection broke right before it could say so. fi is
-// the file; one that an upload still writes keeps its mark.
+// endMark ends the mark on a file that the user has renamed to rel, if it is
+// theirs or nobody's: a client that sends files under a temporary name renames
+// them once they are whole, also when its connection broke right before it
+// could say so. fi is the file. One that an upload still writes keeps its mark,
+// unless that is the user's on another connection, see renamed.
 func (s *Session) endMark(v *view, rel string, fi fs.FileInfo) {
-	if !fi.Mode().IsRegular() || s.t.writingFile(fi) {
+	if !fi.Mode().IsRegular() {
+		return
+	}
+	writers := s.t.writersOf(fi)
+	for _, w := range writers {
+		if w.s.user == s.user && w.s != s {
+			w.renamed()
+		}
+	}
+	if len(writers) > 0 {
 		return
 	}
 	f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0)
@@ -309,7 +341,9 @@ func (s *Session) endMark(v *view, rel string, fi fs.FileInfo) {
 		return
 	}
 	defer f.Close()
-	if m, _ := markOn(f); m.user != "" && m.user == s.user {
+	m, marked := markOn(f)
+	nobodys := m.user == "" && (!m.running() || v.replaces()) // else it can have a gap that was not looked for, see damaged
+	if marked && (m.user == s.user || nobodys) {
 		_ = removexattr(f, unfinishedAttr)
 	}
 }
@@ -322,7 +356,7 @@ func (s *Session) unfinishedAt(v *view, rel string) bool {
 	if err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
-	if s.t.writingFile(fi) {
+	if slices.ContainsFunc(s.t.writersOf(fi), func(w *WriteHandle) bool { return !w.renamedWhole() }) {
 		return true
 	}
 	if e, ok := s.entry(v, rel); ok && e.unfinished && e.id.matches(fi) {

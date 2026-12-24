@@ -70,7 +70,7 @@ time inside the server. An FSETSTAT that sets the size of an upload passes
 alone as well: carried out next to the writes that the client sends after it,
 it cut off what they had written.
 
-### Nobody goes on with a file that is gone
+### Nobody goes on with a file that is gone or shorter
 
 A client asks for the size of the file that it goes on with, and the file can
 be gone when it opens it: a hook has moved it, or somebody deleted it while
@@ -84,10 +84,15 @@ write begins further on, and nothing of it stays:
 
 - with APPEND, wherever that is;
 - without APPEND, TRUNC and EXCL, at exactly the size that gosftpd last told
-  this session, if that was the size of this name and the client has not
-  removed, moved or changed the file itself, nor heard that it is gone.
-  Anywhere else is allowed: programs on sshfs create a file and write where
-  they like.
+  this session for this name, if the client has not removed, moved or changed
+  the file itself since, nor heard that it is gone. Anywhere else is allowed:
+  programs on sshfs create a file and write where they like.
+
+The file can also have become shorter: when an upload that has lost bytes
+ends, its file is cut in front of them, and its client may have asked on a new
+connection before that. A resume has to begin at the end of the file anyway.
+Where the user may write anywhere (`overwrite`), a first write at exactly the
+larger size that the session was told is refused as well.
 
 ### Nothing left to send
 
@@ -113,10 +118,15 @@ of an unfinished upload is refused for the same reasons, under every `resume`.
 It is refused each time until the client can know better: it has asked for the
 size of that file again, listed the directory, or connected anew. Then a
 RENAME moves the piece as it is, because a person may want it out of the way.
-gosftpd remembers for each session the size that it told last, and up to 1024
-files that have become shorter than their client believes. It looks for a gap
-only in files that the user may go on with; another user's piece is renamed as
-it is.
+The refused one has cut it, up to 1 MiB in front of the gap (ADR 0015), and
+nobody may send those bytes again. Without the cut the client would learn
+nothing by asking for the size.
+
+gosftpd remembers for each session the sizes that it told of the last 32
+files, because many programs ask whether the final name is free before they
+rename, and up to 1024 files that have become shorter than their client
+believes. It looks for a gap only in files that the user may go on with;
+another user's piece is renamed as it is.
 
 ### Reading from an upload fails
 
@@ -154,25 +164,32 @@ connection, and sets the times of the file and moves it on any other. STAT and
 SETSTAT answer for the same file meanwhile (`stat_redirect`). There is one
 exception: when a session asks for the size of the name, and the answer is
 about an upload that went elsewhere, the session means that upload from then
-on, also when it failed or still runs, until a STAT of the name is answered
-for another file. A client that finds its file complete on a new connection
-has nothing left to send, and JSch then renames it without opening it.
+on, also when it failed or still runs, until gosftpd answers a request by the
+name for another file. A client that finds its file complete on a new
+connection has nothing left to send, and JSch then renames it without opening
+it. A handle to go on with the file and a SETSTAT are such answers as well, but
+only if they were not refused. What the user has sent to the name since, and
+ended well, still comes first for 60 seconds, and for an hour if the upload
+that the session was told about had failed.
 
-The same goes for an OPEN that goes on with the name, and for a SETSTAT,
-because the redirect may end before the client goes on: WinSCP can ask its user
-in between. If the upload that the session was told about had ended well, the
-question may have been the check at its end, and long ago. Once another
-connection has sent to the name since, the OPEN goes where STAT leads now:
-FileZilla goes on with a broken upload on any connection that it has left, and
-opens the file before it asks for its size.
+**An OPEN with WRITE and CREAT alone goes on with the file that the session was
+told about**, though the redirect may have ended since, or lead to a newer
+upload: WinSCP asks for the size before it opens the file, and may ask its user
+in between whether to go on. That ends once the session has sent something to
+the name itself, or may know both files (see below). Every other OPEN that goes
+on with a file, and SETSTAT, go where STAT leads now. OpenSSH opens the file
+right after its question. PuTTY and FileZilla open it with WRITE alone, before
+they ask, and what they were told earlier can be about another version:
+FileZilla checks every file that it has sent, and goes on with a broken upload
+on any connection that it has left.
 
 A RENAME of the name moves that file and not the older one, unless the client
 may know both, because it has listed the directory or read the older one since:
 then the file that it names is meant, if there is one. A listing by another
 connection of the user counts once 60 seconds have passed since the upload
 ended, because a program that transfers files in the background shows the
-directory meanwhile. It never counts for a session that was told about the
-upload by a STAT.
+directory meanwhile. It does not count when the upload broke off and the
+session was told about it: that session has come back to finish it.
 
 If the file is gone, the rename fails: "what was sent to this name is gone;
 the file that has it now is another one" ("no such file" for the client). The
@@ -291,6 +308,10 @@ while a RENAME by the connection that sent the newer one still moves that.
   the names: a rename moves the file that has the name, also a piece.
 - Of two uploads of one session to one name at the same time, the one that
   ended last is meant.
+- When a connection breaks while a write is still on its way to a slow disk,
+  the client can connect again, find the file at its full size and rename it
+  before that write is done. If the write then fails, the file is cut under its
+  final name. The audit log has the upload, with a `result` other than `ok`.
 - A program that renames all its files at the end, a minute or more after they
   arrived, moves the older ones if another connection of the same user has
   listed the directory meanwhile.

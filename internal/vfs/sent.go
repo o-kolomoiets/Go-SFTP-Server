@@ -36,7 +36,7 @@ type look struct {
 	session uint64
 	listed  uint64 // it listed the directory last
 	read    uint64 // it read the file of that name last
-	told    uint64 // the upload that its last STAT of the name was answered for, by where that began; 0: the file of that name, or it has listed, read or moved something since
+	told    uint64 // the upload about which it got its last answer by the name, by where that began; 0: it was about another file, or the session has listed, read or moved something since
 }
 
 // sending is an upload or a move of a user to a name. It counts as long as its
@@ -121,12 +121,10 @@ func (n *sent) add(e *sending) {
 	n.list = append(n.list, e)
 }
 
-// answers notes for which file a STAT of the name answers the session: final is
-// where the upload went that a stat redirect stands for, or "" for the file of
-// that name.
-func (n *sent) answers(session uint64, final string) {
+// answers notes that the session has got an answer about file by the name.
+func (n *sent) answers(session uint64, file string) {
 	var told uint64
-	if e := n.latest(func(e *sending) bool { return e.final == final }); e != nil && final != "" {
+	if e := n.latest(func(e *sending) bool { return e.final == file }); e != nil {
 		told = e.began
 	}
 	if told != 0 || n.toldOf(session) != 0 {
@@ -184,15 +182,15 @@ func (e *sending) lasts(now time.Time, mine bool) bool {
 // there beside the file that has the name, and means what it says when it moves
 // one. A listing on another connection counts only once the client that sent
 // the file has had time to rename it: a program that transfers files in the
-// background shows the directory meanwhile. It does not count for a client
-// that was told about that file itself when it asked for the name.
+// background shows the directory meanwhile. It does not count when e broke off:
+// that long after it, only a client that has come back to finish the upload,
+// and was told about it, can mean e.
 func (n *sent) known(e *sending, session uint64, now time.Time) bool {
-	told := n.toldOf(session) == e.began
 	return e.shown != 0 && slices.ContainsFunc(n.looks, func(l look) bool {
 		if l.session == session {
 			return max(l.listed, l.read) > e.shown
 		}
-		return !told && l.listed > e.shown && e.open == nil && now.After(e.ended.Add(RedirectTTL))
+		return !e.failed && l.listed > e.shown && e.open == nil && now.After(e.ended.Add(RedirectTTL))
 	})
 }
 
@@ -428,7 +426,7 @@ func (s *Session) usedUp(v *view, asked string) {
 	st.redirects.delete(k)
 	if n, _ := st.sent.get(k); n != nil {
 		if n.without(asked, func(e *sending) bool { return e.session == s.id && !e.nameless() }) {
-			n.answers(s.id, "")
+			n.answers(s.id, asked)
 		} else {
 			st.sent.delete(k)
 		}
@@ -587,8 +585,9 @@ func (s *Session) whole(v *view, e *sending) bool {
 // something. For a session that has not, the name stands for the user's last
 // upload to it as long as for STAT: rclone uploads on one connection and moves
 // on another. One that has failed, or still runs, counts for a session that
-// has asked: when a client finds its file at the full size on a new
-// connection, it has nothing to send, and JSch does not even open the file.
+// has asked, until the user has sent a whole one: when a client finds its file
+// at the full size on a new connection, it has nothing to send, and JSch does
+// not even open the file.
 func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
 	now := s.t.now()
 	if e = n.latest(func(e *sending) bool { return e.session == s.id && !e.nameless() }); e != nil {
@@ -609,9 +608,13 @@ func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
 		}
 	}
 	told := n.toldOf(s.id)
-	e = n.latest(func(e *sending) bool { return e.final == rel || e.open == nil && !e.failed || e.began == told })
-	if e == nil || e.began != told && now.After(e.ended.Add(RedirectTTL)) {
-		return nil, false
+	e = n.latest(func(e *sending) bool {
+		return e.began == told || (e.final == rel || e.open == nil && !e.failed) && !now.After(e.ended.Add(RedirectTTL))
+	})
+	if e != nil && e.began == told && e.failed {
+		if again := n.latest(func(o *sending) bool { return o.over > told && s.whole(v, o) }); again != nil {
+			e = again
+		}
 	}
 	return e, false
 }

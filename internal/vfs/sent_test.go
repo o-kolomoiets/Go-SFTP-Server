@@ -2053,7 +2053,8 @@ func TestRenameEndsMark(t *testing.T) {
 		do   func(name string)
 	}{
 		{"b", func(name string) { piece(t, as(t, tbl, "bob", "full"), name, "bob's") }},
-		{"r", func(name string) { killed(t, as(t, tbl, "alice", "full"), name, "it runs") }},
+		{"r", func(name string) { killed(t, as(t, tbl, "bob", "full"), name, "it runs") }},
+		{"m", func(name string) { killed(t, s, name, "it runs here") }},
 	} {
 		tt.do(tt.name)
 		before := markOf(t, filepath.Join(dir, tt.name))
@@ -2122,7 +2123,7 @@ func TestMeantAfterTimes(t *testing.T) {
 func TestMeantAfterAsking(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
-	const piece, first, old = 7, 11, 5            // the sizes of what breaksOff and begins send, and of the older file
+	const piece, first, old, whole = 7, 11, 5, 5  // the sizes of what breaksOff and begins send, of the older file, and of sends("whole")
 	opensOnly := func(t *testing.T, s *Session) { // and its connection breaks
 		t.Helper()
 		h, err := s.OpenWrite("/x", winscpResume)
@@ -2133,6 +2134,19 @@ func TestMeantAfterAsking(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	goesOnInVain := func(t *testing.T, s *Session) { // without a question
+		t.Helper()
+		h, err := s.OpenWrite("/x", writeOff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := failWrite(t, h, "more", piece, 0); err == nil {
+			t.Fatal("the write did not fail")
+		}
+		if err := h.Close(false); err != nil {
+			t.Error(err)
+		}
+	}
 	cuts := onHost(func(r *os.Root) error { return r.WriteFile("x (1)", []byte("a"), 0o600) })
 	for name, tt := range map[string]struct {
 		off   bool              // stat_redirect
@@ -2140,31 +2154,42 @@ func TestMeantAfterAsking(t *testing.T) {
 		want  map[string]string // "x" is "older" at first
 		err   error
 	}{
-		"it broke off":            {false, []on{{c0, breaksOff}, {c1, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"nobody asked":            {false, []on{{c0, breaksOff}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"another asked":           {false, []on{{c0, breaksOff}, {c2, asks(piece)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"another found it whole":  {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"another broke off":       {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opensOnly}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"another was refused":     {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, cuts}, {c2, opens(winscpResume, ErrPastEnd)}}, map[string]string{"x (1)": "a", "y": "older"}, nil},
-		"another could not go on": {false, []on{{c0, losesBytes}, {c2, asks(lossySize)}, {c0, aborts}, {c2, opens(writeOff, ErrPastEnd)}}, map[string]string{"x (1)": "data", "y": "older"}, nil},
-		"without redirects":       {true, []on{{c0, breaksOff}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"it still runs":           {false, []on{{c0, begins}, {c1, asks(first)}}, map[string]string{"x": "older", "y": "began first"}, nil},
-		"asked before it ended":   {false, []on{{c0, begins}, {c1, asks(first)}, {c0, aborts}}, map[string]string{"x": "older", "y": "began first"}, nil},
-		"hours ago":               {false, []on{{c0, begins}, {c1, asks(first)}, {c1, after(3 * time.Hour)}}, map[string]string{"x": "older", "y": "began first"}, nil},
-		"asked a while ago":       {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"asked again, too late":   {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"it listed since":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
-		"listed by another":       {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"sent again since":        {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
-		"asked, then sent again":  {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
-		"it is gone":              {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}}, map[string]string{"x": "older"}, ErrAnotherFile},
-		"opened it later":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"found it whole later":    {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}, {c2, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"broke off later":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opensOnly}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"set its times later":     {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, setsTimes}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"only set its times":      {false, []on{{c0, breaksOff}, {c1, setsTimes}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
-		"sent it anew, in vain":   {false, []on{{c0, breaksOff}, {c1, failsMidway}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "a piece", "x (2)": "", "y": "older"}, nil},
-		"sent its own, moved it":  {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}, {c1, movesTo("/z")}}, map[string]string{"x (1)": "a piece", "y": "older", "z": "whole"}, nil},
+		"it broke off":              {false, []on{{c0, breaksOff}, {c1, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"nobody asked":              {false, []on{{c0, breaksOff}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another asked":             {false, []on{{c0, breaksOff}, {c2, asks(piece)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another found it whole":    {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"whole, while another runs": {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, begins}, {c1, opens(winscpResume, nil)}}, map[string]string{"x": "older", "x (2)": "began first", "y": "a piece"}, nil},
+		"another broke off":         {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opensOnly}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another was refused":       {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, cuts}, {c2, opens(winscpResume, ErrPastEnd)}}, map[string]string{"x (1)": "a", "y": "older"}, nil},
+		"another could not go on":   {false, []on{{c0, losesBytes}, {c2, asks(lossySize)}, {c0, aborts}, {c2, opens(writeOff, ErrPastEnd)}}, map[string]string{"x (1)": "data", "y": "older"}, nil},
+		"without redirects":         {true, []on{{c0, breaksOff}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"it still runs":             {false, []on{{c0, begins}, {c1, asks(first)}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"asked before it ended":     {false, []on{{c0, begins}, {c1, asks(first)}, {c0, aborts}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"hours ago":                 {false, []on{{c0, begins}, {c1, asks(first)}, {c1, after(3 * time.Hour)}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"asked a while ago":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"asked again, too late":     {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"it listed since":           {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"listed by another":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"whole, a while ago":        {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "whole"}, nil},
+		"whole, listed by another":  {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, lists("/")}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "whole", "y": "older"}, nil},
+		"whole, sent again":         {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, sends("another")}}, map[string]string{"x": "older", "x (1)": "whole", "y": "another"}, nil},
+		"whole, sent again before":  {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, sends("another")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "x (2)": "another", "y": "whole"}, nil},
+		"sent again before":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
+		"sent again in vain":        {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, breaksOff}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "x (2)": "a piece", "y": "a piece"}, nil},
+		"sent again, days ago":      {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}, {c1, after(48 * time.Hour)}}, map[string]string{"x": "older", "x (2)": "whole", "y": "a piece"}, nil},
+		"sent again since":          {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
+		"asked, then sent again":    {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
+		"it is gone":                {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}}, map[string]string{"x": "older"}, ErrAnotherFile},
+		"opened it later":           {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"found it whole later":      {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}, {c2, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"broke off later":           {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opensOnly}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"set its times later":       {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, setsTimes}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"only set its times":        {false, []on{{c0, breaksOff}, {c1, setsTimes}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"only opened it":            {false, []on{{c0, breaksOff}, {c1, opensOnly}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"went on, in vain":          {false, []on{{c0, breaksOff}, {c1, goesOnInVain}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"could not open it":         {false, []on{{c0, begins}, {c1, opens(writeOff, ErrBusy)}, {c0, aborts}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "began first", "y": "older"}, nil},
+		"sent it anew, in vain":     {false, []on{{c0, breaksOff}, {c1, failsMidway}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "a piece", "x (2)": "", "y": "older"}, nil},
+		"sent its own, moved it":    {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}, {c1, movesTo("/z")}}, map[string]string{"x (1)": "a piece", "y": "older", "z": "whole"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2183,38 +2208,51 @@ func TestMeantAfterAsking(t *testing.T) {
 
 // Between the question how much of the file has arrived and the OPEN, a client
 // may ask its user whether to go on, as WinSCP does, while the stat redirect
-// ends. It goes on with the file whose size it was told all the same, unless it
-// has seen both since, or has sent something itself. FileZilla asks only after
-// the OPEN, and may have been told about another upload long before: that one
-// is whole, and what another connection has sent since is what it goes on with.
+// ends. It opens the file with WRITE and CREAT, and goes on with the one whose
+// size it was told all the same, unless it has seen both since, or has sent
+// something itself. PuTTY and FileZilla open the file with WRITE alone, and ask
+// for its size only then. So they go on with the one for which STAT answers
+// now, as do clients that open it with APPEND, whatever they were told before.
 func TestGoesOnAfterQuestion(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
 	const piece, whole, running = 7, 5, 11 // the sizes of what breaksOff, sends("whole") and begins send
+	type file struct{ name, has string }   // its content, if c1 may go on with it; "": it is refused
+	older := file{"/x", ""}
 	later := on{c1, after(2 * time.Minute)}
+	beginsEmpty := func(t *testing.T, s *Session) {
+		t.Helper()
+		if _, err := s.OpenWrite("/x", put); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, tt := range map[string]struct {
 		steps []on
-		file  string // that c1 means then
-		has   string // its content, if c1 may go on with it; "": it is refused
+		told  file // that c1 means then
+		now   file // for which STAT answers
 	}{
-		"a piece":                       {[]on{{c0, breaksOff}, {c1, asks(piece)}, later}, "/x (1)", "a piece"},
-		"another has sent it":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}, later}, "/x (1)", "a piece"},
-		"another sends it now":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}}, "/x (1)", "a piece"},
-		"another has listed":            {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, later}, "/x (1)", "a piece"},
-		"another has read":              {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, reads("/x")}, later}, "/x (1)", "a piece"},
-		"it has listed":                 {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}, later}, "/x", ""},
-		"it has read the other":         {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, reads("/x")}, later}, "/x", ""},
-		"it has sent another":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, later}, "/x", ""},
-		"it has moved another":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, {c1, movesTo("/y")}, later}, "/x", ""},
-		"somebody has removed it":       {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}, later}, "/x (1)", ""},
-		"ran, another sends it now":     {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}, {c0, aborts}}, "/x (1)", "began first"},
-		"runs, another sends it now":    {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}}, "/x (1)", ""},
-		"a whole one":                   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, later}, "/x (1)", "whole"},
-		"whole, another breaks off now": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, "/x (2)", "a piece"},
-		"whole, another has broken off": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}, later}, "/x", ""},
-		"whole, another got the name":   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x")}, {c2, breaksOff}}, "/x", "a piece"},
-		"its own whole one":             {[]on{{c1, sends("whole")}, {c1, asks(whole)}, later}, "/x (1)", "whole"},
-		"its own, another breaks off":   {[]on{{c1, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, "/x (2)", "a piece"},
+		"a piece":                       {[]on{{c0, breaksOff}, {c1, asks(piece)}, later}, file{"/x (1)", "a piece"}, older},
+		"another has sent it":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}, later}, file{"/x (1)", "a piece"}, older},
+		"another sends it now":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}}, file{"/x (1)", "a piece"}, file{"/x (2)", "another"}},
+		"another has listed":            {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, later}, file{"/x (1)", "a piece"}, older},
+		"another has read":              {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, reads("/x")}, later}, file{"/x (1)", "a piece"}, older},
+		"it has listed":                 {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}, later}, older, older},
+		"it has read the other":         {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, reads("/x")}, later}, older, older},
+		"it has sent another":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, later}, older, older},
+		"it has moved another":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, {c1, movesTo("/y")}, later}, older, older},
+		"somebody has removed it":       {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}, later}, file{"/x (1)", ""}, older},
+		"ran, another sends it now":     {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}, {c0, aborts}}, file{"/x (1)", "began first"}, file{"/x (2)", "another"}},
+		"runs, another sends it now":    {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}}, file{"/x (1)", ""}, file{"/x (2)", "another"}},
+		"refused, then broken off":      {[]on{{c0, begins}, {c1, opens(writeOff, ErrBusy)}, {c0, aborts}, {c2, breaksOff}}, file{"/x (2)", "a piece"}, file{"/x (2)", "a piece"}},
+		"a whole one":                   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, later}, file{"/x (1)", "whole"}, older},
+		"whole, another breaks off now": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, file{"/x (1)", "whole"}, file{"/x (2)", "a piece"}},
+		"whole, another has broken off": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}, later}, file{"/x (1)", "whole"}, older},
+		"whole, another got the name":   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x")}, {c2, breaksOff}}, file{"/x (1)", "whole"}, file{"/x", "a piece"}},
+		"whole, another moved its own":  {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, sends("another")}, {c2, movesTo("/y")}, later}, file{"/x (1)", "whole"}, older},
+		"nothing had arrived":           {[]on{{c0, beginsEmpty}, {c1, asks(0)}, {c0, aborts}, later}, older, older},
+		"of that name, another is sent": {[]on{{c0, sends("whole")}, {c2, gone("x")}, {c2, breaksOff}, {c1, asks(piece)}, {c0, sends("another")}}, file{"/x", ""}, file{"/x (2)", "another"}},
+		"its own whole one":             {[]on{{c1, sends("whole")}, {c1, asks(whole)}, later}, file{"/x (1)", "whole"}, older},
+		"its own, another breaks off":   {[]on{{c1, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, file{"/x (1)", "whole"}, file{"/x (2)", "a piece"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2223,14 +2261,13 @@ func TestGoesOnAfterQuestion(t *testing.T) {
 				mustWrite(t, filepath.Join(dir, "x"), "older")
 				return dir, play(t, dir, "full", DefaultMountOptions(), tt.steps)[c1]
 			}
-			dir, s := begin()
-			_, gone := os.Stat(filepath.Join(dir, tt.file))
+			_, s := begin()
 			h, err := s.OpenWrite("/x", winscpResume)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if h.Path() != tt.file {
-				t.Errorf("it opened %s, want %s", h.Path(), tt.file)
+			if h.Path() != tt.told.name {
+				t.Errorf("it opened %s, want %s", h.Path(), tt.told.name)
 			}
 			if err := h.Close(true); err != nil {
 				t.Error(err)
@@ -2238,32 +2275,55 @@ func TestGoesOnAfterQuestion(t *testing.T) {
 
 			_, s = begin()
 			when := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
-			c, err := s.SetstatAt("/x", Attrs{Atime: when, Mtime: when, HasTimes: true})
-			if gone != nil && !errors.Is(err, fs.ErrNotExist) || gone == nil && (err != nil || cmp.Or(c.Actual, "/x") != tt.file) {
-				t.Errorf("SetstatAt = %+v, %v, want %s", c, err, tt.file)
+			if c, err := s.SetstatAt("/x", Attrs{Atime: when, Mtime: when, HasTimes: true}); err != nil || cmp.Or(c.Actual, "/x") != tt.now.name {
+				t.Errorf("SetstatAt = %+v, %v, want %s", c, err, tt.now.name)
 			}
 
-			for _, fl := range []OpenFlags{winscpResume, writeOff, reput} {
+			for _, tt := range []struct {
+				fl   OpenFlags
+				want file
+			}{{winscpResume, tt.told}, {writeOff, tt.now}, {reput, tt.now}} {
 				dir, s := begin()
-				h, err := s.OpenWrite("/x", fl)
+				h, err := s.OpenWrite("/x", tt.fl)
 				if err == nil {
-					_, err = h.WriteAt([]byte(" goes on"), int64(cmp.Or(len(tt.has), len("older"))))
+					_, err = h.WriteAt([]byte(" goes on"), int64(cmp.Or(len(tt.want.has), len("older"))))
 					err = errors.Join(err, h.Close(false))
 				}
-				if tt.has == "" {
+				if tt.want.has == "" {
 					if err == nil {
-						t.Errorf("%+v: it went on with a file that is another's, busy or gone", fl)
+						t.Errorf("%+v: it went on with a file that is another's, busy or gone", tt.fl)
 					}
 					continue
 				}
 				if err != nil {
-					t.Errorf("%+v: %v", fl, err)
+					t.Errorf("%+v: %v", tt.fl, err)
 				}
-				if got := readFile(t, filepath.Join(dir, tt.file)); got != tt.has+" goes on" {
-					t.Errorf("%+v: %q", fl, got)
+				if got := readFile(t, filepath.Join(dir, tt.want.name)); got != tt.want.has+" goes on" {
+					t.Errorf("%+v: %s has %q", tt.fl, tt.want.name, got)
 				}
 			}
 		})
+	}
+}
+
+// An FSTAT or FSETSTAT on the handle of an upload arrives as one of the name.
+// It means the upload, also when another connection has sent something to that
+// name since, which everybody else means then.
+func TestHandleMeansItsUpload(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
+	for c, want := range map[int]struct {
+		size   int64
+		actual string
+	}{
+		c0: {11, ""},
+		c1: {7, "/x (1)"},
+	} {
+		s := play(t, t.TempDir(), "full", DefaultMountOptions(), []on{{c0, begins}, {c2, sends("another")}})[c]
+		asks(want.size)(t, s)
+		if c, err := s.SetstatAt("/x", Attrs{Atime: when, Mtime: when, HasTimes: true}); err != nil || c.Actual != want.actual {
+			t.Errorf("SetstatAt = %+v, %v, want %q", c, err, want.actual)
+		}
 	}
 }
 
@@ -2301,7 +2361,7 @@ func TestSentBounded(t *testing.T) {
 		t.Errorf("%d uploads of one name: %+v", len(sent), sent)
 	}
 	for range maxSendings + 5 {
-		as(t, tbl, "alice", "full").shown(v, "x") // STAT answers for the file of that name
+		as(t, tbl, "alice", "full").answered(v, "x", "x") // STAT answered for the file of that name
 	}
 	if looks := a.sentTo(v, "x").looks; len(looks) != 0 {
 		t.Errorf("%d sessions have learned nothing, and are remembered", len(looks))

@@ -366,15 +366,17 @@ gosftpd remembers it instead:
   that asks for the size of the name and is told that of the upload
   ([`stat_redirect`](#upload-conflicts)) means that file from then on, even
   if its upload broke off: JSch, which connects again and finds the file
-  complete, only renames it. A person with the same account who renames the
-  older file within this minute, and has not listed the directory since the
-  upload, moves the newer one as well.
+  complete, only renames it. After an upload that broke off, only a listing
+  on its own connection changes that. A person with the same account who
+  renames the older file within this minute, and has not listed the directory
+  since the upload, moves the newer one as well.
 - **A piece does not get the final name when there is a whole file.** If the
-  file that has the name is known not to be whole, because its upload broke
-  off, was refused or still runs, a RENAME moves the whole file that the user
-  has sent to the name since, also after a listing and also when it was sent on
-  another connection, within the last hour. To get a piece out of the way,
-  delete it: moving it moves the whole file.
+  file that has the name, or that the client was told about, is known not to be
+  whole, because its upload broke off, was refused or still runs, a RENAME
+  moves the whole file that the user has sent to the name since, also after a
+  listing and also when it was sent on another connection, within the last
+  hour. To get a piece out of the way, delete it: moving it moves the whole
+  file.
 - **A REMOVE removes the file that has the name**, so `rm report.pdf` after a
   `put` that went to `report (1).pdf` removes `report.pdf`. Only a client that
   cleans up after a failure means something else: for a minute after an upload
@@ -411,7 +413,7 @@ further on it continues the file (WinSCP, programs with JSch), and then it has
 to begin at the end of it. Otherwise it is refused: "existing data is
 immutable", or "the file ends before the place where this upload goes on;
 resume it again". The same goes for a client that goes on with a file which is
-gone since it asked for the size.
+gone, or has become shorter, since it asked for the size.
 
 A client that finds its file complete has nothing left to send. WinSCP opens
 the file then and closes it, and programs with JSch only rename it. Both say
@@ -441,13 +443,15 @@ With `own`, the default, a file is a user's own unfinished upload when
 - or they uploaded it within the last hour, nobody has changed or renamed it
   since and gosftpd was not restarted: a client that cancels an upload closes
   the file like one that has sent all of it, and a server cannot tell them
-  apart.
+  apart. An upload that had broken off before its user renamed the file can be
+  continued under the new name as well, for an hour.
 
 A connection that breaks after the last byte and before the client closes the
 file leaves a whole file that counts as unfinished. Its user can continue it,
-with nothing left to send, or rename it, which ends the mark. Once they have
-sent the file again to the same name, a rename moves the newer one
-([Temporary names](#temporary-names)). Under `on_conflict = "reject"` they
+with nothing left to send, or rename it, which ends the mark, also while
+gosftpd still waits for the broken connection. Once they have sent the file
+again to the same name, a rename moves the newer one ([Temporary
+names](#temporary-names)). Under `on_conflict = "reject"` they
 cannot send it again under that name.
 
 Neither counts once the user has uploaded to the name again and that upload
@@ -475,8 +479,9 @@ The mark is the extended attribute `user.gosftpd.unfinished`:
   it: the size at which the upload ended, or, for one that still runs, when
   it was last marked and the size the file had before it, and then the user.
   `;no-resume` in front of the user says that nobody may continue the file.
-  There is no user on a file that somebody is writing over and that is not
-  their own. Whoever may write to the file can change the mark.
+  There is no user on a file that somebody writes over, or did when their
+  upload broke off, and that is not their own. Whoever may write to the file
+  can change the mark.
 
 A resume goes on from the size of the file, so the file has to be whole up to
 there. The writes of an upload run in parallel, and when one fails, a later
@@ -487,9 +492,11 @@ FileZilla notice, and go on from there. OpenSSH and WinSCP have asked for the
 size before: their first attempt is refused ("the end of this unfinished
 upload was damaged and is cut off now; resume it again"), and the next one
 goes on. So is a client that found the file complete, when it closes or
-renames it, until it has asked for the size again. What the file had before
-that upload is never cut. What a crash can leave all the same is in
-[operations.md](operations.md#stop-restart-and-interrupted-uploads).
+renames it, until it has asked for the size again: the file is cut then, too.
+A file system finds only whole blocks that are missing, so the cut is a MiB in
+front of the gap, and little or nothing can be left of a small file. What the
+file had before that upload is never cut. What a crash can leave all the same
+is in [operations.md](operations.md#stop-restart-and-interrupted-uploads).
 
 A program that writes the parts of a file side by side, such as a downloader
 on sshfs, may go on later with the parts that are missing. gosftpd leaves its

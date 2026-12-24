@@ -42,6 +42,28 @@ func TestToldSizes(t *testing.T) {
 		check(v, "d/x", 0)
 		check(v, "d/y", 0)
 	}
+	for i := range maxLast {
+		s.tell(v, int64(i+1), strconv.Itoa(i), "copy of "+strconv.Itoa(i))
+	}
+	check(v, "0", 1)
+	s.tell(v, 9, "copy of 1", "1") // now it is the last one, and nothing had to go
+	for i, want := range map[int]int64{0: 1, 1: 9, 2: 3, maxLast - 1: maxLast} {
+		check(v, strconv.Itoa(i), want)
+		check(v, "copy of "+strconv.Itoa(i), want)
+	}
+	if size, _ := s.of(v, "1", "2"); size != 9 {
+		t.Errorf("of 1 and 2 the client was told %d last, want 9", size)
+	}
+	s.tell(v, 7, "one more")
+	for name, want := range map[string]int64{"0": 0, "1": 9, "2": 3, "one more": 7} {
+		check(v, name, want)
+	}
+	s.forget(v, "copy of 2")
+	check(v, "2", 0)
+	check(v, "3", 4)
+	if len(s.last) != maxLast-1 {
+		t.Errorf("%d sizes are remembered", len(s.last))
+	}
 	for i := range maxOutdated + 5 {
 		s.shorter(v, strconv.Itoa(i), 6)
 		check(v, strconv.Itoa(i), 6)
@@ -658,6 +680,68 @@ func TestNothingLeftCutMeanwhile(t *testing.T) {
 				play(t, dir, "full", opts, steps)
 				checkSizes(t, dir, map[string]int64{"y": cut, "other": 0})
 			})
+		}
+	}
+}
+
+// As in TestNothingLeftCutMeanwhile, but the client has something left to
+// send, from the size that it was told on. Users who may write anywhere get the
+// same answer, or the file would have zeros in front of what they send.
+func TestGoesOnBehindCut(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	const rest = "rest"
+	ends := func(t *testing.T, s *Session) {
+		t.Helper()
+		if err := s.openWriter("/x").Close(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clients := map[string]OpenFlags{"WinSCP": winscpResume, "OpenSSH": reput, "PuTTY": writeOff}
+	for _, policy := range []ConflictPolicy{ConflictRename, ConflictVersion, ConflictOverwrite, ConflictReject} {
+		for client, fl := range clients {
+			anywhere := ErrPastEnd
+			if policy == ConflictOverwrite && !fl.Append {
+				anywhere = nil
+			}
+			for name, tt := range map[string]struct {
+				told []step // what it has asked before the file is cut
+				off  int64
+				want error
+			}{
+				"where it was":        {[]step{asks(lossySize)}, lossySize, ErrPastEnd},
+				"asked for another":   {[]step{asks(lossySize), asksAnother}, lossySize, ErrPastEnd},
+				"behind that":         {[]step{asks(lossySize)}, lossySize + 1, anywhere},
+				"in front of that":    {[]step{asks(lossySize)}, lossySize - 1, anywhere},
+				"where the file ends": {[]step{asks(lossySize)}, keptSize, nil},
+				"without a question":  {nil, lossySize, anywhere},
+			} {
+				t.Run(fmt.Sprintf("%s, %s, %s", policy, client, name), func(t *testing.T) {
+					t.Parallel()
+					dir := t.TempDir()
+					mustWrite(t, filepath.Join(dir, "other"), "")
+					opts := DefaultMountOptions()
+					opts.OnConflict = policy
+					steps := []on{{c0, losesBytes}}
+					for _, do := range tt.told {
+						steps = append(steps, on{c1, do})
+					}
+					s := play(t, dir, "full", opts, append(steps, on{c0, ends}))[c1]
+					h, err := s.OpenWrite("/x", fl)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := h.WriteAt([]byte(rest), tt.off); !errors.Is(err, tt.want) {
+						t.Errorf("the first write = %v, want %v", err, tt.want)
+					}
+					_ = h.Close(false)
+					want := int64(keptSize)
+					if tt.want == nil {
+						want = tt.off + int64(len(rest))
+					}
+					checkSizes(t, dir, map[string]int64{"x": want, "other": 0})
+				})
+			}
 		}
 	}
 }

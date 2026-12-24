@@ -59,6 +59,7 @@ func (s *Session) openUndecided(v *view, rel, file string, fl OpenFlags) (*Write
 	h.virtual = s.virtual(v, file)
 	h.key = h.virtual
 	s.addWriter(h)
+	s.answered(v, rel, file)
 	return h, nil
 }
 

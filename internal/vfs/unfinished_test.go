@@ -281,7 +281,7 @@ func TestResumeOwnOlderFile(t *testing.T) {
 		if _, err := s.Move("a.txt", "b.txt", true); err != nil {
 			t.Fatal(err)
 		}
-		resumes(t, s, "b.txt", "under a name that had no other upload", nil)
+		resumes(t, s, "b.txt", "a whole file, under a name that had no other upload", ErrNotOwnUpload)
 		if got := readFile(t, filepath.Join(dir, "b.txt")); got != "version 1" {
 			t.Errorf("%s: b.txt = %q", policy, got)
 		}
@@ -1152,8 +1152,14 @@ func TestUnfinishedMarkOverwrite(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(dir, "host.txt"), "of the host")
 	piece(t, s, "host.txt", "piece")
-	if got := markOf(t, filepath.Join(dir, "host.txt")); got != (mark{}) {
+	if got := markOf(t, filepath.Join(dir, "host.txt")); got != (mark{size: 5}) {
 		t.Errorf("a file of the host, overwritten up to a break: marked as %+v", got)
+	}
+	if _, err := s.Move("host.txt", "b.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, filepath.Join(dir, "b.txt")); got != (mark{}) {
+		t.Errorf("renamed, which says that it is whole: marked as %+v", got)
 	}
 }
 
@@ -1923,6 +1929,16 @@ func TestResumeWhatIsGone(t *testing.T) {
 			}
 		}
 	}
+	asksMany := func(t *testing.T, s *Session) {
+		t.Helper()
+		for i := range maxLast {
+			name := fmt.Sprintf("many%d", i)
+			if err := s.views[0].root.WriteFile(name, []byte("123456"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			asks("/"+name)(t, s)
+		}
+	}
 	goes := func(t *testing.T, s *Session) { // another program takes it
 		t.Helper()
 		if err := s.views[0].root.Remove("x"); err != nil {
@@ -1942,7 +1958,8 @@ func TestResumeWhatIsGone(t *testing.T) {
 		"OpenSSH from the beginning": {[]step{asks("/x"), goes}, reput, 0, nil},
 		"somewhere else":             {[]step{asks("/x"), goes}, winscpResume, 9, nil},
 		"not asked":                  {[]step{goes}, winscpResume, 6, nil},
-		"asked for another":          {[]step{asks("/x"), asks("/other"), goes}, winscpResume, 6, nil},
+		"asked for another":          {[]step{asks("/x"), asks("/other"), goes}, winscpResume, 6, ErrPastEnd},
+		"asked for many others":      {[]step{asks("/x"), asksMany, goes}, winscpResume, 6, nil},
 		"cut on purpose":             {[]step{asks("/x"), goes}, put, 6, nil},
 		"created, and appended to":   {[]step{asks("/x"), goes}, OpenFlags{Write: true, Creat: true, Excl: true, Append: true}, 6, ErrPastEnd},
 		"created":                    {[]step{asks("/x"), goes}, OpenFlags{Write: true, Creat: true, Excl: true}, 6, nil},
@@ -2410,7 +2427,7 @@ func TestResumeWithoutAppendAfterCrash(t *testing.T) {
 }
 
 // Nobody may continue a file by the mark of an upload that replaced it
-// without its being the user's own, and it is gone when that upload ends.
+// without its being the user's own, and it is gone when that upload ends well.
 func TestNobodysMark(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
@@ -2442,9 +2459,59 @@ func TestNobodysMark(t *testing.T) {
 			if err := h.Close(end == "broken off"); err != nil {
 				t.Fatal(err)
 			}
-			if got := markOf(t, path); got != (mark{}) {
-				t.Errorf("%+v, ended %s: marked as %q", fl, end, got)
+			want := mark{}
+			if end == "broken off" {
+				want.size = from + 8
 			}
+			if got := markOf(t, path); got != want {
+				t.Errorf("%+v, ended %s: marked as %q, want %q", fl, end, got, want)
+			}
+		}
+	}
+}
+
+// A rename says that such a file is whole, and ends its mark. After a crash it
+// can have a gap all the same, for which gosftpd looks only when the user may
+// replace the file.
+func TestRenameEndsNobodysMark(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	for _, tt := range []struct {
+		killed bool
+		perm   string
+		ends   bool
+	}{
+		{false, "list,write,rename", true},
+		{false, "full", true},
+		{true, "list,write,rename", false},
+		{true, "full", true},
+	} {
+		dir := t.TempDir()
+		mustWrite(t, filepath.Join(dir, "x"), "of the host")
+		h, err := as(t, inbox(t, dir, opts), "bob", "full").OpenWrite("/x", writeOff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.f.Close() })
+		for i := range int64(2) {
+			if _, err := h.WriteAt([]byte("more"), 4*i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !tt.killed {
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := markOf(t, filepath.Join(dir, "x"))
+		if before == (mark{}) || before.user != "" || before.running() != tt.killed {
+			t.Errorf("%+v: marked as %q", tt, before)
+		}
+		renames(nil)(t, as(t, inbox(t, dir, opts), "alice", tt.perm))
+		if got := markOf(t, filepath.Join(dir, "y")); (got == mark{}) != tt.ends || got != (mark{}) && got != before {
+			t.Errorf("%+v: renamed, it is marked as %q", tt, got)
 		}
 	}
 }
@@ -2539,38 +2606,151 @@ func TestMarkBeforeOtherWrites(t *testing.T) {
 func TestResumeAfterRename(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
+	back := func(t *testing.T, s *Session) {
+		t.Helper()
+		if _, err := s.Move("/y", "/x", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	times := func(t *testing.T, s *Session) {
+		t.Helper()
+		if err := s.Setstat("/y", Attrs{Atime: time.Now(), Mtime: time.Now(), HasTimes: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again := func(t *testing.T, s *Session) {
+		t.Helper()
+		piece(t, s, "/y", "a piece")
+	}
 	for _, tt := range []struct {
-		name    string
-		upload  func(t *testing.T, s *Session)
-		renamed bool
-		want    error
+		name  string
+		steps []step
+		file  string
+		want  error
 	}{
-		{"it ended well", func(t *testing.T, s *Session) {
-			t.Helper()
-			if _, err := upload(t, s, "/x", put, "whole"); err != nil {
-				t.Fatal(err)
-			}
-		}, false, nil},
-		{"it ended well", func(t *testing.T, s *Session) {
-			t.Helper()
-			if _, err := upload(t, s, "/x", put, "whole"); err != nil {
-				t.Fatal(err)
-			}
-		}, true, ErrNotOwnUpload},
-		{"it broke off", func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "a piece") }, true, nil},
+		{"it ended well", []step{sends("whole")}, "/x", nil},
+		{"it ended well, renamed", []step{sends("whole"), renames(nil)}, "/y", ErrNotOwnUpload},
+		{"it ended well, renamed twice", []step{sends("whole"), renames(nil), back}, "/x", ErrNotOwnUpload},
+		{"it ended well, its times set", []step{sends("whole"), renames(nil), times, back}, "/x", ErrNotOwnUpload},
+		{"it ended well, renamed, sent again, renamed", []step{sends("whole"), renames(nil), again, lists("/"), back}, "/x", ErrNotOwnUpload},
+		{"it ended well, sent again, renamed", []step{sends("whole"), breaksOff, lists("/"), renames(nil)}, "/y", ErrNotOwnUpload},
+		{"it broke off, renamed", []step{breaksOff, renames(nil)}, "/y", nil},
+		{"it broke off, renamed twice", []step{breaksOff, renames(nil), back}, "/x", nil},
+		{"it broke off, sent again, renamed", []step{breaksOff, breaksOff, lists("/"), renames(nil)}, "/y", nil},
+		{"renamed, then the name was sent again", []step{sends("whole"), renames(nil), breaksOff}, "/x", nil},
 	} {
 		dir := t.TempDir()
 		tbl := inbox(t, dir, DefaultMountOptions())
 		s := as(t, tbl, "alice", "full")
-		tt.upload(t, s)
-		name := "/x"
-		if tt.renamed {
-			name = "/y"
-			renames(nil)(t, s)
+		for _, do := range tt.steps {
+			do(t, s)
 		}
-		what := fmt.Sprintf("%s, renamed %v", tt.name, tt.renamed)
-		resumes(t, s, name, what, tt.want)
-		resumes(t, as(t, tbl, "alice", "full"), name, what+", on another connection", tt.want)
+		resumes(t, s, tt.file, tt.name, tt.want)
+		resumes(t, as(t, tbl, "alice", "full"), tt.file, tt.name+", on another connection", tt.want)
+	}
+}
+
+// A connection that breaks right after the last byte can take the server
+// minutes to end. Until then the client has connected again, found the file
+// at its full size and renamed it: it is whole, whatever the end of the old
+// connection says. Nobody goes on with it, and it can be renamed again.
+func TestRenameWhileOldConnectionLasts(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	const sent = "all of it"
+	writes := func(t *testing.T, h *WriteHandle) {
+		t.Helper()
+		if _, err := h.WriteAt([]byte(" and more"), int64(len(sent))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fails := func(t *testing.T, h *WriteHandle) {
+		t.Helper()
+		if err := failWrite(t, h, " and more", int64(len(sent)), 0); err == nil {
+			t.Fatal("the write did not fail")
+		}
+	}
+	for name, tt := range map[string]struct {
+		before func(t *testing.T, h *WriteHandle)
+		by     string                             // who renames it
+		then   func(t *testing.T, h *WriteHandle) // before the old connection ends
+		want   mark
+		piece  bool // it can be continued
+	}{
+		"by a new connection":      {nil, "alice", nil, mark{}, false},
+		"which goes on after that": {nil, "alice", writes, mark{user: "alice", size: 18}, true},
+		"which has lost the rest":  {fails, "alice", nil, mark{user: "alice", size: 9}, true},
+		"by another user":          {nil, "bob", nil, mark{user: "alice", size: 9}, true},
+		"by itself":                {nil, "", nil, mark{user: "alice", size: 9}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			tbl := inbox(t, dir, DefaultMountOptions())
+			old := as(t, tbl, "alice", "full")
+			h := killed(t, old, "/x", sent[:3])
+			if _, err := h.WriteAt([]byte(sent[3:]), 3); err != nil {
+				t.Fatal(err)
+			}
+			if tt.before != nil {
+				tt.before(t, h)
+			}
+			by := old
+			if tt.by != "" {
+				by = as(t, tbl, tt.by, "full")
+			}
+			asks(int64(len(sent)))(t, by)
+			renames(nil)(t, by)
+			path := filepath.Join(dir, "y")
+			if got := markOf(t, path); (got == mark{}) != (tt.by == "alice") {
+				t.Errorf("renamed: marked as %q", got)
+			}
+			if tt.then != nil {
+				tt.then(t, h)
+				if got := markOf(t, path); !got.running() || got.user != "alice" {
+					t.Errorf("written to since: marked as %q", got)
+				}
+			}
+			nextTick(t, t.TempDir()) // else a change of its mark seems to have changed nothing
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+			if got := markOf(t, path); got != tt.want {
+				t.Errorf("at the end marked as %q, want %q", got, tt.want)
+			}
+			want := ErrNotOwnUpload
+			if tt.piece {
+				want = nil
+			}
+			for what, tbl := range map[string]*Table{"": tbl, ", after a restart": inbox(t, dir, DefaultMountOptions())} {
+				s := as(t, tbl, "alice", "full")
+				resumes(t, s, "/y", name+what, want)
+			}
+		})
+	}
+}
+
+// And nobody takes it for a piece meanwhile, whose user would mean the newer
+// file by its name.
+func TestRenamedWhileOldConnectionLasts(t *testing.T) {
+	t.Parallel()
+	for _, renamed := range []bool{true, false} {
+		dir := t.TempDir()
+		tbl := inbox(t, dir, DefaultMountOptions())
+		old, s := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
+		want := map[string]string{"y": "newer", "x": "all of it"}
+		killed(t, old, "/x", "all of it")
+		if renamed {
+			want = map[string]string{"y": "all of it", "x (1)": "newer"}
+			movesTo("/z")(t, s)
+			if _, err := s.Move("/z", "/x", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sends("newer")(t, s)
+		lists("/")(t, s) // it sees both
+		movesTo("/y")(t, s)
+		wantFiles(t, dir, want)
 	}
 }
 

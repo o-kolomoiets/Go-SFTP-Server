@@ -230,9 +230,10 @@ To list the unfinished uploads of a mount (`getfattr` is in the package
 sudo getfattr -R --absolute-names -n user.gosftpd.unfinished DIR 2>/dev/null
 ```
 
-The value ends with the user. It begins with the size at which the upload
-broke off or, for one that still runs or that a crash ended, with the time
-when it was last marked. After a crash those are the files to look at. With
+The value ends with the user, or with the space in front of it when somebody
+was writing over a file that is not their own. It begins with the size at which
+the upload broke off or, for one that still runs or that a crash ended, with the
+time when it was last marked. After a crash those are the files to look at. With
 `;no-resume` in it, the file is not whole and nobody may continue it: its user
 has sent it again since, or bytes are missing in the middle.
 

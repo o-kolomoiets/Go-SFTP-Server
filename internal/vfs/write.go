@@ -82,18 +82,19 @@ type WriteHandle struct {
 	marking   sync.Mutex   // held while the mark is changed
 	marked    bool         // the file has a mark, which is last; under marking
 	last      mark
-	ahead     atomic.Bool // the file was marked, as it has to be before the second write: see markAhead
-	gapThen   int64       // where the first gap began when a write last came to mark the file, or -1; under marking
-	passed    atomic.Bool // the user uploaded to the file's name again: see passOver
-	broken    atomic.Bool // the file is not what the client sent up to its size: see endWhole
-	startMax  int64       // with startErr: where the first write may begin at most
-	startGone int64       // with startErr, if not 0: only where it may not, the size of a file that is gone
-	startErr  error       // why it may not begin further on; nil: it may, see checkStart
-	begun     atomic.Bool // with startErr: the first write has come
-	behind    atomic.Bool // it began too far on, and nothing of this upload gets into the file
-	refusal   sync.Once   // for the first request that was refused or failed: see fails
-	closed    atomic.Bool // Close has come to closing the file: see claim
-	gone      atomic.Bool // the file was removed, and a new one has its inode number: see claim
+	ahead     atomic.Bool  // the file was marked, as it has to be before the second write: see markAhead
+	renamedAt atomic.Int64 // 1 + what was written when the user renamed the file on another connection; 0: they have not
+	gapThen   int64        // where the first gap began when a write last came to mark the file, or -1; under marking
+	passed    atomic.Bool  // the user uploaded to the file's name again: see passOver
+	broken    atomic.Bool  // the file is not what the client sent up to its size: see endWhole
+	startMax  int64        // with startErr: where the first write may begin at most
+	startGone int64        // with startErr, if not 0: only where it may not, the size that the file had: see expect
+	startErr  error        // why it may not begin further on; nil: it may, see checkStart
+	begun     atomic.Bool  // with startErr: the first write has come
+	behind    atomic.Bool  // it began too far on, and nothing of this upload gets into the file
+	refusal   sync.Once    // for the first request that was refused or failed: see fails
+	closed    atomic.Bool  // Close has come to closing the file: see claim
+	gone      atomic.Bool  // the file was removed, and a new one has its inode number: see claim
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -543,19 +544,19 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 		return nil, err
 	}
 
+	if v.leavesOpen(fl) {
+		if file := s.lastTold(v, rel); v.isFile(rel) || file != rel && v.isFile(file) {
+			return s.openUndecided(v, rel, file, fl)
+		}
+	}
 	file := rel
-	open := v.leavesOpen(fl)
-	if open || isResume(fl) {
-		// OpenSSH reput stats the name first and resumes at the size it got:
-		// through a stat redirect, the size of the user's copy. The resume must
-		// go to that copy too, never to the original.
-		file = s.lastShown(v, rel)
-	}
-	if open && (v.isFile(rel) || file != rel && v.isFile(file)) {
-		return s.openUndecided(v, rel, file, fl)
-	}
-	if !isResume(fl) {
-		file = rel
+	if isResume(fl) {
+		// OpenSSH reput stats the name right before it resumes at the size it
+		// got: through a stat redirect, the size of the user's copy. The resume
+		// must go to that copy too, never to the original. PuTTY and FileZilla
+		// ask for the size of what they have opened.
+		file = s.shown(v, rel)
+	} else {
 		s.clearRedirect(v, rel)
 	}
 	h, err := s.openWrite(v, file, fl)
@@ -564,6 +565,8 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	}
 	if fl.Trunc || fl.Excl {
 		s.sizes.forget(v, rel, h.rel) // the client does not go on with a file
+	} else {
+		s.answered(v, rel, file)
 	}
 	return s.start(v, rel, h)
 }
@@ -661,14 +664,22 @@ func (s *Session) openNew(v *view, rel string, fl OpenFlags) (*WriteHandle, erro
 		return nil, err
 	}
 	h.excl = opts.AtomicUploads && fl.Excl
-	switch told, _ := s.sizes.of(v, rel); {
+	switch {
 	case fl.Trunc, fl.Excl && !fl.Append:
 	case fl.Append:
 		h.startErr = ErrPastEnd
-	case told > 0:
-		h.startGone, h.startErr = told, ErrPastEnd
+	default:
+		h.expect(0)
 	}
 	return h, nil
+}
+
+// expect is told the size of the file that a client may go on with by writing
+// anywhere: if it was told a larger one, it must not begin there.
+func (h *WriteHandle) expect(size int64) {
+	if told, _ := h.s.sizes.of(h.v, cmp.Or(h.target, h.rel)); told > size {
+		h.startGone, h.startErr = told, ErrPastEnd
+	}
 }
 
 // replaces reports whether the user may replace every file, and so go on with
@@ -728,8 +739,11 @@ func (s *Session) openConflict(v *view, rel string, fl OpenFlags) (*WriteHandle,
 		// resume does; checked on the open file before a truncation.
 		_, own, _, _ := s.look(v, rel, f)
 		h, now, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc, truncOpen: fl.Trunc}, own)
-		if err == nil && !fl.Trunc && h.opened.crashed(now) {
-			_, err = h.cutAtGap(now.Size())
+		if err == nil && !fl.Trunc {
+			if h.opened.crashed(now) {
+				_, err = h.cutAtGap(now.Size())
+			}
+			h.expect(now.Size())
 		}
 		if err != nil {
 			if h != nil {
@@ -828,9 +842,13 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 	}
 	if h.guarded {
 		h.minOffset = h.openSize.Load() // nothing below it can change: this is the only writer
-		if !cut {
-			h.startMax, h.startErr = h.minOffset, ErrPastEnd
-		}
+	}
+	switch {
+	case cut:
+	case h.guarded:
+		h.startMax, h.startErr = h.minOffset, ErrPastEnd
+	default:
+		h.expect(now.Size())
 	}
 	return h, nil
 }

@@ -311,7 +311,7 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 		return nil, ErrDenied
 	}
 	asked := rel
-	rel, h := s.told(v, asked, s.shown)
+	rel, h := s.told(v, asked)
 	if h != nil && h.target != "" {
 		// This session's upload through a temporary file (FSTAT on its
 		// handle arrives as a STAT of the name): report the upload.
@@ -329,6 +329,7 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	switch {
 	case err == nil && fi.Mode().IsRegular():
 		s.sizes.tell(v, fi.Size(), asked, rel)
+		s.answered(v, asked, rel)
 	case errors.Is(err, fs.ErrNotExist):
 		s.sizes.forget(v, asked, rel)
 	}
@@ -555,7 +556,7 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	if err != nil {
 		return c, err
 	}
-	rel, h := s.told(v, named, s.lastShown)
+	rel, h := s.told(v, named)
 	if a.HasSize {
 		if h == nil || a.Size < 0 {
 			return c, ErrDenied
@@ -601,6 +602,9 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	}
 	if own {
 		s.refreshCreated(v, rel)
+	}
+	if rel != named {
+		s.answered(v, named, rel)
 	}
 	fi, err := v.root.Lstat(rel)
 	if err == nil {

@@ -15,7 +15,7 @@ import (
 // nothing. Both are wrong when the file is gone or became shorter since.
 type toldSizes struct {
 	mu   sync.Mutex
-	last toldSize // of the file that the client asked for last
+	last []toldSize // of the files that the client asked for last, the very last at the end
 
 	// Of files that are shorter than the client was told, or may have been
 	// told: other questions do not make it learn that.
@@ -34,14 +34,25 @@ type place struct {
 	rel string
 }
 
-// maxOutdated bounds the outdated sizes of a session.
-const maxOutdated = 1024
+// These bound what is remembered for a session.
+const (
+	maxLast     = 32
+	maxOutdated = 1024
+)
+
+func (l toldSize) of(v *view, names []string) bool {
+	return l.v == v && slices.ContainsFunc(names, func(rel string) bool { return slices.Contains(l.names, rel) })
+}
 
 // tell notes that the client was told the size of the file of these names.
 func (s *toldSizes) tell(v *view, size int64, names ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.last = toldSize{v, names, size}
+	s.last = slices.DeleteFunc(s.last, func(l toldSize) bool { return l.of(v, names) })
+	if len(s.last) == maxLast {
+		s.last = slices.Delete(s.last, 0, 1)
+	}
+	s.last = append(s.last, toldSize{v, names, size})
 	for _, rel := range names {
 		delete(s.outdated, place{v, rel})
 	}
@@ -57,10 +68,12 @@ func (s *toldSizes) of(v *view, names ...string) (size int64, ok bool) {
 			return size, true
 		}
 	}
-	if s.last.v != v || !slices.ContainsFunc(names, func(rel string) bool { return slices.Contains(s.last.names, rel) }) {
-		return 0, false
+	for _, l := range slices.Backward(s.last) {
+		if l.of(v, names) {
+			return l.size, true
+		}
 	}
-	return s.last.size, true
+	return 0, false
 }
 
 // shorter notes that the client may take the file for one of this size, though
@@ -89,8 +102,8 @@ func (s *toldSizes) forgetIn(v *view, dir string) {
 func (s *toldSizes) forgetWhere(match func(place) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if v := s.last.v; slices.ContainsFunc(s.last.names, func(rel string) bool { return match(place{v, rel}) }) {
-		s.last = toldSize{}
-	}
+	s.last = slices.DeleteFunc(s.last, func(l toldSize) bool {
+		return slices.ContainsFunc(l.names, func(rel string) bool { return match(place{l.v, rel}) })
+	})
 	maps.DeleteFunc(s.outdated, func(p place, _ int64) bool { return match(p) })
 }

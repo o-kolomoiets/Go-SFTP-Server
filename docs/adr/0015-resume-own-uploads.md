@@ -68,7 +68,7 @@ it began.
   upload created, or that was the user's when it was opened. Overwriting
   somebody else's file up to a break does not make it one's own, because that
   would also give the right to rename it. Such an upload marks the file as
-  nobody's, with no name after the space, and only while it runs: the next
+  nobody's, with no name after the space: the file is not whole, and the next
   upload has to know that a crash may have left a gap.
 - It is set when the upload ends, and while it runs before its second write
   and then every 10 seconds, because a crash leaves no time for it. The first
@@ -93,6 +93,10 @@ it began.
   uploads under a temporary name says by that that the file is whole (ADR
   0017). The entry in memory lets the user continue a piece that had broken
   off before they renamed it, for an hour.
+- The connection of the upload may have broken without gosftpd knowing it yet,
+  when its user renames the file on a new one. The mark goes then as well, and
+  does not come back when the old connection ends, unless that has written to
+  the file since or had lost bytes of it.
 - It is best effort: an error leaves the file unmarked, and the entry in
   memory decides.
 - Clients cannot reach extended attributes: gosftpd has no request that
@@ -240,8 +244,10 @@ what was sent. Since then, `psftp` has resumed 109 files under three policies,
   whose mark says `;no-resume`, or, on a file system without extended
   attributes, any. So can everyone under `append-only` with the pieces of
   others. A gap there stays, as before.
-- A crash can leave a mark on a file that is nobody's piece, when somebody was
-  writing over it in place. It goes when the next upload to the file ends.
+- When an upload that writes over somebody else's file in place breaks off,
+  the file has nobody's mark. It goes when the next upload to the file ends
+  well, or when the file is renamed. After a crash only a rename by a user who
+  may replace the file ends it, because gosftpd looks for the gap for them.
 - **A client that writes here and there can lose a little of what the server
   took**, because it cannot be told from one that sends the file in order:
   what lies above a gap, up to 20 MiB. That happens when the very write that
