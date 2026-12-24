@@ -132,8 +132,8 @@ func (r *running) checkLandlock(ctx context.Context, c *config.Config, silent []
 	// The audit file is reopened before the configuration is read: an
 	// unchanged audit.output that is no longer covered has failed already,
 	// with the hint. A new one is opened only when it is covered.
-	if next := c.Audit.Output; next != r.c.Audit.Output && (auditUncovered || rs.KeepsOpen(next)) {
-		c.Audit.Output = r.c.Audit.Output
+	if next, now := c.Audit.Output, r.out.destination(); next != now && (auditUncovered || rs.KeepsOpen(next)) {
+		c.Audit.Output = now
 		restart("audit.output")
 		warn("audit.output", next, "the running audit output stays")
 	} else if auditUncovered {

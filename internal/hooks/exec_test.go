@@ -19,7 +19,7 @@ import (
 func runOne(t *testing.T, s Spec, e *Event) (*obs.Metrics, string) {
 	t.Helper()
 	m := obs.NewMetrics("test")
-	log, logs := testLog()
+	log, logs := testLog(t)
 	d := New(Options{Log: log, Metrics: m})
 	s.Name, s.Concurrency, s.Queue = "x", 1, DefaultQueue
 	if len(s.On) == 0 {
@@ -291,7 +291,7 @@ func TestExecUntrustedProgram(t *testing.T) {
 func TestExecKilledAtShutdownIsDropped(t *testing.T) {
 	t.Parallel()
 	m := obs.NewMetrics("test")
-	log, logs := testLog()
+	log, logs := testLog(t)
 	d := New(Options{Log: log, Metrics: m})
 	s := sh("sleep 30", time.Minute)
 	s.Name, s.On, s.Concurrency, s.Queue = "x", []string{"fs.upload"}, 1, DefaultQueue

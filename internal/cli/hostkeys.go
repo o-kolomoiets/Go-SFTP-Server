@@ -16,6 +16,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/config"
 	"github.com/o-kolomoiets/go-sftp-server/internal/hostkey"
+	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
 	"github.com/o-kolomoiets/go-sftp-server/internal/server"
 )
 
@@ -350,13 +351,15 @@ const certRepeat = 24 * time.Hour
 // watchHostCerts logs host certificates that expire soon, have expired or
 // are not valid yet: at once, after every reload (a value on reloaded),
 // when their state changes, and once a day while it lasts.
-func watchHostCerts(ctx context.Context, current func() []hostCert, reloaded <-chan struct{}, log *slog.Logger, tick time.Duration) {
+func watchHostCerts(ctx context.Context, current func() []hostCert, reloaded <-chan struct{}, log *slog.Logger, m *obs.Metrics, tick time.Duration) {
+	defer m.Contain(log, taskPanicked, nil)
 	type seen struct {
 		state  hostkey.CertValidity
 		logged time.Time
 	}
 	last := map[string]seen{} // by certificate fingerprint
 	check := func(force bool) {
+		defer m.Contain(log, taskPanicked, nil)
 		now := time.Now()
 		present := map[string]bool{}
 		for _, c := range current() {

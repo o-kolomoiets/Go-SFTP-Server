@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/auth"
 	"github.com/o-kolomoiets/go-sftp-server/internal/hooks"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 // Per-address limits and bans apply to the clients a trusted proxy names,
@@ -397,7 +399,7 @@ func TestProxyAddrInHookPayload(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rt := &captureTransport{}
-		d := hooks.New(hooks.Options{Transport: rt})
+		d := hooks.New(hooks.Options{Log: slog.New(testutil.NoPanics(t, nil)), Transport: rt})
 		d.Update([]hooks.Spec{{
 			Name: "notify", On: []string{"fs.upload"}, Concurrency: 1, Queue: hooks.DefaultQueue,
 			Webhook: &hooks.Webhook{URL: "https://receiver.example/hook", Secret: bytes.Repeat([]byte("k"), 32), Timeout: hooks.DefaultHookTime},

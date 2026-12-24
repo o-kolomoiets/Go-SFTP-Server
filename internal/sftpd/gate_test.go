@@ -140,3 +140,65 @@ func TestGateOrdersCloses(t *testing.T) {
 	answer(3)
 	passed(t, got, write, "WRITE")
 }
+
+// Once there are no more requests, Read returns only when all of them are
+// answered: pkg/sftp drops the answers it has not written by then.
+func TestGateEndsAfterTheAnswers(t *testing.T) {
+	t.Parallel()
+
+	stat := pkt(fxpStat, uint32(1), "a")
+	a := pkt(fxpStatus, uint32(1), uint32(0), "", "")
+	for name, end := range map[string][]byte{
+		"the end":        nil,
+		"a cut packet":   stat[:len(stat)-1],
+		"a refused size": {0xff, 0, 0, 0},
+		"no size":        {0, 0, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewGate(rwc{bytes.NewReader(seq(stat, stat, end)), io.Discard})
+			passed(t, readPackets(g, 2*len(stat)), seq(stat, stat), "both requests")
+			got := readPackets(g, 4)
+			held(t, got, name+" before any answer")
+			for _, part := range [][]byte{a, a[:12]} {
+				if _, err := g.Write(part); err != nil {
+					t.Fatal(err)
+				}
+				held(t, got, name+" before the last answer is written")
+			}
+			if _, err := g.Write(a[12:]); err != nil {
+				t.Fatal(err)
+			}
+			var want []byte // Read fails
+			if len(end) == 4 {
+				want = end // which pkg/sftp refuses
+			}
+			passed(t, got, want, name)
+		})
+	}
+}
+
+// A session that a panic ends takes no more requests. It ends once those
+// before are answered, and without that when the client does not read the
+// answers.
+func TestGateSettles(t *testing.T) {
+	t.Parallel()
+
+	stat := pkt(fxpStat, uint32(1), "a")
+	g := NewGate(rwc{bytes.NewReader(seq(stat, stat)), io.Discard})
+	passed(t, readPackets(g, len(stat)), stat, "the request before the panic")
+	settled := make(chan []byte)
+	go func() { g.settle(time.Hour); close(settled) }()
+	held(t, settled, "the end before the answer")
+	late := readPackets(g, len(stat))
+	if _, err := g.Write(pkt(fxpStatus, uint32(1), uint32(0), "", "")); err != nil {
+		t.Fatal(err)
+	}
+	passed(t, settled, nil, "the end")
+	passed(t, late, nil, "the request after the panic")
+
+	g = NewGate(rwc{bytes.NewReader(stat), io.Discard})
+	passed(t, readPackets(g, len(stat)), stat, "a request that is not answered")
+	g.settle(time.Millisecond)
+	passed(t, readPackets(g, 1), nil, "what follows")
+}

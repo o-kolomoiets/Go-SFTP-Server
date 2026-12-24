@@ -25,7 +25,8 @@ type Change struct {
 	// ReloadFailed is the reason gosftpd gave for refusing the change
 	// (config, mounts or audit_output): it keeps serving with what it
 	// had, and the configuration file has the change for the next start.
-	// ReloadDetail is what it logged about it.
+	// After ReloadInternal, an error of its own, parts of the change may be
+	// in use. ReloadDetail is what it logged about it.
 	ReloadFailed string
 	ReloadDetail string
 	// NoAnswer is set when gosftpd did not say within ReloadTimeout whether
@@ -39,6 +40,10 @@ type Change struct {
 	// the people disabled or removed, or given another password.
 	Disconnected int
 }
+
+// ReloadInternal is the reason of a reload that failed because of an error in
+// gosftpd (ADR 0016).
+const ReloadInternal = "internal"
 
 // ErrNotSharing is a Restart while the App does not share, or was asked to
 // stop.

@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -46,9 +47,8 @@ type answer struct {
 // ok reports whether a is a STATUS with SSH_FX_OK.
 func (a answer) ok() bool { return a.typ == fxpStatus && a.code == uint32(sftp.ErrSSHFxOk) }
 
-// session serves the client packets data on a flattened mount of share and
-// returns each answer by request id. The last answers may be missing: Serve
-// can return before they are written.
+// session serves the client packets data, each with an id of its own, on a
+// flattened mount of share and returns each answer by request id.
 func session(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger, data []byte) map[uint32]answer {
 	t.Helper()
 	tbl, err := vfs.Open([]vfs.MountSpec{{Name: "share", Path: share, Options: o}}, vfs.Options{Flatten: true})
@@ -61,12 +61,24 @@ func session(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger, d
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, al, slog.New(slog.DiscardHandler), nil, 8)
+	h := New(s, al, slog.New(testutil.NoPanics(t, nil)), nil, 8)
 	b := serve(t, h, data)
-	if n := h.open.Load(); n != 0 {
+	if n := h.handles; n != 0 {
 		t.Fatalf("%d handles still open after the session", n)
 	}
+	got, requests := parse(b), 0
+	for len(data) > 0 {
+		data = data[4+binary.BigEndian.Uint32(data):]
+		requests++
+	}
+	if len(got) != requests {
+		t.Fatalf("%d of %d requests are answered", len(got), requests)
+	}
+	return got
+}
 
+// parse returns each answer in b by request id.
+func parse(b []byte) map[uint32]answer {
 	got := map[uint32]answer{}
 	for len(b) >= 9 {
 		n := 4 + int(binary.BigEndian.Uint32(b))
@@ -162,11 +174,11 @@ func TestDirectoryHandleInParallel(t *testing.T) {
 	o.MinFreeSpace = 0
 	for range 10 {
 		got := session(t, share, o, audit.Discard(), seq(ps...))
-		if a, ok := got[100]; ok && !a.ok() {
+		if a := got[100]; !a.ok() {
 			t.Fatalf("CLOSE answered with %+v", a)
 		}
 		for id := uint32(101); id < 109; id++ {
-			if a, ok := got[id]; ok && (a.typ != fxpStatus || a.code != uint32(sftp.ErrSSHFxFailure)) {
+			if a := got[id]; a.typ != fxpStatus || a.code != uint32(sftp.ErrSSHFxFailure) {
 				t.Fatalf("READ %d after the CLOSE answered with %+v, want SSH_FX_FAILURE", id, a)
 			}
 		}

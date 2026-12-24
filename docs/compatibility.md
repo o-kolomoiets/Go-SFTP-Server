@@ -81,10 +81,10 @@ A change to the command line therefore shows in review.
 `gosftpd healthcheck` exits with 0 or 1 only, a usage error included:
 Docker reserves 2.
 
-A crash also exits with 2, since the Go runtime exits that way after a
-panic. The packaged unit does not restart a service that exits with 2
-(`RestartPreventExitStatus=2`), so after a crash it stays stopped. A fix
-is planned in the ROADMAP's backlog, item 16.
+A crash also exits with 2, since the Go runtime exits that way, unless the
+environment has `GOTRACEBACK=crash`: then it ends with SIGABRT. The packaged
+unit sets that, so that systemd restarts gosftpd after a crash but not after
+a wrong configuration.
 
 ### Signals
 

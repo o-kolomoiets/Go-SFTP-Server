@@ -130,7 +130,12 @@ func (s *Session) watchSpace(h *WriteHandle, limit int64) error {
 // truncation could then take unchecked. Once refused, an upload stays
 // refused.
 func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
-	done = func() {}
+	unlock := func() {}
+	defer func() {
+		if done == nil { // refused, or a panic
+			unlock()
+		}
+	}()
 	end := int64(-1)
 	if off >= 0 && off <= math.MaxInt64-n {
 		end = off + n
@@ -145,15 +150,13 @@ func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
 	grow := growth()
 	if grow >= freeCheckBytes && !h.noSpace.Load() {
 		sp.growing.Lock()
-		if grow = growth(); grow >= freeCheckBytes {
-			done = sp.growing.Unlock
-		} else {
-			sp.growing.Unlock()
+		unlock = sync.OnceFunc(sp.growing.Unlock)
+		if grow = growth(); grow < freeCheckBytes {
+			unlock()
 		}
 	}
 	if h.noSpace.Load() {
-		done()
-		return func() {}, ErrNoSpace
+		return nil, ErrNoSpace
 	}
 	low := sp.low.Load()
 	due, need := low, h.minFree
@@ -165,12 +168,11 @@ func (h *WriteHandle) checkSpace(off, n int64) (done func(), err error) {
 	}
 	if due {
 		if err := h.checkNow(low, need); err != nil {
-			done()
-			return func() {}, err
+			return nil, err
 		}
 	}
 	storeMax(&h.end, end)
-	return done, nil
+	return unlock, nil
 }
 
 // checkNow runs a check of checkSpace: it refuses the upload while its

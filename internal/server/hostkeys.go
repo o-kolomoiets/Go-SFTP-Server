@@ -131,7 +131,6 @@ func (p *hostKeyProofs) serve(reqs <-chan *ssh.Request) {
 			answered = true
 			p.started.Store(true)
 			p.prove(req)
-			close(p.done)
 			continue
 		}
 		if req.WantReply {
@@ -155,6 +154,7 @@ func (p *hostKeyProofs) wait(d time.Duration) {
 
 // prove answers a proof request: one signature per requested key, in order.
 func (p *hostKeyProofs) prove(req *ssh.Request) {
+	defer close(p.done)
 	keys, err := p.requested(req.Payload)
 	if err != nil {
 		p.log.Debug("host key proof refused", "err", err)

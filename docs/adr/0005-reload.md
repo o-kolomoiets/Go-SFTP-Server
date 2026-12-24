@@ -167,7 +167,8 @@ answers. A time limit on every request would cut slow disks that work.
    revoked connections), switch the audit output, set the log level, drop
    the old table.
 4. Audit `server.reload` with `result`, `duration_ms`, and `reason`
-   (`config`, `mounts`, `audit_output`) or `restart_required` and
+   (`config`, `mounts`, `audit_output`; `internal` since ADR 0016) or
+   `restart_required` and
    `disconnected`, and `trigger` when no SIGHUP caused it. The error text goes only to the operational log: it can
    name host paths, which the audit log never does.
 

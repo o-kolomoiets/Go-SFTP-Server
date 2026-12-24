@@ -23,13 +23,25 @@ type reader struct {
 	start time.Time
 	n     atomic.Int64
 
-	mu      sync.Mutex
-	aborted bool
+	aborted atomic.Bool
+	broken  atomic.Bool // a read panicked, or came after a panic
 	once    sync.Once
 }
 
-func (r *reader) ReadAt(p []byte, off int64) (int, error) {
-	n, err := r.f.ReadAt(p, off)
+func (r *reader) ReadAt(p []byte, off int64) (n int, err error) {
+	if !r.h.begin() {
+		r.broken.Store(true)
+		return 0, errInternal
+	}
+	defer r.h.running.Done()
+	defer func() {
+		if v := recover(); v != nil {
+			n, err = 0, errInternal
+			r.h.panicked(v, "fs.download", r.path)
+			r.broken.Store(true)
+		}
+	}()
+	n, err = r.f.ReadAt(p, off)
 	r.n.Add(int64(n))
 	r.h.metrics.Transferred(false, n)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -40,41 +52,47 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
-func (r *reader) TransferError(error) {
-	r.mu.Lock()
-	r.aborted = true
-	r.mu.Unlock()
-}
+func (r *reader) TransferError(error) { r.aborted.Store(true) }
 
-func (r *reader) Close() error {
-	var err error
+func (r *reader) Close() (err error) {
+	defer r.h.guard("fs.download", r.path, &err)
 	r.once.Do(func() {
-		fi, _ := r.f.Stat() // the file read, for hooks
+		defer r.h.release(r)
+		result := "error" // unless what follows does not panic
+		var fi os.FileInfo
+		defer func() { r.closed(result, fi) }()
+		fi, _ = r.f.Stat() // the file read, for hooks
 		err = r.h.closeError("fs.download", r.path, r.f.Close())
-		r.h.release()
-		r.mu.Lock()
-		result := "ok"
-		if r.aborted {
+		switch {
+		case r.broken.Load(): // the session ends because of it
+			err = errInternal
+		case r.aborted.Load():
 			result = "aborted"
-		}
-		r.mu.Unlock()
-		d := time.Since(r.start)
-		attrs := r.h.event("fs.download", r.path,
-			slog.String("path", r.path),
-			slog.Int64("bytes", r.n.Load()),
-			slog.Int64("duration_ms", d.Milliseconds()),
-			slog.String("result", result))
-		r.h.metrics.Operation("fs.download", result)
-		r.h.metrics.TransferClosed(false, d)
-		if result == "ok" {
-			r.h.notify("fs.download", fileEvent{path: r.path, where: func() vfs.Where {
-				w := r.h.s.Locate(r.path)
-				w.Info = fi
-				return w
-			}}, attrs)
+		default:
+			result = "ok"
 		}
 	})
 	return err
+}
+
+// closed audits, counts and reports the download that has ended.
+func (r *reader) closed(result string, fi os.FileInfo) {
+	d := time.Since(r.start)
+	attrs := r.h.event("fs.download", r.path,
+		slog.String("path", r.path),
+		slog.Int64("bytes", r.n.Load()),
+		durationAttr(d),
+		slog.String("result", result))
+	defer r.h.guard("fs.download", r.path, new(error)) // it ended as the event says
+	r.h.metrics.Operation("fs.download", result)
+	r.h.metrics.TransferClosed(false, d)
+	if result == "ok" {
+		r.h.notify("fs.download", fileEvent{path: r.path, where: func() vfs.Where {
+			w := r.h.s.Locate(r.path)
+			w.Info = fi
+			return w
+		}}, attrs)
+	}
 }
 
 // writer is an open upload.
@@ -85,14 +103,26 @@ type writer struct {
 	flags     string
 	start     time.Time
 
-	mu      sync.Mutex
-	aborted bool
+	aborted atomic.Bool
+	broken  atomic.Bool // a write panicked, or came after a panic: see lose
 	denied  atomic.Bool // a write was refused (append-only guard, max_file_size, min_free_space)
 	once    sync.Once
 }
 
-func (w *writer) WriteAt(p []byte, off int64) (int, error) {
-	n, err := w.wh.WriteAt(p, off)
+func (w *writer) WriteAt(p []byte, off int64) (n int, err error) {
+	if !w.h.begin() {
+		w.lose(off)
+		return 0, errInternal
+	}
+	defer w.h.running.Done()
+	defer func() {
+		if v := recover(); v != nil {
+			n, err = 0, errInternal
+			w.h.panicked(v, "fs.upload", w.requested)
+			w.broken.Store(true) // w.wh knows whether the bytes are missing
+		}
+	}()
+	n, err = w.wh.WriteAt(p, off)
 	w.h.metrics.Transferred(true, n)
 	if err != nil {
 		if (errors.Is(err, vfs.ErrImmutable) || errors.Is(err, vfs.ErrTooLarge) || errors.Is(err, vfs.ErrNoSpace)) && !w.denied.Swap(true) {
@@ -106,66 +136,78 @@ func (w *writer) WriteAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (w *writer) TransferError(error) {
-	w.mu.Lock()
-	w.aborted = true
-	w.mu.Unlock()
+// lose notes that a write at off came after a panic and was not carried out.
+func (w *writer) lose(off int64) {
+	defer w.h.guard("fs.upload", w.requested, new(error))
+	w.broken.Store(true)
+	w.wh.Lose(off)
 }
 
-func (w *writer) Close() error {
-	var err error
+func (w *writer) TransferError(error) { w.aborted.Store(true) }
+
+func (w *writer) Close() (err error) {
+	defer w.h.guard("fs.upload", w.requested, &err)
 	w.once.Do(func() {
-		w.mu.Lock()
-		aborted := w.aborted
-		w.mu.Unlock()
-		err = w.wh.Close(aborted)
-		w.h.release()
-		result := "ok"
+		defer w.h.release(w)
+		result := "error" // unless what follows does not panic
+		defer func() { w.closed(result, err) }()
+		aborted, broken := w.aborted.Load(), w.broken.Load()
+		err = w.wh.Close(aborted || broken)
 		switch {
+		case broken: // the session ends because of it
+			err = errInternal
 		case aborted:
 			result = "aborted"
 		case w.denied.Load(), w.wh.Refused():
 			result = "denied"
 		case w.wh.Failed(): // a write failed in the file system: the file is incomplete
-			result = "error"
 		case err != nil:
 			// An atomic upload is published on close, by the conflict policy.
 			if r, _ := toStatus(err); r == "denied" {
 				result = "denied"
-			} else {
-				result = "error"
 			}
-		}
-		attrs := []slog.Attr{
-			slog.String("path", w.requested),
-			slog.String("final_path", w.wh.Path()),
-			slog.String("conflict", w.wh.Conflict()),
-			slog.String("open_flags", w.flags),
-			slog.Int64("bytes", w.wh.Written()),
-		}
-		if off, ok := w.wh.StartOffset(); ok {
-			attrs = append(attrs, slog.Int64("start_offset", off))
-		}
-		if v := w.wh.Version(); v != "" {
-			attrs = append(attrs, slog.String("version_path", v))
-		}
-		d := time.Since(w.start)
-		attrs = append(attrs,
-			slog.Int64("duration_ms", d.Milliseconds()),
-			slog.String("result", result))
-		attrs = w.h.event("fs.upload", w.requested, attrs...)
-		w.h.metrics.Operation("fs.upload", result)
-		if result == "ok" && w.wh.Fresh() { // not a change-less in-place upload or a resume of another user's file
-			w.h.notify("fs.upload", fileEvent{path: w.requested, final: w.wh.Path(), where: w.wh.Located}, attrs)
-		}
-		w.h.metrics.TransferClosed(true, d)
-		w.h.metrics.Conflict("fs.upload", w.wh.Conflict())
-		if errors.Is(err, vfs.ErrConflict) { // an atomic upload under on_conflict = "reject"
-			w.h.metrics.Conflict("fs.upload", "rejected")
-		}
-		if err != nil {
-			_, err = toStatus(err)
+		default:
+			result = "ok"
 		}
 	})
+	if err != nil && !errors.Is(err, errInternal) {
+		_, err = toStatus(err)
+	}
 	return err
+}
+
+// closed audits, counts and reports the upload that has ended with err.
+func (w *writer) closed(result string, err error) {
+	d := time.Since(w.start)
+	attrs := uploadAttrs(w.requested, w.wh.Path(), w.wh.Conflict(), w.flags, w.wh.Written())
+	if off, ok := w.wh.StartOffset(); ok {
+		attrs = append(attrs, slog.Int64("start_offset", off))
+	}
+	if v := w.wh.Version(); v != "" {
+		attrs = append(attrs, slog.String("version_path", v))
+	}
+	attrs = append(attrs, durationAttr(d), slog.String("result", result))
+	attrs = w.h.event("fs.upload", w.requested, attrs...)
+	defer w.h.guard("fs.upload", w.requested, new(error)) // it ended as the event says
+	w.h.metrics.Operation("fs.upload", result)
+	w.h.metrics.TransferClosed(true, d)
+	w.h.metrics.Conflict("fs.upload", w.wh.Conflict())
+	if errors.Is(err, vfs.ErrConflict) { // an atomic upload under on_conflict = "reject"
+		w.h.metrics.Conflict("fs.upload", "rejected")
+	}
+	if result == "ok" && w.wh.Fresh() { // not a change-less in-place upload or a resume of another user's file
+		w.h.notify("fs.upload", fileEvent{path: w.requested, final: w.wh.Path(), where: w.wh.Located}, attrs)
+	}
+}
+
+// uploadAttrs are the audit fields that every upload has; its duration and
+// its result follow.
+func uploadAttrs(requested, final, conflict, flags string, bytes int64) []slog.Attr {
+	return []slog.Attr{
+		slog.String("path", requested),
+		slog.String("final_path", final),
+		slog.String("conflict", conflict),
+		slog.String("open_flags", flags),
+		slog.Int64("bytes", bytes),
+	}
 }

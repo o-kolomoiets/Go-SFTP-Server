@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -84,6 +85,8 @@ type WriteHandle struct {
 	gapThen   int64        // where the first gap began when a write last came to mark the file, or -1; under marking
 	passed    atomic.Bool  // the user uploaded to the file's name again: see passOver
 	broken    atomic.Bool  // the file is not what the client sent up to its size: see endWhole
+	closed    atomic.Bool  // Close has come to closing the file: see claim
+	gone      atomic.Bool  // the file was removed, and a new one has its inode number: see claim
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -133,6 +136,19 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) { return h.minOffset
 // refused. Once bytes are missing in the file (see lose), so are the writes
 // behind them, but not those in front, which may have been sent before.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
+	noted := false // whether h knows what became of the bytes
+	defer func() {
+		if !noted { // a panic
+			h.there.failed(off + int64(len(p)))
+			h.lose(off)
+		}
+	}()
+	n, err := h.writeAt(p, off, &noted)
+	noted = true
+	return n, err
+}
+
+func (h *WriteHandle) writeAt(p []byte, off int64, noted *bool) (int, error) {
 	if h.guarded && off < h.minOffset {
 		h.immutable.Store(true)
 		if off+int64(len(p)) > h.minOffset {
@@ -156,7 +172,7 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 		}
 		defer done()
 	}
-	n, err := h.write(p, off)
+	n, err := h.write(p, off, noted)
 	if n > 0 {
 		h.wrote(n)
 	}
@@ -164,17 +180,18 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 }
 
 // write writes to the file and notes what got into it.
-func (h *WriteHandle) write(p []byte, off int64) (int, error) {
+func (h *WriteHandle) write(p []byte, off int64, noted *bool) (int, error) {
 	h.sizing.RLock()
 	defer h.sizing.RUnlock()
 	n, err := h.f.WriteAt(p, off)
 	h.there.wrote(off, int64(n))
-	h.checkOrder()
 	if err != nil {
 		h.there.failed(off + int64(len(p)))
 		h.failed.Store(true)
 		h.lose(off + int64(n))
 	}
+	*noted = true
+	h.checkOrder()
 	return n, err
 }
 
@@ -244,9 +261,15 @@ func (t *Table) claim(h *WriteHandle) error {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, w := range t.writing {
-		if os.SameFile(w.ino, ino) {
+		if !os.SameFile(w.ino, ino) {
+			continue
+		}
+		// A file that was removed frees its inode number once it is closed, a
+		// moment before release: one that h just created can have it.
+		if !h.reserved || !w.closed.Load() {
 			return ErrBusy
 		}
+		w.gone.Store(true)
 	}
 	h.ino = ino
 	t.writing = append(t.writing, h)
@@ -257,6 +280,19 @@ func (t *Table) release(h *WriteHandle) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	t.writing = slices.DeleteFunc(t.writing, func(w *WriteHandle) bool { return w == h })
+}
+
+// claimedBy returns the uploads of the session s that have a file open.
+func (t *Table) claimedBy(s *Session) []*WriteHandle {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	var hs []*WriteHandle
+	for _, h := range t.writing {
+		if h.s == s {
+			hs = append(hs, h)
+		}
+	}
+	return hs
 }
 
 // store counts an upload that is being closed on the mount with a host path,
@@ -302,6 +338,12 @@ func (s *Session) reservedHandle(v *view, rel string, f *os.File, conflict strin
 		return nil, err
 	}
 	h.id = h.ino
+	// Another upload can have opened the file in place, written it and closed
+	// it before the claim.
+	if fi, err := h.f.Stat(); err != nil || fi.Size() > 0 {
+		h.giveBack()
+		return nil, cmp.Or(osError(err), ErrBusy)
+	}
 	return h, nil
 }
 
@@ -372,6 +414,10 @@ func (h *WriteHandle) Located() Where {
 // was written to a file this upload created, the empty file is removed.
 func (h *WriteHandle) Close(aborted bool) error {
 	h.closeOnce.Do(func() {
+		// Until the end no other upload can change the file. What is deferred
+		// frees it after a panic too.
+		defer h.s.t.release(h)
+		defer h.f.Close()
 		h.s.t.store(h.v.m.hostPath, 1)
 		defer h.s.t.store(h.v.m.hostPath, -1)
 		// The redirect OpenWrite set for this upload lasts RedirectTTL
@@ -382,11 +428,13 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.closeErr = h.closeTemp(aborted)
 			return
 		}
+		removed := false
+		defer func() { h.s.unregister(h, removed) }()
 		finished := !aborted && !h.Refused() && !h.Failed()
 		if !finished {
 			h.endWhole()
 		}
-		removed := aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
+		removed = aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
 		// and the file's mark stay as they were.
 		record := h.owned && !removed && (h.reserved || h.written.Load() > 0 || h.changed.Load() || h.Failed())
@@ -398,12 +446,11 @@ func (h *WriteHandle) Close(aborted bool) error {
 			st, _ = h.f.Stat()
 			h.info = st
 		}
+		h.closed.Store(true)
 		h.closeErr = osError(h.f.Close())
 		if record && st != nil {
 			h.s.closedCreated(h, st, h.arrived(aborted))
 		}
-		h.s.t.release(h) // until here no other upload could change the file
-		h.s.unregister(h, removed)
 	})
 	return h.closeErr
 }
@@ -476,8 +523,8 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	h.key = h.virtual
 	s.register(h)
 	if name != requested && v.opts().StatRedirect {
-		s.setRedirect(v, requested, name, h)
 		h.requested = requested
+		s.setRedirect(v, requested, name, h)
 	}
 	return h, nil
 }

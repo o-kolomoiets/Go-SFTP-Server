@@ -423,6 +423,7 @@ func (a *App) resumable(path string) bool {
 var plainWarnings = []struct{ prefix, text string }{
 	{"refusing connection: audit log unavailable", "Connections are refused: the activity log cannot be written. Is the disk full?"},
 	{"cannot reopen the audit log", "The activity log cannot be written, so connections are refused until it can. Is the disk full?"},
+	{"configuration reload failed half way", "An error in gosftpd kept it from reading the changed configuration to the end: parts of it may apply already. To be sure, stop sharing and start it again. Please report it."},
 	{"configuration reload failed", "gosftpd could not read the changed configuration and keeps sharing as before."},
 	{"closed connections that did not finish in time", "Stopping cut connections that did not finish in time."},
 	{"closed connections wait for a disk that does not answer", "The disk of a folder does not answer: sharing stopped without waiting for it."},
@@ -431,7 +432,9 @@ var plainWarnings = []struct{ prefix, text string }{
 	{"accept failed, retrying", "gosftpd could not accept a connection, and tries again."},
 	{"this setting changes only at restart", "A changed setting applies only once sharing starts again."},
 	{"host keys cannot be used", "The changed host key cannot be used: the one in use stays."},
-	{"panic while serving connection", "A connection failed because of an error in gosftpd. Please report it."},
+	{"internal error in an SFTP session", "A connection ended because of an error in gosftpd. The others go on. Please report it."},
+	{"internal error in a connection", "A connection ended because of an error in gosftpd. The others go on. Please report it."},
+	{"internal error", "Something failed because of an error in gosftpd. Please report it."},
 }
 
 // aboutConfiguration reports whether r is about the configuration as it is
@@ -480,6 +483,9 @@ func PlainRecord(r supervisor.LogRecord) string {
 	}
 	for _, w := range plainWarnings {
 		if strings.HasPrefix(r.Msg, w.prefix) {
+			if at, ok := r.Attrs["at"].(string); ok { // what a report of an internal error needs
+				return fmt.Sprintf("%s It was in %s: %v", w.text, at, r.Attrs["panic"])
+			}
 			return w.text
 		}
 	}

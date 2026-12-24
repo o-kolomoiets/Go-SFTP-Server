@@ -72,9 +72,7 @@ func (a *auditOutput) Write(p []byte) (int, error) {
 // is closed all the same: a rotated file may be compressed and deleted, and
 // lines written to it would be lost without an error.
 func (a *auditOutput) reopen() error {
-	a.mu.Lock()
-	dest := a.dest
-	a.mu.Unlock()
+	dest := a.destination()
 	f, err := openAuditFile(dest)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -84,11 +82,18 @@ func (a *auditOutput) reopen() error {
 		}
 		return err
 	}
-	if a.f != nil {
-		_ = a.f.Close()
+	old := a.f
+	a.f = f // before old is closed: a panic must not leave a closed file in use
+	if old != nil {
+		_ = old.Close()
 	}
-	a.f = f
 	return err
+}
+
+func (a *auditOutput) destination() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dest
 }
 
 // use switches to dest, opened with openAuditFile.
@@ -101,10 +106,11 @@ func (a *auditOutput) use(dest string, f *os.File) {
 		}
 		return
 	}
-	if a.f != nil {
-		_ = a.f.Close()
-	}
+	old := a.f
 	a.dest, a.f = dest, f
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 // Close closes the file, if any; later lines are dropped.

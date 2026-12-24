@@ -89,6 +89,7 @@ event.
 | `gosftpd_config_last_reload_success_timestamp_seconds` | gauge | | The start, then each successful reload. |
 | `gosftpd_audit_write_errors_total` | counter | | Failed writes to the audit output, recovery probes included. |
 | `gosftpd_audit_log_failing` | gauge | | 1 while writes to the audit output fail (either `on_error`), else 0. |
+| `gosftpd_panics_total` | counter | | Internal errors (Go panics) that ended a session, a connection, a reload, a hook delivery, a request to the admin listener or a background task instead of the server ([operations.md](operations.md#internal-errors)). Each is a bug. |
 | `gosftpd_hook_deliveries_total` | counter | `type` (`exec`, `webhook`), `result` (`ok`, `failed`, `skipped`, `dropped`) | Once per event and hook, at its final outcome ([hooks.md](hooks.md)). `skipped`: an exec hook whose file changed before it ran; `dropped`: a full queue, a hook removed by a reload or no longer matching, shutdown. |
 | `gosftpd_hook_retries_total` | counter | | Webhook attempts after the first. |
 | `gosftpd_hook_queue_length` | gauge | | Hook events queued or being delivered, of all hooks; with a `delay`, normally the rate times the delay. |
@@ -149,6 +150,8 @@ groups:
       - alert: GosftpdAuditLogFailing
         expr: gosftpd_audit_log_failing == 1
         for: 1m
+      - alert: GosftpdInternalError
+        expr: increase(gosftpd_panics_total[1h]) > 0
       - alert: GosftpdReloadFailed
         expr: gosftpd_config_last_reload_successful == 0
         for: 5m
@@ -174,6 +177,9 @@ groups:
 
 - `GosftpdDown`: Prometheus cannot scrape the admin listener; the job name
   is the one of the scrape configuration above.
+- `GosftpdInternalError`: a bug ended a session or a connection. The
+  journal has the place and the stack
+  ([operations.md](operations.md#internal-errors)).
 - `GosftpdReloadFailed` fires while the last reload has failed: the server
   runs an older configuration than the file on disk. A restart would
   refuse the file too, unless the reload failed only because of the

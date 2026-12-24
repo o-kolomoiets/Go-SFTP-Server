@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
-	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
@@ -409,6 +408,7 @@ func pipeServer(t *testing.T, cfg Config, wrap func(net.Conn) net.Conn) (*ssh.Cl
 	cfg.Auth = auth.New("", keys)
 	cfg.Mounts = mounts
 	cfg.Audit = mustAudit(t, log, nil)
+	cfg.Log = slog.New(testutil.NoPanics(t, nil))
 	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +643,7 @@ func TestPasswordsNotLogged(t *testing.T) {
 	e := startWith(t, startOpts{policy: vfs.ConflictRename, categories: allCategories, tweak: func(c *Config) {
 		c.Auth = auth.NewUsers([]auth.User{{Name: "bob", Password: ph}})
 		c.Methods = []string{auth.MethodPassword}
-		c.Log = slog.New(slog.NewJSONHandler(opLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		c.Log = slog.New(testutil.NoPanics(t, slog.NewJSONHandler(opLog, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}})
 	for _, pw := range []string{wrong, right} {
 		c, err := ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
@@ -827,15 +827,11 @@ func TestSlowServerNotCharged(t *testing.T) {
 	}
 	t.Parallel()
 
-	h, err := bcrypt.GenerateFromPassword([]byte("right"), 13)
+	ph, err := auth.ParsePasswordHash("$2a$14$GWuTORCLIzNbwnu0OPi9HOS9K7IEgz52OsVi0A3InT2ZgwYvU49Jm") // takes about a second
 	if err != nil {
 		t.Fatal(err)
 	}
-	ph, err := auth.ParsePasswordHash(string(h))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const timeout = 200 * time.Millisecond
+	const timeout = 500 * time.Millisecond // plenty for the rest, also on a busy machine
 	m := obs.NewMetrics("test")
 	var bans *auth.BanTable
 	e := startWith(t, startOpts{policy: vfs.ConflictRename, tweak: func(c *Config) {
@@ -961,7 +957,7 @@ func TestUserNameChange(t *testing.T) {
 	authn := auth.NewUsers([]auth.User{{Name: "alice", Keys: keys}, {Name: "bob", Password: ph}})
 	srv, err := New(Config{
 		HostKeys: []ssh.Signer{signer(t)}, Auth: authn, Mounts: &vfs.Table{},
-		Methods: []string{auth.MethodPublicKey, auth.MethodPassword},
+		Methods: []string{auth.MethodPublicKey, auth.MethodPassword}, Log: slog.New(testutil.NoPanics(t, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -1403,7 +1403,7 @@ func TestUploadEndsWhereBytesAreMissing(t *testing.T) {
 				case "write":
 					_, err = h.WriteAt([]byte(st.data), st.off)
 				case "land":
-					_, err = h.write([]byte(st.data), st.off)
+					_, err = h.write([]byte(st.data), st.off, new(bool))
 				case "fail", "part":
 					landed := 0
 					if st.do == "part" {
@@ -1496,8 +1496,62 @@ func failWrite(t *testing.T, h *WriteHandle, data string, off int64, landed int)
 	defer ro.Close()
 	h.f = ro
 	defer func() { h.f = f }()
-	_, err = h.write([]byte(data), off)
+	_, err = h.write([]byte(data), off, new(bool))
 	return err
+}
+
+// A write that panics, which ends its session, is one that failed if its bytes
+// are missing in the file: that ends in front of them, and its user can resume
+// it.
+func TestWritePanics(t *testing.T) {
+	t.Parallel()
+	const block = 1000
+	data := strings.Repeat("x", block)
+	early := func(h *WriteHandle) { h.f = new(os.File) }
+	for name, tt := range map[string]struct {
+		before []int64              // the blocks that got into the file before
+		panics func(h *WriteHandle) // makes the write of block 1 panic
+		size   int64                // of the file, in blocks
+		err    error                // of a resume
+	}{
+		"early":                {[]int64{0, 2}, early, 1, nil},
+		"early, a second time": {[]int64{0, 1, 2}, early, 3, ErrNotOwnUpload}, // it may have been to replace what is there
+		"its bytes arrived":    {[]int64{0, 2}, func(h *WriteHandle) { h.s.t.now = func() time.Time { panic("test") } }, 3, nil},
+		"they may have":        {[]int64{0}, func(h *WriteHandle) { _, _ = h.f.WriteAt([]byte(data), block); early(h) }, 1, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+			h, err := s.OpenWrite("a.bin", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range tt.before {
+				if _, err := h.WriteAt([]byte(data), n*block); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f, now := h.f, s.t.now
+			tt.panics(h)
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("the write did not panic")
+					}
+				}()
+				_, _ = h.WriteAt([]byte(data), block)
+			}()
+			h.f, s.t.now = f, now
+			if err := h.Close(true); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, filepath.Join(dir, "a.bin")); len(got) != int(tt.size)*block {
+				t.Errorf("the file has %d bytes, want %d blocks of %d", len(got), tt.size, block)
+			}
+			resumes(t, s, "a.bin", "the resume", tt.err)
+		})
+	}
 }
 
 // What lies above a write that failed is cut off when a client that sends the

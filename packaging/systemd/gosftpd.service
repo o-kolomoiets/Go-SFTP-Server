@@ -33,6 +33,14 @@ RestartSec=2s
 # Exit status 2 is a configuration or file system error, also a mount that
 # cannot be opened: a restart does not fix it.
 RestartPreventExitStatus=2
+# After a crash a restart does help. A Go program that crashes exits with 2
+# as well, unless GOTRACEBACK=crash is set: then it ends with SIGABRT (ADR
+# 0016). That would also dump core, with the host's private keys. A limit of
+# 1 byte prevents it, unless kernel.core_pattern names a socket ("@...");
+# with 0 the kernel would still start a program that collects core dumps,
+# such as apport, and leave the limit to that.
+Environment=GOTRACEBACK=crash
+LimitCORE=1
 # At least server.shutdown_timeout + 10 s; at stop gosftpd extends it when
 # a reload raised shutdown_timeout (EXTEND_TIMEOUT_USEC).
 TimeoutStopSec=45

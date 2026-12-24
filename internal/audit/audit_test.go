@@ -185,6 +185,28 @@ type shortWriter struct{}
 
 func (shortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
 
+// Nor does anybody know what a write that panicked has left in the log.
+func TestPanicFails(t *testing.T) {
+	t.Parallel()
+
+	s := &sink{w: panicWriter{}}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic was not passed on")
+			}
+		}()
+		_, _ = s.Write([]byte("abc"))
+	}()
+	if !s.failed.Load() || s.errors.Load() != 1 {
+		t.Errorf("failed = %v with %d errors, want true with 1", s.failed.Load(), s.errors.Load())
+	}
+}
+
+type panicWriter struct{}
+
+func (panicWriter) Write([]byte) (int, error) { panic("test") }
+
 func TestCategories(t *testing.T) {
 	t.Parallel()
 

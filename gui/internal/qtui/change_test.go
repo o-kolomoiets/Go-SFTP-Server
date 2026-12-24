@@ -6,6 +6,7 @@ package qtui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -238,6 +239,16 @@ func TestChangedAfterExit(t *testing.T) {
 		w.changed("Added bob.", served{}, app.Change{ReloadFailed: "config", ReloadDetail: "ERROR no"}, nil, false)
 		if s := w.status.Text(); s != "Error: Added bob. But gosftpd refused to read its configuration (config), and shares as before: this applies when sharing starts again." || w.more.ToPlainText() != "ERROR no" {
 			t.Errorf("status after a reload that failed: %q", s)
+		}
+		// After an error in gosftpd nobody knows what it serves with.
+		for err, want := range map[error]string{
+			nil:                  "Error: Added bob. But an error in gosftpd kept it from reading its configuration to the end",
+			errors.New("no bob"): "Error: no bob. An error in gosftpd also kept it from reading the configuration to the end",
+		} {
+			w.changed("Added bob.", served{}, app.Change{ReloadFailed: app.ReloadInternal}, err, false)
+			if s := w.status.Text(); !strings.HasPrefix(s, want) || !strings.HasSuffix(s, "To be sure, stop sharing and start it again.") || strings.Contains(s, "as before") {
+				t.Errorf("status after a reload that panicked: %q", s)
+			}
 		}
 	})
 }

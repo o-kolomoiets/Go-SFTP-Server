@@ -155,8 +155,8 @@ func (r *runner) attempt(s *Spec, it *item, id string) (status int, retryAfter t
 		_, dns := errors.AsType[*net.DNSError](err)
 		return 0, 0, scrub(err, req.URL), dns
 	}
+	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, bodyCap))
-	_ = resp.Body.Close()
 	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), "status " + strconv.Itoa(resp.StatusCode), false
 }
 

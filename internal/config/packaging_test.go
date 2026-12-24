@@ -263,6 +263,12 @@ func TestPackagingAgrees(t *testing.T) {
 		unit.one(t, "Service.KillMode") != "mixed" {
 		t.Error("RestartPreventExitStatus=2, Type=notify-reload and KillMode=mixed (ADR 0010) are required")
 	}
+	// A crash is not to exit with 2 as well, but with a signal, after which
+	// the unit restarts, and then not to dump the host keys (ADR 0016).
+	if unit.one(t, "Service.Restart") != "on-failure" || unit.one(t, "Service.LimitCORE") != "1" ||
+		!slices.Contains(unit.words("Service.Environment"), "GOTRACEBACK=crash") {
+		t.Error("Restart=on-failure, Environment=GOTRACEBACK=crash and LimitCORE=1 are required")
+	}
 
 	// The user: as the unit runs it, with the home "/" rather than the
 	// state directory, which systemd would make $HOME.

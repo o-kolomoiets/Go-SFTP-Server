@@ -134,11 +134,10 @@ func (a *Admin) Handler() http.Handler {
 	if PprofBuilt {
 		mux.Handle("GET /debug/pprof/", http.HandlerFunc(a.pprof))
 	}
-	if !a.o.CheckHost {
-		return mux
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackHost(r.Host) {
+		defer a.o.Metrics.Contain(a.o.Log, "internal error in the admin listener: the request failed; the server goes on",
+			func() { text(w, http.StatusInternalServerError, "internal error") })
+		if a.o.CheckHost && !loopbackHost(r.Host) {
 			text(w, http.StatusMisdirectedRequest, "the admin listener is on loopback: use a loopback address or localhost as the host")
 			return
 		}

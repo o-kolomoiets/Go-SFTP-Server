@@ -14,12 +14,10 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
@@ -191,12 +189,27 @@ func New(cfg Config) (*Server, error) {
 // it is the current table and may drop its reference to the previous table
 // once Reload returns.
 func (s *Server) Reload(cfg Config) (disconnected int, err error) {
-	s.rmu.Lock()
-	defer s.rmu.Unlock()
-	sn, err := s.newSnapshot(cfg)
+	use, err := s.PrepareReload(cfg)
 	if err != nil {
 		return 0, err
 	}
+	return use(), nil
+}
+
+// PrepareReload does what can fail in a Reload: it checks cfg, changes
+// nothing, and returns the function that does the rest.
+func (s *Server) PrepareReload(cfg Config) (use func() (disconnected int), err error) {
+	sn, err := s.newSnapshot(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func() int { return s.use(sn) }, nil
+}
+
+// use switches to sn, and returns how many connections that closed.
+func (s *Server) use(sn *snapshot) (disconnected int) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
 	sn.cfg.Auth.Inherit(s.snap.Load().cfg.Auth)
 	if sn.bans != nil && s.bans != nil {
 		s.bans.SetOptions(sn.bans.Options())
@@ -209,7 +222,7 @@ func (s *Server) Reload(cfg Config) (disconnected int, err error) {
 	if c.DisconnectRevoked {
 		disconnected = s.disconnectRevoked(sn)
 	}
-	return disconnected, nil
+	return disconnected
 }
 
 func (s *Server) newSnapshot(cfg Config) (*snapshot, error) {
@@ -343,7 +356,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 	var backoff time.Duration
 	for {
-		c, err := ln.Accept()
+		c, err := s.accept(ln)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -361,9 +374,29 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 		backoff = 0
-		if adm := s.admit(c); adm != nil {
-			s.wg.Go(func() { s.serveConn(c, adm) })
-		}
+		s.begin(c)
+	}
+}
+
+// What a panic ends (ADR 0016), as the log says it. A session's operations
+// recover by themselves (sftpd.Handler.Serve).
+const (
+	connPanicked    = "internal error in a connection, which ends now; the server goes on"
+	sessionPanicked = "internal error in an SFTP session, which ends now; the server goes on"
+)
+
+// accept waits for a connection. A panic counts as a failure of ln, after
+// which Serve tries again.
+func (s *Server) accept(ln net.Listener) (c net.Conn, err error) {
+	defer s.metrics.Contain(s.log, "internal error in a listener; the server goes on", func() { c, err = nil, errInternal })
+	return ln.Accept()
+}
+
+// begin admits a new connection and serves it in a goroutine of its own.
+func (s *Server) begin(c net.Conn) {
+	defer s.metrics.Contain(s.log, connPanicked, func() { _ = c.Close() })
+	if adm := s.admit(c); adm != nil {
+		s.wg.Go(func() { s.serveConn(c, adm) })
 	}
 }
 
@@ -477,19 +510,27 @@ func (s *Server) Shutdown(ctx context.Context, giveUp <-chan struct{}) error {
 		return nil
 	case <-ctx.Done():
 	}
-	s.mu.Lock()
-	for c := range s.conns {
-		_ = c.Close()
-	}
-	s.mu.Unlock()
+	s.closeConns()
 	select {
 	case <-done:
 	case <-giveUp:
-		s.mu.Lock()
-		s.log.WarnContext(ctx, "closed connections wait for a disk that does not answer; stopping without them", "count", len(s.conns))
-		s.mu.Unlock()
+		s.log.WarnContext(ctx, "closed connections wait for a disk that does not answer; stopping without them", "count", s.openConns())
 	}
 	return ctx.Err()
+}
+
+func (s *Server) closeConns() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.conns {
+		_ = c.Close()
+	}
+}
+
+func (s *Server) openConns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
 }
 
 // track adds a new connection to those that Shutdown closes; it reports
@@ -533,12 +574,14 @@ func (s *Server) ServeConn(c net.Conn) {
 }
 
 func (s *Server) serveConn(c net.Conn, adm *admission) {
+	defer s.metrics.Contain(s.log, connPanicked, nil)
 	defer adm.release()
+	defer c.Close()
 	// Every admitted connection ends with exactly one result: the one of
 	// conn.close, or why there was none; or, refused before the handshake
 	// once a trusted proxy's header was read, with the reason.
-	s.metrics.ConnectionStarted()
 	result, refused := "error", ""
+	s.metrics.ConnectionStarted()
 	defer func() {
 		if refused != "" {
 			s.metrics.ConnectionEndedRefused(refused)
@@ -552,12 +595,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	if adm.trusted {
 		log = s.log.With("conn_id", connID, "proxy_addr", peer)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			log.Error("panic while serving connection", "panic", r, "stack", string(debug.Stack()))
-		}
-	}()
-	defer c.Close()
+	defer s.metrics.Contain(log, connPanicked, nil)
 	if !s.track(c) {
 		return
 	}
@@ -589,17 +627,24 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 
 	al := s.audit.With(connContext(connID, conn, proxyAddr)...)
 	ca := s.newConnAuth(conn, al)
+	audited := false // conn.close is
+	closed := func(r string) {
+		result, audited = r, true
+		al.Event("conn.close", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.String("result", r))
+	}
+	panicked := func() {
+		if ca.accepted.Load() && !audited {
+			closed("error")
+		}
+	}
+	defer s.metrics.Contain(log, connPanicked, panicked)
 	cfg := ca.config(sn)
-	rc := &readConn{Conn: conn}
+	rc := &readConn{Conn: conn, metrics: s.metrics, log: log}
 	sconn, chans, reqs, err := ssh.NewServerConn(rc, cfg)
 	adm.authenticated()
 	// The slot is free now: what follows, such as audit writes, is not
 	// the client's time.
 	preauth := time.Since(start) - time.Duration(ca.busy.Load())
-	closed := func(r string) {
-		result = r
-		al.Event("conn.close", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.String("result", r))
-	}
 	if err != nil {
 		log.Debug("handshake failed", "err", err)
 		switch {
@@ -641,6 +686,7 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 		return
 	}
 	log = log.With("user", name)
+	defer s.metrics.Contain(log, connPanicked, panicked) // which names the user from here on
 
 	// The connection lives under the snapshot current now, if its login
 	// passes that: a reload since the callbacks ran may have revoked it
@@ -683,13 +729,13 @@ func (s *Server) serveConn(c net.Conn, adm *admission) {
 	s.metrics.Login(true)
 
 	proofs := announce(accepted, sconn, al, log)
-	go proofs.serve(reqs)
+	go s.serveRequests(lc, reqs, proofs)
 	act := &activity{}
 	act.touch(time.Now())
 	done := make(chan struct{})
 	defer close(done)
-	go watch(sconn, act, sn.cfg.IdleTimeout, sn.cfg.KeepaliveInterval, done, lc.close)
-	s.serveChannels(sn, chans, name, connID, act, proofs, al, log)
+	go s.watch(lc, act, sn.cfg.IdleTimeout, sn.cfg.KeepaliveInterval, done)
+	s.serveChannels(sn, lc, chans, name, connID, act, proofs, al)
 	end := "ok"
 	if r := lc.reason.Load(); r != nil {
 		end = *r
@@ -924,12 +970,28 @@ func (ca *connAuth) reportBan(bans *auth.BanTable, banned netip.Prefix, ok bool)
 	ca.al.Event("auth.ban", slog.String("source", src), slog.Int64("duration_ms", bans.Duration().Milliseconds()))
 }
 
-func (s *Server) serveChannels(sn *snapshot, chans <-chan ssh.NewChannel, user, connID string, act *activity, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger) {
+// serveRequests answers the requests of a connection that belong to none of
+// its channels.
+func (s *Server) serveRequests(lc *liveConn, reqs <-chan *ssh.Request, proofs *hostKeyProofs) {
+	defer s.metrics.Contain(lc.log, connPanicked, func() {
+		lc.close("error")
+		ssh.DiscardRequests(reqs) // x/crypto waits until they are taken
+	})
+	proofs.serve(reqs)
+}
+
+func (s *Server) serveChannels(sn *snapshot, lc *liveConn, chans <-chan ssh.NewChannel, user, connID string, act *activity, proofs *hostKeyProofs, al *audit.Logger) {
 	var (
 		sessions sync.WaitGroup
 		active   atomic.Int32
 	)
 	defer sessions.Wait()
+	defer s.metrics.Contain(lc.log, connPanicked, func() {
+		lc.close("error")
+		for range chans { // x/crypto waits until they are taken
+			continue
+		}
+	})
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.Prohibited, "only SFTP sessions are allowed")
@@ -946,7 +1008,7 @@ func (s *Server) serveChannels(sn *snapshot, chans <-chan ssh.NewChannel, user, 
 		active.Add(1)
 		sessions.Go(func() {
 			defer active.Add(-1)
-			s.serveSession(sn, activeChannel{ch, act}, creqs, user, connID, proofs, al, log)
+			s.serveSession(sn, activeChannel{ch, act}, creqs, user, connID, proofs, al, lc.log)
 		})
 	}
 }
@@ -954,24 +1016,29 @@ func (s *Server) serveChannels(sn *snapshot, chans <-chan ssh.NewChannel, user, 
 // serveSession answers channel requests: only one "subsystem sftp" is
 // accepted; shell, exec, pty-req, env and the rest are refused.
 func (s *Server) serveSession(sn *snapshot, ch ssh.Channel, reqs <-chan *ssh.Request, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger) {
-	var done chan struct{}
+	var (
+		sftp     sync.WaitGroup
+		started  bool
+		panicked atomic.Bool
+	)
+	defer sftp.Wait()
+	defer s.metrics.Contain(log, sessionPanicked, func() {
+		panicked.Store(true)
+		hangUp(ch, 1)
+		ssh.DiscardRequests(reqs)
+	})
 	for req := range reqs {
-		if req.Type == "subsystem" && done == nil && isSFTP(req.Payload) {
+		if req.Type == "subsystem" && !started && isSFTP(req.Payload) {
 			_ = req.Reply(true, nil)
-			done = make(chan struct{})
-			go func() {
-				defer close(done)
-				s.serveSFTP(sn, ch, user, connID, proofs, al, log)
-			}()
+			started = true
+			sftp.Go(func() { s.serveSFTP(sn, ch, user, connID, proofs, al, log, &panicked) })
 			continue
 		}
 		if req.WantReply {
 			_ = req.Reply(false, nil)
 		}
 	}
-	if done != nil {
-		<-done
-	} else {
+	if !started {
 		_ = ch.Close()
 	}
 }
@@ -981,11 +1048,27 @@ func isSFTP(payload []byte) bool {
 	return ssh.Unmarshal(payload, &p) == nil && p.Name == "sftp"
 }
 
-func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger) {
+// serveSFTP serves one SFTP session. What it defers ends the session, also
+// after a panic, which ends nothing else; panicked tells of one in what serves
+// the session's channel.
+func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, proofs *hostKeyProofs, al *audit.Logger, log *slog.Logger, panicked *atomic.Bool) {
+	defer s.metrics.Contain(log, sessionPanicked, func() { _ = ch.Close() })
 	sessionID := newID()
 	al = al.With("session_id", sessionID)
 	log = log.With("session_id", sessionID)
 	start := time.Now()
+	status := 1 // unless the client ends the session
+	defer func() {
+		al.Event("session.end", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.Int("exit_status", status))
+	}()
+	var vs *vfs.Session
+	defer func() {
+		if vs != nil {
+			_ = vs.Close()
+		}
+	}()
+	defer func() { hangUp(ch, status) }()
+	defer s.metrics.Contain(log, sessionPanicked, nil)
 	al.Event("session.start")
 
 	vs, unavailable := sn.cfg.Mounts.Session(user, sn.cfg.Grants(user))
@@ -1007,30 +1090,32 @@ func (s *Server) serveSFTP(sn *snapshot, ch ssh.Channel, user, connID string, pr
 
 	h := sftpd.New(vs, al, log, s.metrics, sn.cfg.MaxOpenHandles)
 	h.SetHooks(s.hooks, connID)
-	rs := sftp.NewRequestServer(h.Gate(ch), h.Handlers(), sftp.WithStartDirectory("/"))
-	err := rs.Serve()
-
+	err := h.Serve(ch, func() { hangUp(ch, 1) })
 	// The client may still be waiting for a host key proof; it would not
 	// once the session ends.
 	proofs.wait(proofWait)
+	if err != nil && !errors.Is(err, io.EOF) {
+		log.Debug("sftp session ended with error", "err", err)
+		return
+	}
+	if !panicked.Load() {
+		status = 0
+	}
+}
+
+// hangUp ends a session for its client, unless it has ended.
+func hangUp(ch ssh.Channel, status int) {
 	// Without exit-status OpenSSH scp reports failure even after a complete
 	// transfer. It must be sent before the channel is closed.
-	var code uint32
-	if err != nil && !errors.Is(err, io.EOF) {
-		code = 1
-		log.Debug("sftp session ended with error", "err", err)
-	}
-	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
-	_ = rs.Close()
+	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)})) //nolint:gosec // 0 or 1
 	_ = ch.Close()
-	_ = vs.Close()
-	al.Event("session.end", slog.Int64("duration_ms", time.Since(start).Milliseconds()), slog.Int("exit_status", int(code)))
 }
 
 var (
 	errUserChanged = errors.New("the user name may not change within a connection")
 	errBanned      = errors.New("source banned")
 	errMethodOff   = errors.New("authentication method disabled by a reload")
+	errInternal    = errors.New("internal error")
 )
 
 // ActiveBans returns the number of sources banned now; 0 with bans off.
@@ -1045,16 +1130,19 @@ func (s *Server) ActiveBans() int {
 // before the first byte is a health check or a port scan. It fails the
 // connection when the first bytes are a PROXY protocol header (headerCheck),
 // from any peer, also when no proxy is trusted. It is read by one goroutine
-// at a time.
+// at a time, of x/crypto's: a panic fails the connection.
 type readConn struct {
 	net.Conn
-	read   atomic.Bool
-	header atomic.Bool // the first bytes were a PROXY protocol header
-	check  headerCheck
+	metrics *obs.Metrics
+	log     *slog.Logger
+	read    atomic.Bool
+	header  atomic.Bool // the first bytes were a PROXY protocol header
+	check   headerCheck
 }
 
-func (c *readConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
+func (c *readConn) Read(p []byte) (n int, err error) {
+	defer c.metrics.Contain(c.log, connPanicked, func() { n, err = 0, errInternal })
+	n, err = c.Conn.Read(p)
 	if n > 0 && !c.read.Load() {
 		c.read.Store(true)
 	}

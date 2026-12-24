@@ -41,7 +41,7 @@ never host paths. Strings from clients are JSON-escaped.
 | Event | Category | Fields |
 |---|---|---|
 | `server.start` | server | `version`, `listen`; `metrics_listen` with an admin listener ([metrics.md](metrics.md)); on Linux `landlock`: `v2` to `v5` (the Landlock ABI applied), `off`, `unavailable` (no Landlock in the kernel, or disabled at boot), `blocked` (a seccomp filter) or `not_applied` (ABI 1, exec hooks, a rule on `/`); see [Landlock](security.md#landlock); `trusted_proxies` (comma-separated, as gosftpd reads them: `10.0.0.5/32,10.0.1.0/28`) when proxies are trusted |
-| `server.reload` | server | `result` (`ok` or `error`), `duration_ms`; on error `reason`: `config` (the configuration cannot be read or is invalid), `mounts` or `audit_output` (the new `audit.output` cannot be opened); on success `restart_required` (comma-separated keys that changed but apply only at restart, and under Landlock the keys whose files or directories the ruleset applied at start does not cover, see [Landlock](security.md#landlock)), `disconnected` (connections closed by `reload.disconnect_removed_users`) and `trusted_proxies` as in `server.start`, when proxies are trusted after the reload; `trigger`: `disk` when gosftpd reloads by itself, because a [disk that did not answer](operations.md#a-disk-that-does-not-answer) does, none after SIGHUP. The error itself goes to the operational log, since it can name host paths |
+| `server.reload` | server | `result` (`ok` or `error`), `duration_ms`; on error `reason`: `config` (the configuration cannot be read or is invalid), `mounts` or `audit_output` (the new `audit.output` cannot be opened), or `internal` (an error in gosftpd itself, which the operational log describes); on success `restart_required` (comma-separated keys that changed but apply only at restart, and under Landlock the keys whose files or directories the ruleset applied at start does not cover, see [Landlock](security.md#landlock)), `disconnected` (connections closed by `reload.disconnect_removed_users`) and `trusted_proxies` as in `server.start`, when proxies are trusted after the reload; `trigger`: `disk` when gosftpd reloads by itself, because a [disk that did not answer](operations.md#a-disk-that-does-not-answer) does, none after SIGHUP. The error itself goes to the operational log, since it can name host paths |
 | `server.stop` | server | |
 | `server.audit_recovered` | server | written when the log works again after a failure |
 | `conn.reject` | conn | A connection refused before the SSH handshake. `reason`: `banned`, `max_connections`, `max_connections_per_ip` or `max_preauth_connections`; `proxy_header` (a peer in `server.trusted_proxies` sent no valid PROXY protocol header: none, an incomplete or invalid one, one for a client that is not on TCP, or a loopback client from a proxy on another host); `untrusted_proxy` (the connection began with a PROXY protocol header, after the server's banner, from a peer that is not trusted or behind a trusted proxy's own header). Behind a trusted proxy, the ban and `max_connections_per_ip` apply to the client the header names, which is then `remote_addr`. `suppressed` (see below) |
@@ -79,6 +79,15 @@ that fails for another reason leaves no event: no such file, a name that
 exists, a directory that is not empty, a file system error, or an upload or
 download whose file cannot be opened. `gosftpd_sftp_operations_total` counts
 those as `not_found` or `error` ([metrics.md](metrics.md)).
+
+There is one exception, a bug in gosftpd: an "internal error in an SFTP
+session" in the operational log, which ends that session
+([operations.md](operations.md#internal-errors)). If it happens during a
+rename, a removal or another `modify` operation, or while the file of an
+upload is opened, nobody knows whether the change was made, so the event is
+written with the result `error`. An upload or download that is under way when
+its session ends this way is `aborted`, or `error` if one of its writes or
+reads was lost to the bug.
 
 Connections that end before they start to authenticate (health checks,
 port scanners, `ssh-keyscan`, clients without a common algorithm) are not

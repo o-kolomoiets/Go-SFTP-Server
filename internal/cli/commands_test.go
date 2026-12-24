@@ -614,11 +614,12 @@ func waitLog(t *testing.T, logs func() string, s string) {
 }
 
 // lockedBuffer is a bytes.Buffer safe for concurrent use; writes can be
-// made to fail.
+// made to fail, and one to panic.
 type lockedBuffer struct {
 	mu   sync.Mutex
 	b    bytes.Buffer
 	fail bool
+	trap string // the text at which the next write with it panics
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
@@ -627,7 +628,17 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	if b.fail {
 		return 0, syscall.ENOSPC
 	}
+	if b.trap != "" && bytes.Contains(p, []byte(b.trap)) {
+		b.trap = ""
+		panic("test")
+	}
 	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) setTrap(text string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.trap = text
 }
 
 func (b *lockedBuffer) setFail(v bool) {

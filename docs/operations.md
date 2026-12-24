@@ -30,8 +30,8 @@ under. What a reload changes, and what it does not, is in
 [configuration.md](configuration.md#what-a-reload-does). A reload never runs a new
 binary: that takes a restart ([Upgrades](#upgrades)).
 
-Check first: a reload that fails changes nothing, and says so only in the
-places below. `config validate --check-fs` is stricter about mounts than a
+Check first: a reload that fails changes nothing (but see [Internal
+errors](#internal-errors)), and says so only in the places below. `config validate --check-fs` is stricter about mounts than a
 reload: a mount that fails its checks (a missing directory, a disk that is
 not mounted under `require_mountpoint`, one [that does not
 answer](#a-disk-that-does-not-answer)) is an error there, while a reload
@@ -45,7 +45,7 @@ serves without that mount until a later reload finds it usable.
 |---|---|
 | `configuration reloaded` | The new configuration is in use. Look for warnings all the same (`journalctl -u gosftpd -n 20`): a mount whose directory cannot be used, a missing or unsafe key or CA file, a host key or hook that cannot be used and an audit log that cannot be reopened do not fail a reload, and are not named here. |
 | `configuration reloaded; restart needed for: KEYS` | The reload worked, but the settings named did not take effect. A restart-only setting keeps its running value: restart when it suits you ([Stop and restart](#stop-restart-and-interrupted-uploads)). Under Landlock a mount, a hook, the audit log, or the keys or CAs of a file named there can instead be left out until the restart, so that a mount is unavailable or users cannot log in (the list below): then restart soon. |
-| `configuration reload failed, see the log` | Nothing changed. `journalctl -u gosftpd -n 20` has the reason in the line "configuration reload failed; the running configuration stays". Fix the file, check it and reload again. |
+| `configuration reload failed, see the log` | Nothing changed. `journalctl -u gosftpd -n 20` has the reason in the line "configuration reload failed; the running configuration stays". Fix the file, check it and reload again. If the line says "failed half way", see [Internal errors](#internal-errors). |
 
 The status line names at most five settings, then "and N more; see the
 log". The journal has a warning for each one, and the audit event
@@ -236,6 +236,38 @@ the client uploads the whole file again.
 After a crash or a failure, systemd restarts gosftpd, but not after exit
 status 2, a configuration or file system error
 ([install.md](install.md#stop-and-restart)).
+
+## Internal errors
+
+A line that begins with "internal error" in the operational log is a bug in gosftpd or
+in a library it uses. It ends as little as possible: usually one SFTP
+session, whose client sees "Connection closed" and can connect again, or one
+connection. Everybody else goes on, and the message says what ended:
+
+```
+level=ERROR msg="internal error in an SFTP session, which ends now; the server goes on" conn_id=... remote_addr=... user=alice session_id=... op=fs.mkdir path=/inbox/new panic="assignment to entry in nil map" at="vfs.(*Session).Mkdir (session.go:430)" stack="..."
+```
+
+`stack` comes at most once a minute, so look for the first such line. An
+upload that was under way counts as interrupted, and its user can resume it.
+A rename, a removal or another change that failed this way may have been
+made all the same; the audit log has it with the result `error`.
+
+A reload can fail this way too, with the reason `internal` in the audit log.
+Nothing changed then if the log says "configuration reload failed; the
+running configuration stays". After "configuration reload failed half way"
+some of the new settings may be in use, others not: reload again, and restart
+gosftpd if that fails as well.
+
+`gosftpd_panics_total` counts these errors, and there is an alert for them
+([metrics.md](metrics.md#queries-and-alerts)). Please report them with the
+stack, which has no file contents, passwords or keys:
+[SECURITY.md](../SECURITY.md) if a client can cause it at will, an issue
+otherwise.
+
+An error that no program can recover from, such as running out of memory,
+ends gosftpd. The packaged unit starts it again after two seconds, and Docker
+does with a restart policy.
 
 ## Log rotation
 

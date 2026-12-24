@@ -454,11 +454,7 @@ func (a *Authenticator) CheckPassword(conn ssh.ConnMetadata, password []byte) (*
 	if acc != nil && acc.password != nil {
 		h = acc.password
 	}
-	n := a.acquire(h)
-	start := time.Now()
-	ok := h.verify(password)
-	took := time.Since(start)
-	a.release(n)
+	ok, took := a.verify(h, password)
 	a.pad.observe(took)
 	if !ok || acc == nil || acc.password == nil {
 		return nil, a.pad.rest(took), errDenied
@@ -469,6 +465,15 @@ func (a *Authenticator) CheckPassword(conn ssh.ConnMetadata, password []byte) (*
 	perms := newPermissions(name, MethodPassword)
 	perms.Extensions[extPassword] = acc.password.id()
 	return perms, 0, nil
+}
+
+// verify checks password against h in hashing slots, and returns how long that
+// took without the wait for them.
+func (a *Authenticator) verify(h PasswordHash, password []byte) (ok bool, took time.Duration) {
+	defer a.release(a.acquire(h))
+	start := time.Now()
+	ok = h.verify(password)
+	return ok, time.Since(start)
 }
 
 // acquire takes a hashing slot per lane of h, at most all of them, and

@@ -259,6 +259,9 @@ And for you, the person running it:
 
 - **No root, no accounts, no database.** `gosftpd serve` refuses to run as root
   unless you pass `--allow-root`. Users and permissions live in one TOML file.
+- **One bug doesn't take everyone down.** From v0.6.0, an internal error ends
+  the one session it happens in. The others keep their transfers, a metric
+  counts it, and systemd restarts a server that crashed all the same.
 - **Permissions per folder, per user.** Presets `read`, `upload`, `readwrite`
   and `full`, or any of 9 flags. A mount path ending in `{user}` gives each
   user a home directory of their own.
@@ -545,7 +548,7 @@ numbers are the release candidate v0.6.0-rc.2's:
   get the same files, byte for byte: the server's 12 archives and packages
   and, from v0.6.0, the app's four Linux packages.
 - **Decisions written down.** A [threat model](docs/security/threat-model.md),
-  a [hardening guide](docs/security/hardening.md) and 14
+  a [hardening guide](docs/security/hardening.md) and 16
   [design records](docs/adr/).
 
 Found a vulnerability? Please report it privately, as described in
@@ -679,7 +682,9 @@ came out on 2026-12-22. What v0.6.0 adds:
 |---|---|
 | **A desktop app** | `gosftpd-gui` shares folders, manages people and shows the activity [without a terminal](#from-your-desktop-without-a-terminal), on Linux and macOS |
 | **Faster uploads** | With `sftp`'s defaults and AES-GCM, a 1 GiB upload went from 289 to 617 MiB/s in [the benchmarks](docs/benchmarks.md), and 10 000 small files take a third less CPU time |
+| **Steadier** | [An internal error](docs/operations.md#internal-errors) ends the one session it happens in, not the server; systemd starts gosftpd again after a crash; a disk that does not answer holds up only its own mounts |
 | **Full disks** | [`min_free_space`](docs/configuration.md) also stops uploads that are already running, not only new ones |
+| **Safer resuming** | People can continue only [their own unfinished uploads](docs/configuration.md#resuming-uploads), and a resumed upload no longer keeps a gap |
 | **Stricter bans** | Holding connections open without logging in counts as failures, and a whole IPv6 /48 can be banned |
 | **Easier to script** | `init` takes its choices as flags, `user set` changes what a user may do, `--password-stdin` keeps passwords off the command line, `user list --json` and `config show --json` print what is configured, and `serve --print-details` tells the program that started it where to connect |
 | **More to check** | `digests.txt`, which names the image's digest, is signed. New pages say [what a version number promises](docs/compatibility.md), check the server against [its own security checklist](docs/security/self-assessment.md) and explain [the code](docs/architecture.md) |
@@ -687,11 +692,12 @@ came out on 2026-12-22. What v0.6.0 adds:
 To try the server too, use
 `go install github.com/o-kolomoiets/go-sftp-server/cmd/gosftpd@v0.6.0-rc.2`,
 the files of its release page or the image tag `v0.6.0-rc.2`. A v0.5.0
-configuration works unchanged, with two things to check first: an RSA host
-key of fewer than 2048 bits must be replaced before the upgrade, and a
-monitor that holds connections open without logging in belongs in
-`auth.ban.exempt`. The [changelog](CHANGELOG.md#unreleased) has the details
-and everything else.
+configuration works unchanged, with three things to check first: an RSA host
+key of fewer than 2048 bits must be replaced before the upgrade; a monitor
+that holds connections open without logging in belongs in `auth.ban.exempt`;
+and a mount where someone adds to finished files, such as a log that grows
+by an `sftp` append, needs `resume = "append-only"`. The
+[changelog](CHANGELOG.md#unreleased) has the details and everything else.
 
 To move an archive install to a package, follow
 [From the archive install to a package](docs/install.md#from-the-archive-install-to-a-package).

@@ -180,6 +180,11 @@ Fixed since, in M6:
    users now continue only their own unfinished uploads
    ([ADR 0015](../adr/0015-resume-own-uploads.md)); `resume =
    "append-only"` keeps the old behaviour for mounts that need it.
+9. **A panic in an SFTP session ended the process** (medium, backlog item
+   16): only a connection's own goroutine recovered, and the packaged unit
+   did not restart a server that had crashed. A panic now ends only its
+   session or connection, and the unit restarts gosftpd after a crash that
+   nothing can recover from ([ADR 0016](../adr/0016-contain-panics.md)).
 
 Kept as they are, and documented:
 
@@ -190,11 +195,6 @@ Kept as they are, and documented:
    [operations.md](../operations.md#stop-restart-and-interrupted-uploads)
    and [configuration.md](../configuration.md) say so, with the command
    that removes them.
-
-Open, in [ROADMAP M6](../../ROADMAP.md#m6-v100):
-
-1. **A panic in an SFTP session ends the process** (backlog item 16): only
-   a connection's own goroutine recovers.
 
 Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
 Signed-Releases check is at 6 until two more releases with provenance), the

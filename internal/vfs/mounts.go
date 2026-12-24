@@ -461,21 +461,11 @@ func Open(specs []MountSpec, opts Options) (*Table, error) {
 // sessions started on it keep their mounts until they end. The caller must
 // hold a reference to t.
 func (t *Table) Reload(specs []MountSpec, opts Options) (*Table, []error, error) {
-	next, warns, err := open(specs, opts, t.registry, t)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, m := range next.mounts {
-		old := t.byName[m.name]
-		if old != nil && old.dir != m.dir && old.dir.path == m.dir.path && old.home == m.home && !os.SameFile(old.dir.info, m.dir.info) {
-			next.reopened = append(next.reopened, m.name)
-		}
-	}
-	return next, warns, nil
+	return open(specs, opts, t.registry, t)
 }
 
 // open opens a table; prev is the one before it at a reload, else nil.
-func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (*Table, []error, error) {
+func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (_ *Table, warns []error, err error) {
 	if len(specs)+len(opts.Unavailable) == 0 && !opts.AllowEmpty {
 		return nil, nil, errors.New("no directories to serve")
 	}
@@ -494,7 +484,12 @@ func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (*Table, 
 		t.missing[name] = missingMount{err: ErrUnavailable}
 	}
 	t.refs.Store(1)
-	var warns []error
+	done := false
+	defer func() {
+		if !done { // also after a panic
+			_ = t.Close()
+		}
+	}()
 	for _, s := range specs {
 		if slices.Contains(opts.Unavailable, s.Name) {
 			t.missing[s.Name] = missingMount{err: ErrUnavailable, display: s.Display}
@@ -507,7 +502,6 @@ func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (*Table, 
 		m, err := t.openMount(s, kept)
 		switch {
 		case err != nil && prev == nil:
-			_ = t.Close()
 			return nil, nil, fmt.Errorf("mount %q: %w", s.Name, err)
 		case err != nil:
 			t.missing[s.Name] = missingMount{err: fmt.Errorf("%w: %w", ErrUnavailable, err), display: s.Display}
@@ -518,7 +512,23 @@ func open(specs []MountSpec, opts Options, reg *registry, prev *Table) (*Table, 
 		t.byName[s.Name] = m
 	}
 	slices.SortFunc(t.mounts, func(a, b *Mount) int { return strings.Compare(a.name, b.name) })
+	if prev != nil {
+		t.reopened = reopened(prev, t)
+	}
+	done = true
 	return t, warns, nil
+}
+
+// reopened names the mounts of next whose path is that of a mount of prev
+// with the same name, but another directory.
+func reopened(prev, next *Table) (names []string) {
+	for _, m := range next.mounts {
+		old := prev.byName[m.name]
+		if old != nil && old.dir != m.dir && old.dir.path == m.dir.path && old.home == m.home && !os.SameFile(old.dir.info, m.dir.info) {
+			names = append(names, m.name)
+		}
+	}
+	return names
 }
 
 // NoAnswer says that the disk of the directory dir does not answer.
@@ -548,9 +558,7 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 			return nil, errors.New(NoAnswer(path))
 		}
 		m.dir, m.root = kept.mounts[i].dir, kept.mounts[i].root
-		t.dmu.Lock()
-		m.dir.refs++
-		t.dmu.Unlock()
+		t.hold(m.dir)
 		return m, nil
 	}
 	if d := t.share(path, m.home); d != nil {
@@ -577,30 +585,46 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 		return nil, err
 	}
 	d := &dir{path: path, home: m.home, root: root, info: info, held: held, dev: dev, ino: ino, refs: 1}
-	t.dmu.Lock()
-	t.dirs[path] = d
-	t.dmu.Unlock()
+	t.opened(d)
 	m.dir, m.root = d, root
 	return m, nil
+}
+
+// opened makes d the directory that openings of its path share.
+func (t *Table) opened(d *dir) {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	t.dirs[d.path] = d
+}
+
+// hold takes a reference to d.
+func (t *Table) hold(d *dir) {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	d.refs++
 }
 
 // share takes a reference to the open directory at path, if some
 // generation still uses it and path still names it.
 func (t *Table) share(path string, home bool) *dir {
+	d := t.shared(path, home)
+	if d == nil || d.current() {
+		return d
+	}
 	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	_ = t.releaseDir(d)
+	return nil
+}
+
+func (t *Table) shared(path string, home bool) *dir {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
 	d := t.dirs[path]
 	if d == nil || d.home != home {
-		t.dmu.Unlock()
 		return nil
 	}
 	d.refs++
-	t.dmu.Unlock()
-	if !d.current() {
-		t.dmu.Lock()
-		_ = t.releaseDir(d)
-		t.dmu.Unlock()
-		return nil
-	}
 	return d
 }
 

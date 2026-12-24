@@ -11,14 +11,16 @@ Incompatible changes are prefixed with **BREAKING:**.
 A desktop app, `gosftpd-gui`, that shares folders from your own computer
 without a terminal ([docs/gui.md](docs/gui.md)). Uploads with OpenSSH's
 `sftp` about twice as fast, and a third less CPU time for many small files
-([docs/benchmarks.md](docs/benchmarks.md)). And fixes for what a check of
-the code against the security checklist found
+([docs/benchmarks.md](docs/benchmarks.md)). A server that goes on for
+everybody else when one session hits a bug or one disk does not answer. And
+fixes for what a check of the code against the security checklist found
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)):
-uploads already open can no longer fill the disk, and connections that
-never log in can no longer keep others out for good. An existing v0.5.0
-configuration needs no change, but read Upgrading below if you have an old
-RSA host key, a monitor that keeps connections open, or a script that runs
-`gosftpd init --force`.
+uploads already open can no longer fill the disk, connections that never log
+in can no longer keep others out for good, and people can continue only
+their own unfinished uploads. An existing v0.5.0 configuration needs no
+change, but read Upgrading below if you have an old RSA host key, a monitor
+that keeps connections open, users who add to finished files, a systemd unit
+of your own, or a script that runs `gosftpd init --force`.
 
 ### Added
 
@@ -192,6 +194,21 @@ RSA host key, a monitor that keeps connections open, or a script that runs
 
 ### Fixed
 
+- An internal error (a Go panic) in one SFTP session ended the whole server,
+  with everybody's transfers. The packaged unit then left it stopped, since
+  Go programs that crash exit with 2, as gosftpd does for a wrong
+  configuration. Now such an error ends only the session it happens in, or
+  the connection, or the background task; everybody else goes on, and the
+  user can connect again and resume an upload
+  ([ADR 0016](docs/adr/0016-contain-panics.md)). The log says where it
+  happened, the new metric `gosftpd_panics_total` counts it, and there is an
+  alert rule for it in [docs/metrics.md](docs/metrics.md#queries-and-alerts).
+  A reload that fails this way has the reason `internal` in the audit log,
+  and the log says to reload again if some of the new settings may be in use.
+- systemd restarts gosftpd after a crash that nothing can prevent, such as
+  one inside a library's own goroutine: the packaged unit sets
+  `GOTRACEBACK=crash`. With `LimitCORE=1` such a crash leaves no core dump,
+  which would hold the host's private keys.
 - A mount whose disk does not answer, such as an NFS share whose server is
   gone, held up a reload, a start and a stop for as long as the disk was
   silent: a user you had disabled stayed connected, and only SIGKILL ended
@@ -276,6 +293,12 @@ Most of these were found by the check against the security checklist
   wrote to the FIFO; the connection kept its slot and a stop waited for it.
   Such requests now fail at once ("not a directory"). Clients cannot create
   FIFOs; a local user of the host who can write to a served directory can.
+- An upload of a new file was refused with "file is busy" now and then
+  although nobody else wrote to that file: another upload had just removed
+  one, and the file system had given its inode number to the new file.
+- With `on_conflict = "overwrite"`, two uploads that created the same file at
+  the same moment could both succeed and leave a mix of the two. Now one of
+  them fails with "file is busy".
 - With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
   client took while it was written went through the conflict policy at close:
   it replaced that file under `overwrite`, or landed under another name. It
@@ -303,6 +326,9 @@ Most of these were found by the check against the security checklist
 
 ### Upgrading
 
+- With a systemd unit of your own, add `Environment=GOTRACEBACK=crash` and
+  `LimitCORE=1` to it, so that systemd restarts gosftpd after a crash. The
+  packages do so.
 - An RSA host key of fewer than 2048 bits stops the new version from
   starting, and its `gosftpd hostkey rotate` cannot load it either. Before
   upgrading, rotate to a new key with the version you run now, all the way,

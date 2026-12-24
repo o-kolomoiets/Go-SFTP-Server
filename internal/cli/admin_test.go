@@ -21,6 +21,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 func get(t *testing.T, url string) (int, string) {
@@ -124,6 +125,7 @@ access = { data = "full" }
 		`gosftpd_connections_active 1`,
 		noVersion + " 1", // the healthcheck
 		"gosftpd_audit_log_failing 0",
+		"gosftpd_panics_total 0",
 		"gosftpd_bans_active 0",
 	} {
 		if !strings.Contains(text, want+"\n") {
@@ -347,7 +349,10 @@ func TestRecoverAudit(t *testing.T) {
 		al.Event("server.start")
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
-		go func() { defer close(done); recoverAudit(ctx, al, 10*time.Millisecond) }()
+		go func() {
+			defer close(done)
+			recoverAudit(ctx, al, 10*time.Millisecond, slog.New(testutil.NoPanics(t, nil)), nil)
+		}()
 		// Probes go on while the log fails (timers are coarse on Windows,
 		// so wait for them rather than count ticks).
 		waitUntil(t, "two probes after the first failure", func() bool { return al.WriteErrors() >= 3 })

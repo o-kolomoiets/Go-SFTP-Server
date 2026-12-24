@@ -40,6 +40,7 @@ var wantFamilies = map[string]string{
 	"gosftpd_config_last_reload_success_timestamp_seconds": "gauge",
 	"gosftpd_audit_write_errors_total":                     "counter",
 	"gosftpd_audit_log_failing":                            "gauge",
+	"gosftpd_panics_total":                                 "counter",
 	"gosftpd_hook_deliveries_total":                        "counter",
 	"gosftpd_hook_retries_total":                           "counter",
 	"gosftpd_hook_queue_length":                            "gauge",

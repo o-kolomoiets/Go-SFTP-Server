@@ -243,11 +243,12 @@ func (d *Dispatcher) Update(specs []Spec) {
 	if d.closed {
 		return
 	}
+	before := d.runners
 	next := make(map[string]*runner, len(specs))
 	set := make([]*runner, 0, len(specs))
 	for i := range specs {
 		s := specs[i] // a copy the runner owns
-		r, ok := d.runners[s.Name]
+		r, ok := before[s.Name]
 		if ok && r.kind == s.Kind() {
 			r.update(&s)
 		} else {
@@ -256,13 +257,13 @@ func (d *Dispatcher) Update(specs []Spec) {
 		next[s.Name] = r
 		set = append(set, r)
 	}
-	for name, r := range d.runners {
-		if next[name] != r {
-			r.remove()
-		}
-	}
 	d.runners = next
 	d.set.Store(&set)
+	for name, r := range before {
+		if next[name] != r {
+			defer r.remove() // each of them, should one panic
+		}
+	}
 }
 
 // Close stops taking events, skips pending delays and lets the hooks
@@ -270,15 +271,9 @@ func (d *Dispatcher) Update(specs []Spec) {
 // cancels requests and counts what is left as dropped. It waits for every
 // worker.
 func (d *Dispatcher) Close(deadline time.Time) {
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
+	if !d.beginClose() {
 		return
 	}
-	d.closed = true
-	d.isClosing.Store(true)
-	close(d.closing)
-	d.mu.Unlock()
 	runners := d.tracked()
 	for _, r := range runners {
 		r.wake()
@@ -302,6 +297,19 @@ func (d *Dispatcher) Close(deadline time.Time) {
 		r.dropAll("shutdown")
 		r.flushDrops()
 	}
+}
+
+// beginClose lets no more events come; it reports false if d is closed.
+func (d *Dispatcher) beginClose() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return false
+	}
+	d.closed = true
+	d.isClosing.Store(true)
+	close(d.closing)
+	return true
 }
 
 // Interrupt is the deadline of a Close that runs, or that comes, reached

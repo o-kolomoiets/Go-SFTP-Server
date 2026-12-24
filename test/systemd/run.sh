@@ -267,6 +267,23 @@ else
 	start
 fi
 
+phase "a crash: systemd restarts gosftpd, without a core dump"
+# SIGQUIT ends a Go program as a panic does that nothing recovers.
+old=$(main_pid)
+check "no core dump: the limit is 1 byte" grep -Eq '^Max core file size +1 +1 ' <<<"$(sudo cat "/proc/$old/limits")"
+mark=$(journal_mark)
+sudo systemctl kill -s QUIT gosftpd
+check "it ended with SIGABRT, not with exit status 2" journal_has "$mark" 'code=killed, status=6/ABRT'
+restarted() { # with another process, within 20 seconds
+	for _ in $(seq 100); do
+		if [ "$(systemctl is-active gosftpd)" = active ] && [ "$(main_pid)" != "$old" ]; then return 0; fi
+		sleep 0.2
+	done
+	return 1
+}
+check "systemd restarted it" restarted
+check "serving after the restart" sftp_as alice 2022 "$WORK/ls.batch"
+
 phase "host key rotation by reload"
 as_gosftpd /usr/bin/gosftpd hostkey rotate --config "$CONFIG" >/dev/null
 sudo systemctl reload gosftpd

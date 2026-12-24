@@ -19,6 +19,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -46,48 +47,26 @@ func roundTrips(t *testing.T, share string, o vfs.MountOptions, al *audit.Logger
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, al, slog.New(slog.DiscardHandler), nil, 8)
-	in, client := io.Pipe()
-	resp, out := io.Pipe()
-	rs := sftp.NewRequestServer(h.Gate(sftpPipe{in, out}), h.Handlers(), sftp.WithStartDirectory("/"))
-	go func() {
-		_ = rs.Serve()
-		_ = out.Close()
-	}()
-	defer func() {
-		_ = client.Close()
-		_ = rs.Close()
-		_ = in.CloseWithError(io.EOF)
-		_ = resp.Close()
-	}()
+	h := New(s, al, slog.New(testutil.NoPanics(t, nil)), nil, 8)
+	c := dial(h)
+	defer func() { _ = c.close(t) }()
 
 	var got []answer
 	done := make(chan error, 1)
 	go func() {
-		next := func() (answer, error) {
-			var n [4]byte
-			if _, err := io.ReadFull(resp, n[:]); err != nil {
-				return answer{}, err
+		for _, p := range append([][]byte{pkt(fxpInit, uint32(3))}, ps...) {
+			if _, err := c.w.Write(p); err != nil {
+				done <- err
+				return
 			}
-			b := make([]byte, binary.BigEndian.Uint32(n[:]))
-			if _, err := io.ReadFull(resp, b); err != nil {
-				return answer{}, err
+			b, err := readAnswer(c.answers)
+			if err != nil {
+				done <- err
+				return
 			}
 			a := answer{typ: b[0]}
 			if a.typ == fxpStatus && len(b) >= 9 {
 				a.code = binary.BigEndian.Uint32(b[5:])
-			}
-			return a, nil
-		}
-		for _, p := range append([][]byte{pkt(fxpInit, uint32(3))}, ps...) {
-			if _, err := client.Write(p); err != nil {
-				done <- err
-				return
-			}
-			a, err := next()
-			if err != nil {
-				done <- err
-				return
 			}
 			got = append(got, a)
 		}
@@ -252,10 +231,7 @@ func TestGateLongAndCutPackets(t *testing.T) {
 
 	long := pkt(fxpWrite, uint32(1), "1", uint64(0), strings.Repeat("x", 100*1024))
 	g := NewGate(rwc{Reader: bytes.NewReader(long), Writer: io.Discard})
-	b, err := io.ReadAll(g)
-	if err != nil || !bytes.Equal(b, long) {
-		t.Fatalf("a %d-byte packet: read %d bytes, %v", len(long), len(b), err)
-	}
+	passed(t, readPackets(g, len(long)), long, "a long packet")
 
 	cut := pkt(fxpStat, uint32(1), "some/file")
 	g = NewGate(rwc{Reader: bytes.NewReader(cut[:len(cut)-3]), Writer: io.Discard})
@@ -288,14 +264,14 @@ func TestCloseErrorsHideHostPaths(t *testing.T) {
 		t.Fatal(errs)
 	}
 	defer s.Close()
-	h := New(s, audit.Discard(), slog.New(slog.DiscardHandler), nil, 8)
+	h := New(s, audit.Discard(), slog.New(testutil.NoPanics(t, nil)), nil, 8)
 
 	f, err := os.Create(filepath.Join(dir, "f"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = f.Close() // closing it again fails with "close <host path>: file already closed"
-	h.open.Add(2)
+	h.handles = 2
 	r := &reader{h: h, f: f, path: "/f", start: time.Now()}
 	l := &lister{Lister: failingLister{}, h: h, path: "/d"}
 	for name, err := range map[string]error{"download": r.Close(), "listing": l.Close()} {

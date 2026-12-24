@@ -63,11 +63,8 @@ func (r *Registry) register(f family) {
 // samples. A family without samples (a value that cannot be read) is
 // left out entirely.
 func (r *Registry) WriteTo(w io.Writer) (int64, error) {
-	r.mu.Lock()
-	families := slices.Clone(r.families)
-	r.mu.Unlock()
 	var out, b buf
-	for _, f := range families {
+	for _, f := range r.all() {
 		b = b[:0]
 		f.write(&b)
 		if len(b) == 0 {
@@ -80,6 +77,12 @@ func (r *Registry) WriteTo(w io.Writer) (int64, error) {
 	}
 	n, err := w.Write(out)
 	return int64(n), err
+}
+
+func (r *Registry) all() []family {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.families)
 }
 
 // buf builds exposition lines.
@@ -376,11 +379,22 @@ func (h *HistogramVec) Observe(v float64, values ...string) {
 	}
 	// The first bucket whose upper bound is at least v.
 	k, _ := slices.BinarySearch(h.bounds, v)
-	s := &h.series[i]
+	h.series[i].add(k, v)
+}
+
+func (s *histogram) add(bucket int, v float64) {
 	s.mu.Lock()
-	s.counts[k]++
+	defer s.mu.Unlock()
+	s.counts[bucket]++
 	s.sum += v
-	s.mu.Unlock()
+}
+
+// read copies the observations per bucket to counts and returns their sum.
+func (s *histogram) read(counts []uint64) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	copy(counts, s.counts)
+	return s.sum
 }
 
 // Count returns the number of observations of a series (tests).
@@ -402,11 +416,7 @@ func (h *HistogramVec) Count(values ...string) uint64 {
 func (h *HistogramVec) write(b *buf) {
 	counts := make([]uint64, len(h.bounds)+1)
 	for _, i := range h.set.order {
-		s := &h.series[i]
-		s.mu.Lock()
-		copy(counts, s.counts)
-		sum := s.sum
-		s.mu.Unlock()
+		sum := h.series[i].read(counts)
 		names, values := h.set.names, h.set.combos[i]
 		var cum uint64
 		for k, c := range counts {

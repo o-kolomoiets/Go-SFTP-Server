@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -242,6 +243,58 @@ func TestLandlockReloadSilentDisk(t *testing.T) {
 	checkNas()
 	if code := sb.stop(t); code != exitOK {
 		t.Errorf("exit %d", code)
+	}
+}
+
+// TestLandlockReloadPanic: what the rules do not cover keeps its running
+// value. After a panic half way through a reload that is what this reload had
+// put in use by then: the new mounts, but not the new audit output.
+func TestLandlockReloadPanic(t *testing.T) {
+	t.Parallel()
+	if serveChild(t) {
+		return
+	}
+	base := t.TempDir()
+	alice, bob := newSigner(t), newSigner(t)
+	p := func(rel string) string { return filepath.Join(base, rel) }
+	files(t, base, map[string]string{"srv/inbox/": "", "one/f": "one", "two/f": "two", "log/": "", "newlog/": "", "state/": ""})
+	write := func(a, b, audit string, readOnly bool, more string) {
+		cfg := minimalConfig(base, alice, `[mounts.a]
+path = "`+p(a)+`"
+read_only = `+strconv.FormatBool(readOnly)+`
+[mounts.b]
+path = "`+p(b)+`"
+read_only = true
+[reload]
+disconnect_removed_users = true
+[audit]
+output = "`+p(audit)+`"
+`+more)
+		writeFile(t, p("config.toml"), strings.Replace(cfg, `inbox = "full"`, `inbox = "full", a = "full", b = "full"`, 1))
+	}
+	write("one", "two", "log/audit.jsonl", true, "[users.bob]\nauthorized_keys = [\""+authorizedKey(bob)+"\"]\naccess = { inbox = \"full\" }\n")
+	audit := func() string { b, _ := os.ReadFile(p("log/audit.jsonl")); return string(b) }
+	sb := startSandboxed(t, sandboxOpts{args: []string{"--config", p("config.toml")}})
+
+	held := sftpClient(t, sb.addr, "bob", bob)
+	defer held.Close()
+	sb.allowed(t, "trap closing connection") // held, which comes after the new mounts
+	write("two", "one", "log/next.jsonl", true, "")
+	if ev := sb.reload(t, audit); ev["reason"] != "internal" {
+		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
+	}
+
+	write("two", "one", "newlog/audit.jsonl", false, "")
+	if ev := sb.reload(t, audit); ev["result"] != "ok" || ev["restart_required"] != "mounts.a.read_only,audit.output" {
+		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
+	}
+	c := sftpClient(t, sb.addr, "alice", alice)
+	defer c.Close()
+	if got := getFile(t, c, "/a/f"); got != "two" {
+		t.Errorf("read %q from the mount a", got)
+	}
+	if err := putFile(c, "/a/new", "x"); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("an upload to a mount that was read-only at the start: %v", err)
 	}
 }
 

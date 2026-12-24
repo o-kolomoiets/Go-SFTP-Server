@@ -1080,7 +1080,9 @@ trusts no CA. The revocation list is the exception: a
 reading less of it would un-revoke keys.
 Anything else (a syntax error, an invalid value, an unsafe configuration
 file) keeps the running configuration; the error goes to the log, and the
-audit log gets `server.reload` with `"result":"error"`.
+audit log gets `server.reload` with `"result":"error"`. Only a bug in gosftpd
+(`"reason":"internal"`) can stop a reload half way: the log then says that some
+of the new settings may be in use, and to reload again or restart gosftpd.
 
 A value that a flag or the environment sets (`--log-level`,
 `GOSFTPD_LOG_LEVEL`, `--audit-output`, `--host-key`) keeps overriding the

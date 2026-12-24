@@ -124,7 +124,7 @@ func newProxyEnv(t *testing.T, tweak func(*Config)) *proxyEnv {
 		Audit: mustAudit(t, e.audit, []string{
 			audit.CategoryConn, audit.CategoryAuth, audit.CategorySession, audit.CategoryTransfer, audit.CategoryModify, audit.CategoryDenied,
 		}),
-		Log:            slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Log:            slog.New(testutil.NoPanics(t, slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 		Metrics:        e.m,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32"), netip.MustParsePrefix("2001:db8:5::/64")},
 	}

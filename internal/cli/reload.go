@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -61,10 +62,14 @@ type running struct {
 	c      *config.Config
 	mounts *vfs.Table   // a reference to the current table
 	tables []*vfs.Table // every table built, until no connection uses it
-	keys   config.KeyFiles
-	// hostKeys are the host keys in use; reloaded gets a value after each
-	// reload, for watchHostCerts.
-	hostKeys hostKeys
+	// replaced are references to the tables before, while a reload switches
+	// from them, and after a panic in it until the next one is through.
+	replaced []*vfs.Table
+	keys     config.KeyFiles
+	// hostKeys are the host keys in use, and loggedKeys those that the log
+	// last named; reloaded gets a value after each reload, for
+	// watchHostCerts.
+	hostKeys, loggedKeys hostKeys
 	// hookSpecs are the hooks in use, by name: a reload keeps the running
 	// secret of a hook whose secret file cannot be used.
 	hookSpecs map[string]hooks.Spec
@@ -83,6 +88,21 @@ const (
 	reloadConfig      = "config"       // the configuration cannot be read or is invalid
 	reloadMounts      = "mounts"       // the mount table cannot be built
 	reloadAuditOutput = "audit_output" // a new audit.output cannot be opened
+	reloadInternal    = "internal"     // a panic, which is a bug
+)
+
+// What the log says about a reload that failed: about a panic in it (ADR
+// 0016), and about what is in use now.
+const (
+	reloadPanicked = "internal error in a reload, which fails; the server goes on"
+	reloadFailed   = "configuration reload failed; the running configuration stays"
+	reloadHalfWay  = "configuration reload failed half way; some of the new settings may be in use: reload again, or restart gosftpd"
+)
+
+// What failed reloads return after a panic.
+var (
+	errReload  = errors.New("internal error")
+	errHalfWay = errors.New("internal error while the new configuration was put in use")
 )
 
 // hupKey carries a channel that triggers reloads instead of SIGHUP, and
@@ -104,6 +124,7 @@ const triggerDisk = "disk"
 // until ctx is done. A signal that arrives during a reload triggers one
 // more (hup has a buffer of one). With noReload it only logs the signal.
 func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
+	defer r.metrics.Contain(r.log, taskPanicked, nil)
 	for {
 		trigger := ""
 		select {
@@ -113,24 +134,37 @@ func (r *running) reloadLoop(ctx context.Context, hup <-chan os.Signal) {
 		case <-r.again:
 			trigger = triggerDisk
 		}
-		if r.noReload != "" {
-			r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
-			continue
-		}
-		if trigger == triggerDisk {
-			r.log.InfoContext(ctx, "a disk that did not answer does now; reading the configuration again")
-		}
-		// The timestamp is taken after the signal, as systemd requires.
-		if err := sdnotify.Reloading(); err != nil {
-			r.log.DebugContext(ctx, "sd_notify", "err", err)
-		}
-		// systemctl reload cannot fail under Type=notify-reload: the
-		// result is in the status line of systemctl status (ADR 0011).
-		ok, restart := r.reload(ctx, trigger)
+		r.reloadNow(ctx, trigger)
+	}
+}
+
+// reloadNow reloads, and tells systemd.
+func (r *running) reloadNow(ctx context.Context, trigger string) {
+	defer r.metrics.Contain(r.log, reloadPanicked, nil)
+	if r.noReload != "" {
+		r.log.WarnContext(ctx, "SIGHUP ignored", "reason", r.noReload)
+		return
+	}
+	if trigger == triggerDisk {
+		r.log.InfoContext(ctx, "a disk that did not answer does now; reading the configuration again")
+	}
+	// The timestamp is taken after the signal, as systemd requires.
+	if err := sdnotify.Reloading(); err != nil {
+		r.log.DebugContext(ctx, "sd_notify", "err", err)
+	}
+	// systemctl reload cannot fail under Type=notify-reload: the result is
+	// in the status line of systemctl status (ADR 0011). It waits for this
+	// notice, so that has to come after a panic too.
+	var (
+		ok      bool
+		restart []string
+	)
+	defer func() {
 		if err := sdnotify.Reloaded(ok, restart); err != nil {
 			r.log.DebugContext(ctx, "sd_notify", "err", err)
 		}
-	}
+	}()
+	ok, restart = r.reload(ctx, trigger)
 }
 
 // reload reopens the audit log, then applies the configuration file again.
@@ -144,23 +178,15 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 	if r.mounts == nil {
 		return false, nil // shutting down
 	}
-	// First, and whatever the result: logrotate moved the file. A file
-	// under /dev or /proc (stderr) keeps the descriptor opened at start:
-	// under Landlock it could not be opened again.
-	if !r.ruleset.KeepsOpen(r.c.Audit.Output) {
-		if err := r.out.reopen(); err != nil {
-			r.log.ErrorContext(ctx, "cannot reopen the audit log; writing it fails until it can be opened", "err", r.ruleset.Explain(err, sandbox.WriteFile))
-		}
-	}
-	r.al.Probe()
-	for _, w := range r.ruleset.ResolverWarnings() {
-		r.log.WarnContext(ctx, "landlock", "detail", w)
-	}
-
 	restart, disconnected, reason, err := r.apply(ctx)
+	defer func() { r.metrics.Reloaded(err == nil, time.Now()) }()
 	attrs := []slog.Attr{slog.String("result", "ok")}
 	if err != nil {
-		r.log.ErrorContext(ctx, "configuration reload failed; the running configuration stays", "err", err)
+		if errors.Is(err, errHalfWay) {
+			r.log.ErrorContext(ctx, reloadHalfWay, "err", err)
+		} else {
+			r.log.ErrorContext(ctx, reloadFailed, "err", err)
+		}
 		// The error text can name host paths; the audit log never does.
 		attrs = []slog.Attr{slog.String("result", "error"), slog.String("reason", reason)}
 	} else {
@@ -177,16 +203,40 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 		attrs = append(attrs, slog.String("trigger", trigger))
 	}
 	r.al.Event("server.reload", append(attrs, slog.Int64("duration_ms", time.Since(start).Milliseconds()))...)
-	r.metrics.Reloaded(err == nil, time.Now())
 	if err != nil {
 		return false, nil
 	}
 	return true, restart
 }
 
+// reopenAudit opens the audit log again, whatever the reload comes to:
+// logrotate moved the file. A file under /dev or /proc (stderr) keeps the
+// descriptor opened at start: under Landlock it could not be opened again.
+func (r *running) reopenAudit(ctx context.Context) {
+	if !r.ruleset.KeepsOpen(r.out.destination()) {
+		if err := r.out.reopen(); err != nil {
+			r.log.ErrorContext(ctx, "cannot reopen the audit log; writing it fails until it can be opened", "err", r.ruleset.Explain(err, sandbox.WriteFile))
+		}
+	}
+	r.al.Probe()
+}
+
 // apply builds the new configuration and switches to it. Everything that
-// can fail comes first; the switch cannot fail.
+// can fail comes first; the switch cannot fail. A panic is a failure too: one
+// that comes during the switch may leave only some of the new settings in use
+// (errHalfWay), and the next reload makes the whole switch again.
 func (r *running) apply(ctx context.Context) (restart []string, disconnected int, reason string, err error) {
+	switching := false
+	defer r.metrics.Contain(r.log, reloadPanicked, func() {
+		restart, disconnected, reason, err = nil, 0, reloadInternal, errReload
+		if switching {
+			err = errHalfWay
+		}
+	})
+	r.reopenAudit(ctx)
+	for _, w := range r.ruleset.ResolverWarnings() {
+		r.log.WarnContext(ctx, "landlock", "detail", w)
+	}
 	c, masked, err := buildConfig(r.flags, r.opts, r.getenv, true)
 	if err != nil {
 		return nil, 0, reloadConfig, r.ruleset.Explain(err, sandbox.ReadFile)
@@ -267,27 +317,43 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if err != nil {
 		return nil, 0, reloadMounts, err
 	}
-	for _, w := range mountWarns {
-		r.log.WarnContext(ctx, "mount unavailable", "err", r.ruleset.Explain(w, sandbox.ReadDir))
-	}
 	var auditFile *os.File
-	newAudit := c.Audit.Output != r.c.Audit.Output
-	if newAudit {
-		if auditFile, err = openAuditFile(c.Audit.Output); err != nil {
+	defer func() { // what does not come into use, also after a panic
+		if r.mounts != mounts {
 			_ = mounts.Close()
-			return nil, 0, reloadAuditOutput, r.ruleset.Explain(err, sandbox.WriteFile)
 		}
-	}
-	if disconnected, err = r.srv.Reload(serverConfig(c, authn, mounts, hostKeys)); err != nil {
-		_ = mounts.Close()
 		if auditFile != nil {
 			_ = auditFile.Close()
 		}
+	}()
+	for _, w := range mountWarns {
+		r.log.WarnContext(ctx, "mount unavailable", "err", r.ruleset.Explain(w, sandbox.ReadDir))
+	}
+	newAudit := c.Audit.Output != r.out.destination()
+	if newAudit {
+		if auditFile, err = openAuditFile(c.Audit.Output); err != nil {
+			return nil, 0, reloadAuditOutput, r.ruleset.Explain(err, sandbox.WriteFile)
+		}
+	}
+	use, err := r.srv.PrepareReload(serverConfig(c, authn, mounts, hostKeys))
+	if err != nil {
 		return nil, 0, reloadConfig, err
 	}
 
+	hooksByName, replaced := specsByName(hookSpecs), append(slices.Clone(r.replaced), r.mounts)
+
+	// The switch. The new values count from here on: after a panic the next
+	// reload starts from them, and the tables before stay open until then,
+	// as the server may still use one.
+	switching = true
+	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs, r.replaced = c, mounts, keys, hostKeys, hooksByName, replaced
+	r.tables = append(r.tables, mounts)
+	r.setInUse()
+	disconnected = use()
 	if newAudit {
-		r.out.use(c.Audit.Output, auditFile)
+		f := auditFile
+		auditFile = nil
+		r.out.use(c.Audit.Output, f)
 		r.al.Probe() // a new file may end a failure at once
 	}
 	r.level.Set(level)
@@ -304,11 +370,9 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	if was := r.pprof.Swap(c.Metrics.Pprof); r.metrics != nil && was != c.Metrics.Pprof {
 		r.log.InfoContext(ctx, "pprof changed", "enabled", c.Metrics.Pprof)
 	}
-	_ = r.mounts.Close()
-	hostKeys.logChanges(ctx, r.log, r.hostKeys)
-	r.c, r.mounts, r.keys, r.hostKeys, r.hookSpecs = c, mounts, keys, hostKeys, specsByName(hookSpecs)
-	r.tables = append(r.tables, mounts)
-	r.setInUse()
+	r.closeReplaced()
+	hostKeys.logChanges(ctx, r.log, r.loggedKeys)
+	r.loggedKeys = hostKeys
 	select {
 	case r.reloaded <- struct{}{}:
 	default:
@@ -316,13 +380,21 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 	return restart, disconnected, "", nil
 }
 
+// closeReplaced drops the references to the tables before the current one;
+// r.mu must be held.
+func (r *running) closeReplaced() {
+	for len(r.replaced) > 0 {
+		t := r.replaced[0]
+		r.replaced = r.replaced[1:]
+		_ = t.Close()
+	}
+}
+
 // awaitDisks reloads once more when a disk that did not answer does: the
 // reload could not look at its mount, which stays as it was or is left out.
-// What the reload before waited for no longer counts.
+// What the reload before waited for no longer counts then.
 func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs.MountSpec, silent []string) {
-	if r.stopAwait != nil {
-		r.stopAwait()
-	}
+	stopBefore := r.stopAwait
 	ctx, r.stopAwait = context.WithCancel(ctx)
 	for _, s := range specs {
 		if !slices.Contains(silent, s.Path) {
@@ -333,6 +405,7 @@ func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs
 		}
 		answer := r.disks.Answer(s.Path)
 		go func() {
+			defer r.metrics.Contain(r.log, taskPanicked, nil)
 			select {
 			case <-ctx.Done():
 				return
@@ -343,6 +416,9 @@ func (r *running) awaitDisks(ctx context.Context, mounts *vfs.Table, specs []vfs
 			default: // a reload is due anyway
 			}
 		}()
+	}
+	if stopBefore != nil {
+		stopBefore()
 	}
 }
 
@@ -421,6 +497,7 @@ func (r *running) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.mounts != nil {
+		r.closeReplaced()
 		_ = r.mounts.Close()
 		r.mounts = nil
 	}

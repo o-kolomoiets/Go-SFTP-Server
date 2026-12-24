@@ -731,7 +731,7 @@ flowchart LR
 - [ ] Nightly fuzzing green for ≥ 2 weeks, interop for ≥ 1 month. Manual checklists for WinSCP, FileZilla and Cyberduck are in `docs/interop.md`; their results for the release candidate are recorded there.
 - [ ] OpenSSF Best Practices badge at the "passing" level, Scorecard ≥ 7 (Signed-Releases = 10 requires `*.intoto.jsonl` in the release assets, §9.5), GitHub Immutable Releases enabled.
 - [x] Self-assessment against the §7.2 checklist: `docs/security/self-assessment.md` traces each item to the code and a test (`test/docs` checks that the tests and files it names exist); the four bugs it found are fixed.
-- [ ] Close the open findings of `docs/security/self-assessment.md`. Done: `digests.txt` is signed (`digests.txt.sigstore.json`, checked by the documented verification), the janitor's limit (mounts read-only now or gone) is documented with the command that cleans them, and the unguarded checks have tests: most before v0.6.0, the root refusal of `serve` as any user in `TestServeRefusesRoot`, and where a connection's identity comes from is held by a lint rule (both sources agree, so no test can tell them apart); users resume only their own unfinished uploads (D6, ADR 0015). Left: a panic in an SFTP session (backlog item 16).
+- [x] Close the open findings of `docs/security/self-assessment.md`: `digests.txt` is signed (`digests.txt.sigstore.json`, checked by the documented verification), the janitor's limit (mounts read-only now or gone) is documented with the command that cleans them, and the unguarded checks have tests: most before v0.6.0, the root refusal of `serve` as any user in `TestServeRefusesRoot`, and where a connection's identity comes from is held by a lint rule (both sources agree, so no test can tell them apart); users resume only their own unfinished uploads (D6, ADR 0015); a panic in an SFTP session ends only that session (backlog item 16, ADR 0016).
 - [ ] If possible, request an external security review.
 - [ ] `v1.0.0-rc.1`, at least 4 weeks for feedback, then `v1.0.0`.
 - [x] `docs/architecture.md`, `docs/development.md`; tests check their package table, make targets and CI jobs against the code.
@@ -758,8 +758,9 @@ flowchart LR
 | 13 | Admin HTTP API (loopback or unix socket only, tokens) | uncertain / L | Only if there is real demand |
 | 14 | Releases from `release/1.N` branches (§9.6): `tag.yml` and the release guard accept a patch tag off `main` that is not the highest, and `latest` moves only for the highest stable version | low / S | Deferred by ADR 0012; needed with the first patch to an older minor |
 | 15 | The GUI manages an installed server (package, systemd unit, Docker): finds it, edits `/etc/gosftpd` with elevated rights (polkit, sudo, macOS authorization), validates, reloads, shows its status | medium / L | Moved out of M5b by ADR 0013 (Q4); planned after v0.6.0. If it is planned before 1.0, it leaves this table for a milestone of its own |
-| 16 | A crash exits with 2, as the Go runtime does after a panic, and the packaged unit does not restart on 2 (`RestartPreventExitStatus=2`, meant for configuration errors), so a crashed server stays stopped. Only the goroutine of a connection recovers a panic; one in an SFTP session or in `pkg/sftp`'s workers ends the process. Options: `debug.SetTraceback("crash")` with `LimitCORE=0` in the unit (a crash then ends by SIGABRT, which `Restart=on-failure` restarts), or recovering in every goroutine | medium / S | Found by the review of `docs/compatibility.md` |
+| 16 | **Done (ADR 0016).** A panic in an SFTP session or in `pkg/sftp`'s workers ended the process, and the packaged unit left it stopped, since a crash exits with 2 like a configuration error (`RestartPreventExitStatus=2`). A panic now ends only its session, connection or background task, and the unit restarts gosftpd after a crash that cannot be contained (`GOTRACEBACK=crash`, `LimitCORE=1`) | medium / S | Found by the review of `docs/compatibility.md` |
 | 17 | Transfers under way: an audit event or a metric when an upload or a download begins or goes on, for the GUI's Activity, which lists a transfer once it has ended (a newcomer missed them, 2026-12-23) | medium / M | The audit log has one event per transfer, at its end. An event at the start doubles the lines of many small files, so it would be off by default, or not go to the audit log |
+| 18 | The run with a possible panic in front of every statement (ADR 0016) as a tool in the repository and a nightly job, so that new code stays contained. It exists as a throw-away: a program that instruments the packages, and two tests that let one place at a time panic, under the requests of three users and during a reload | medium / M | 3710 places of the requests and 1472 of a reload take ten minutes on four CPUs. It needs a list of the places that may end the server, with a reason for each |
 
 ---
 
@@ -1531,6 +1532,8 @@ UMask=0027
 Restart=on-failure
 RestartSec=2s
 RestartPreventExitStatus=2
+Environment=GOTRACEBACK=crash
+LimitCORE=1
 TimeoutStopSec=45
 KillMode=mixed
 LimitNOFILE=131072
@@ -1571,6 +1574,7 @@ Notes on the unit file (ADR 0011; `systemd-analyze security` scores it 1.2 on sy
 - Landlock requires its syscalls to be allowed explicitly: `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` are not part of `@system-service`. The `@sandbox` group appeared only in systemd 254, and 252 (Debian 12, EL9) warns "Unknown system call group, ignoring: @sandbox", so the syscalls are listed by name. Without them gosftpd logs `landlock: not available` with the reason "blocked by a seccomp filter" (with `SystemCallErrorNumber=`) or "killed by a seccomp filter" (a filter that kills, such as the interim unit of v0.3), and `server.start` records `landlock` = `blocked` in both cases.
 - `StateDirectoryMode=0700` (host keys) and `LogsDirectoryMode=0750`; the defaults are 0755.
 - `RestartPreventExitStatus=2`: exit 2 is a configuration or file-system-state error (also a mount that cannot be opened), which a restart does not fix; a data disk mounted late is therefore not retried, which `docs/install.md` says. `RestartSec=2s` with at most 5 starts in 60 s stops a runtime failure from restarting forever.
+- `Environment=GOTRACEBACK=crash`: a Go program that crashes exits with 2 as well; with this it ends with SIGABRT, which `Restart=on-failure` restarts. `LimitCORE=1` keeps SIGABRT from dumping core, which would hold the host keys (ADR 0016).
 - `TimeoutStopSec=45` covers the default `shutdown_timeout` + 10 s; at stop gosftpd sends `EXTEND_TIMEOUT_USEC` with its `shutdown_timeout` + 10 s, since a reload can raise it.
 - `ReadWritePaths=-/srv/sftp` with the `-` prefix: without it, the unit fails with 226/NAMESPACE if the directory does not exist. `RequiresMountsFor=` prevents the service from starting before the data disk is mounted (§6.1 item 9). If the data does not live in `/srv/sftp`, both paths are changed via a drop-in, and a writable mount outside them gets a start warning (read-only file system).
 - Port 22 requires `CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and `AmbientCapabilities=CAP_NET_BIND_SERVICE` (a drop-in, `docs/install.md`); gosftpd clears the ambient set after binding, before any exec hook can run.
@@ -1666,6 +1670,7 @@ Metrics are prefixed with `gosftpd_`; labels take values from fixed sets and con
 - `gosftpd_mounts_unavailable`;
 - `gosftpd_config_reloads_total{result}`, `gosftpd_config_last_reload_successful`, `gosftpd_config_last_reload_success_timestamp_seconds`;
 - `gosftpd_audit_write_errors_total`, `gosftpd_audit_log_failing` (§6.4, D20);
+- `gosftpd_panics_total` (ADR 0016);
 - `gosftpd_hook_deliveries_total{type,result}`, `gosftpd_hook_retries_total`, `gosftpd_hook_queue_length`, `gosftpd_hooks_not_updated` (ADR 0010).
 
 Go runtime and process metrics with the names of the Prometheus Go client are added to these, read without stopping the world.
