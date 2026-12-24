@@ -198,6 +198,7 @@ The other workflows:
 |---|---|---|
 | `fuzz.yml` | Nightly | Each fuzz target for ten minutes; a failure opens an issue |
 | `faults.yml` | Nightly | `make faults` ([above](#panics)); a failure opens an issue |
+| `vuln.yml` | Weekly | govulncheck of the latest release's code, with the Go version that built it; a finding opens an issue ([what to do then](release-checklist.md#patch-releases)) |
 | `gui-macos.yml` | Weekly | The macOS app on an Apple silicon runner, where it can start |
 | `no-runner.yml` | When a run of `ci.yml`, `gui-macos.yml` or `release.yml` has failed, and every two hours | Runs the jobs again that got no runner (`.github/scripts/rerun-no-runner.sh`) |
 | `scorecard.yml` | Weekly | OpenSSF Scorecard |

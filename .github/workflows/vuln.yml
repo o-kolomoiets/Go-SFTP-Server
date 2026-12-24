@@ -1,0 +1,71 @@
+name: Vulnerabilities
+
+# Once a week, whether the code of the latest release reaches a vulnerability
+# that has become known since: ci.yml scans every change, but nobody changes a
+# release. A finding opens an issue, and a patch release is due
+# (docs/release-checklist.md, "Patch releases").
+on:
+  schedule:
+    - cron: "26 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Findings in the standard library depend on the Go that built the
+      # release.
+      - name: The latest release and the Go version that built it
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o release.tar.gz "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/gosftpd_${tag#v}_linux_amd64.tar.gz"
+          mkdir release && tar -xzf release.tar.gz -C release
+          bin="$(find release -name gosftpd -type f)"
+          go="$(go version "$bin" | awk '{ print $2 }')"
+          if ! [[ $go =~ ^go[0-9]+(\.[0-9]+)+$ ]]; then echo "::error::no Go version in $tag's gosftpd: $go"; exit 1; fi
+          echo "go=${go#go}" >> "$GITHUB_OUTPUT"
+          echo "$tag was built with $go"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.release.outputs.go }}
+      - name: govulncheck of gosftpd
+        run: go tool -modfile=tools/go.mod govulncheck ./cmd/gosftpd
+      # Released from v0.6.0 on. Reading miqt takes Qt's headers, and about
+      # 7 GiB of memory without GOGC=50 (ADR 0013, "Costs").
+      - name: govulncheck of the desktop app
+        if: ${{ !cancelled() && hashFiles('gui/go.mod') != '' }}
+        working-directory: gui
+        env:
+          GOGC: "50"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qt6-base-dev
+          go tool -modfile=../tools/go.mod govulncheck ./cmd/gosftpd-gui
+      - name: Open an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="vulnerabilities: ${TAG:-the latest release}"
+          if [ "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq length)" = 0 ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The weekly check of the latest release failed: $RUN. Its log names the known vulnerabilities that the release's code reaches, or says why it could not look. docs/release-checklist.md, \"Patch releases\", says what to do."
+          fi

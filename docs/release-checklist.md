@@ -318,17 +318,32 @@ not in release format, such as `vtest`, counts for neither.
 
 ## Patch releases
 
-A patch release is due within 7 days when `govulncheck -mode=binary` on the
-latest release finds a reachable vulnerability in a dependency or the Go
-standard library, or when Qt publishes an advisory that matters for the
-frameworks in the macOS app, which govulncheck does not see (ADR 0013).
-Otherwise fixes ship with the next planned release.
+A patch release is due within 7 days when `govulncheck` finds a reachable
+vulnerability of a dependency or the Go standard library in the latest
+release, or when Qt publishes an advisory that matters for the frameworks in
+the macOS app, which govulncheck does not see (ADR 0013). Otherwise fixes
+ship with the next planned release; one with updated dependencies and
+toolchain ships at least once a month
+([compatibility.md](compatibility.md#support)).
 
-Release binaries are stripped, so binary mode matches them by module only.
-It always reports GO-2026-5932 (`golang.org/x/crypto/openpgp`, no fix) as
+`vuln.yml` looks each week, and opens an issue "vulnerabilities: vX.Y.Z" when
+it finds one. It scans the source of the tag, with the Go version that built
+the release; a finding counts as reachable when govulncheck reports it as
+called. By hand, on a checkout of `vX.Y.Z` and with the version that
+`go version ./gosftpd` prints for the release's binary:
+
+```sh
+GOTOOLCHAIN=go1.27.5 go tool -modfile=tools/go.mod govulncheck ./cmd/gosftpd
+```
+
+Then read each advisory: govulncheck knows that the code calls a function,
+not whether a client can reach what is wrong with it. When none can be used
+against gosftpd, say so in the issue and in the CHANGELOG, and leave the
+issue open until the next release brings the update: the check opens no
+second one while it is open.
+
+`govulncheck -mode=binary` on the release binary does not answer the
+question. The binary is stripped, so it is matched by module only, and
+GO-2026-5932 (`golang.org/x/crypto/openpgp`, no fix) is always reported as
 affecting the code: a known false positive
-([DEPENDENCIES.md](DEPENDENCIES.md#go-2026-5932-and-osv-scannertoml)). A
-finding counts as reachable only when a source scan of the tag reports it
-as called: `go tool -modfile=tools/go.mod govulncheck ./...` on a checkout
-of `vX.Y.Z`, with the Go version that built the release (`go version
-./gosftpd`).
+([DEPENDENCIES.md](DEPENDENCIES.md#go-2026-5932-and-osv-scannertoml)).
