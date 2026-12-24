@@ -45,7 +45,10 @@ else goes on, and the panic is reported.
 
 If it is the end of an upload that panics, the file is free for others all
 the same. But its user may not be able to resume it, and a temporary file may
-stay until the next cleanup (ADR 0010).
+stay until the next cleanup (ADR 0010). Nor may an upload be resumed when its
+client leaves at the moment of the panic: a write that is refused because of
+it can then be noted too late to say where the file ends. Its user sends the
+file from the start.
 
 The client can open a new session at once, on the same connection if it has
 others there.
@@ -59,8 +62,9 @@ came, and no hook hears of it. This is the one case in which `fs.rename`,
 
 A lock that stays held after a panic would stop everyone who needs it, which
 is worse than a crash: the server would look alive and not answer. So every
-lock is released by a `defer` that directly follows it, and code that calls
-something else under a lock leaves its data in order first.
+lock is released by a `defer`, which directly follows it but for the two that
+the test below names, and code that calls something else under a lock leaves
+its data in order first.
 
 ### What is reported
 
@@ -96,7 +100,9 @@ program that collects core dumps (`core_pattern` with a pipe: apport,
 systemd-coredump). With 0 it starts that program all the same: on Linux 6.18
 the program got 89 MB of an idle gosftpd's memory, and nothing with 1.
 Since Linux 6.16 `core_pattern` can also name a socket (`@…`). No limit holds
-that back, so what listens there decides; systemd's own setting is a pipe.
+that back, so what listens there decides. systemd listens there from version
+262 on, with Linux 6.17, and by its sources stores no core of a process whose
+limit is below one page.
 `CoredumpFilter=0`, which would leave all memory out of a dump, is no help:
 systemd 249 and 252 as Ubuntu 22.04 and EL 9 ship them do not apply it.
 

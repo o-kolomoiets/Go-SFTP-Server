@@ -518,7 +518,7 @@ key, which people's programs will warn about.
   bug ended somebody's connection, or something that gosftpd does in the
   background. Sharing goes on, and they can connect again. Copy the warning
   into [an issue](https://github.com/o-kolomoiets/go-sftp-server/issues).
-- **"An error in gosftpd kept it from reading its configuration to the
+- **"… an error in gosftpd kept it from reading its configuration to the
   end"** after a change: it is saved, but nobody knows how much of it applies
   already. **Stop sharing**, then **Start sharing**, applies all of it.
   Please report this one too.
