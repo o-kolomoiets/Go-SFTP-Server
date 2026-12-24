@@ -22,13 +22,13 @@ The plan, rationale and acceptance criteria are in [ROADMAP.md](ROADMAP.md). Thi
 
 What to go on with, in this order:
 
-1. **`v0.6.0-rc.4`.** The draft of rc.3 is complete and checked, but two things came up after it. The documentation update found that one folder without permission kept the app from sharing at all, and trying real clients (M6-04) found that uploads which WinSCP, lftp, PuTTY or FileZilla continued could end damaged ([ADR 0017](docs/adr/0017-what-a-client-means.md)). Both fixes change the server, so another release candidate carries them. The owner allows its tag and publishes the draft. The top of `docs/gui.md` names rc.4 already.
+1. **`v0.6.0-rc.4`.** The draft of rc.3 is complete and checked, but two things came up after it. The documentation update found that one folder without permission kept the app from sharing at all, and trying real clients (M6-04) found that uploads which WinSCP, lftp, PuTTY or FileZilla continued could end damaged ([ADR 0017](docs/adr/0017-what-a-client-means.md)). Both fixes change the server, so another release candidate carries them. The owner has allowed its tag (2026-12-24): it goes on `main` once both are merged and `ci-ok` and Fuzz are green on that commit. The owner publishes the draft and deletes the one of rc.3, which is not published. The top of `docs/gui.md` names rc.4 already.
 2. **By hand on rc.4:** M5b's DoD on a clean Linux desktop, and on a Mac with Apple silicon and macOS 14.4 or later, with the Open Anyway screenshots. On the Mac also: what macOS asks, and when, for a folder in Documents, once when it is allowed and once when it is refused.
 3. **`v0.6.0`,** with step 13 of the [release checklist](docs/release-checklist.md) after it (`demo.gif`, the version numbers of the README).
 
 Waiting for the owner:
 
-- the tag of `v0.6.0-rc.4`, access to a Mac, and later the tag of `v0.6.0`;
+- the publication of rc.4's draft, access to a Mac, and later the tag of `v0.6.0`;
 - a contact for `CODE_OF_CONDUCT.md` (M0-16); the OpenSSF badge, branch protection and an external review (M6-05, M6-06).
 
 ## M0: Foundation and cleanup
