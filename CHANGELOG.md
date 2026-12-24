@@ -17,13 +17,13 @@ fixes for what a check of the code against the security checklist found
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)):
 uploads already open can no longer fill the disk, connections that never log
 in can no longer keep others out for good, and people can continue only
-their own unfinished uploads. Trying WinSCP, FileZilla, PuTTY and lftp showed
-that uploads which these programs continued after a broken connection could
-end damaged, without an error: they arrive whole now. An existing v0.5.0
-configuration needs no
-change, but read Upgrading below if you have an old RSA host key, a monitor
-that keeps connections open, users who add to finished files, a systemd unit
-of your own, or a script that runs `gosftpd init --force`.
+their own unfinished uploads. Trying WinSCP, FileZilla, PuTTY and lftp
+showed that uploads which these programs continued after a broken connection
+could end damaged, without an error: they arrive whole now. An existing
+v0.5.0 configuration needs no change, but read Upgrading below if you have
+an old RSA host key, a monitor that keeps connections open, users who add to
+finished files, a systemd unit of your own, or a script that runs
+`gosftpd init --force`.
 
 ### Added
 
@@ -229,7 +229,13 @@ of your own, or a script that runs `gosftpd init --force`.
     the file it starts an upload, further on it continues the file.
   - When an upload under a temporary name had broken off, and the client sent
     the file again under that name and renamed it, the broken one got the
-    final name. The rename now moves the file that the client sent last.
+    final name. The rename now moves the file that the client sent
+    ([Temporary names](docs/configuration.md#temporary-names) says when).
+  - A client that went on with a file which was gone by then, because a hook
+    had moved it or somebody had deleted it, got a new file that began with
+    zeros. It is told now, and nothing of that file stays.
+  - What a client sent right after it had changed the size of the file it was
+    uploading could be cut off again.
 - A client that read from a file which it had opened for reading and writing,
   as sshfs does for some programs, overwrote what it wanted to read with
   zeros, on a mount with `on_conflict = "overwrite"`. Such a read now fails

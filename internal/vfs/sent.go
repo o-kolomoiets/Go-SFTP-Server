@@ -148,16 +148,18 @@ func (e *sending) cleansUp(now time.Time, mine bool) bool {
 // not what the client removes.
 func (e *sending) idle() bool { return e.goesOn || e.open != nil && e.open.untouched() }
 
-// at reports whether the file at rel is the one that was sent. When that was
-// deleted, a new one can get its inode number, but hardly its size and the time
-// of its last change as well.
-func (e *sending) at(v *view, rel string) bool {
-	if e.file == nil {
-		return false
-	}
-	cur, err := v.root.Lstat(rel)
-	return err == nil && os.SameFile(e.file, cur) &&
+// is reports whether cur is the file that was sent. When that was deleted, a
+// new one can get its inode number, but hardly its size and the time of its
+// last change as well.
+func (e *sending) is(cur fs.FileInfo) bool {
+	return e.file != nil && os.SameFile(e.file, cur) &&
 		(e.open != nil || e.file.Size() == cur.Size() && e.file.ModTime().Equal(cur.ModTime()))
+}
+
+// at reports whether the file at rel is the one that was sent.
+func (e *sending) at(v *view, rel string) bool {
+	cur, err := v.root.Lstat(rel)
+	return err == nil && e.is(cur)
 }
 
 // there reports whether the file is still where it went.
@@ -248,7 +250,7 @@ func (s *Session) uploadEnds(h *WriteHandle, finished, removed bool) {
 		}
 	}
 	if h.inPlace && file != nil {
-		s.changed(h.v, h.rel, file, finished && (h.written.Load() > 0 || h.changed.Load()))
+		s.changed(h.v, h.ino, file, finished && (h.written.Load() > 0 || h.changed.Load()))
 	}
 	t := s.t
 	t.umu.Lock()
@@ -286,17 +288,17 @@ func (s *Session) uploadEnds(h *WriteHandle, finished, removed bool) {
 	}
 }
 
-// changed notes that the user has changed the file at rel, which file describes
-// now, or its times: it is still the one that was sent. whole is whether an
-// upload that went on with it ended well.
-func (s *Session) changed(v *view, rel string, file fs.FileInfo, whole bool) {
+// changed notes that the user has changed a file, or its times: it is still the
+// one that was sent, if it was before. whole is whether an upload that went on
+// with it ended well.
+func (s *Session) changed(v *view, before, after fs.FileInfo, whole bool) {
 	s.eachSent(func(k userKey, n *sent) {
 		if k.dir != v.m.dir {
 			return
 		}
 		for _, e := range n.list {
-			if e.final == rel && e.file != nil && os.SameFile(e.file, file) {
-				e.file, e.failed = file, e.failed && !whole
+			if e.is(before) {
+				e.file, e.failed = after, e.failed && !whole
 			}
 		}
 	})

@@ -203,8 +203,20 @@ func TestCleanUpAfterFailure(t *testing.T) {
 			}
 		}
 	}
+	sizeRefused := func(t *testing.T, s *Session) {
+		t.Helper()
+		h, err := s.OpenWrite("/x", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close(true) })
+		if err := h.truncate(9); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("truncate = %v", err)
+		}
+	}
 	for name, f := range map[string]failure{
 		"in place":                {ConflictRename, false, tooLarge(put, true), "x (1)", false},
+		"by its size, not closed": {ConflictRename, false, sizeRefused, "x (1)", false},
 		"in place, not closed":    {ConflictRename, false, tooLarge(put, false), "x (1)", false},
 		"atomic":                  {ConflictRename, true, tooLarge(put, true), "", false},
 		"atomic, not closed":      {ConflictRename, true, tooLarge(put, false), "", false},
@@ -268,6 +280,9 @@ func TestCleanUpAfterFailure(t *testing.T) {
 					if f.left == "" && !errors.Is(err, ErrAnotherFile) || f.left != "" && (err != nil || actual != "/"+f.left) {
 						t.Errorf("RemoveAt = %q, %v", actual, err)
 					}
+					if fi, err := s.Stat("/x"); f.left != "" && (err != nil || fi.Size() != int64(len(old))) {
+						t.Errorf("Stat after that = %v, %v", fi, err)
+					}
 					if actual, err := s.RemoveAt("/x"); !errors.Is(err, ErrAnotherFile) || !errors.Is(err, fs.ErrNotExist) {
 						t.Errorf("the second RemoveAt = %q, %v", actual, err)
 					}
@@ -285,12 +300,16 @@ func TestCleanUpAfterFailure(t *testing.T) {
 // A client that gives an upload up may remove it without closing it, though
 // nothing of it was refused, as rclone before 1.76 does. That goes for its own
 // connection only; and what it is sending under the very name comes before what
-// another connection failed to send there.
+// another connection failed to send there. An upload that it goes on with, and
+// has not sent anything to, is none that it gives up.
 func TestCleanUpWhileOpen(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		atomic, free bool // free: no older file has the name
-		other        step // what another connection does before
+		before       step // what another connection does before it
+		other        step // and after it
+		fl           OpenFlags
+		nothing      bool // is sent
 		byOther      bool // the other one removes
 		want         map[string]string
 		err          error
@@ -300,6 +319,25 @@ func TestCleanUpWhileOpen(t *testing.T) {
 		"by another connection":       {byOther: true, want: map[string]string{"x (1)": "sent"}},
 		"it has the name":             {free: true, want: map[string]string{}},
 		"it has the name, one failed": {free: true, other: breaksOff, want: map[string]string{"x (1)": "a piece"}},
+		"it has the name since another failed": {
+			before: func(t *testing.T, s *Session) {
+				t.Helper()
+				piece(t, s, "/x", "") // nothing is left of it
+				if err := s.views[0].root.Remove("x"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			byOther: true, want: map[string]string{"x": "sent"}, err: ErrAnotherFile,
+		},
+		"it goes on with what another sent": {
+			before: func(t *testing.T, s *Session) {
+				t.Helper()
+				if h, err := upload(t, s, "/x", put, "sent before"); err != nil || h.Path() != "/x (1)" {
+					t.Fatalf("upload = %v, %v", h, err)
+				}
+			},
+			fl: reput, nothing: true, want: map[string]string{"x (1)": "sent before"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -311,13 +349,21 @@ func TestCleanUpWhileOpen(t *testing.T) {
 			if !tt.free {
 				mustWrite(t, filepath.Join(dir, "x"), "older")
 			}
-			h, err := s.OpenWrite("/x", put)
+			if tt.before != nil {
+				tt.before(t, other)
+			}
+			if tt.fl == (OpenFlags{}) {
+				tt.fl = put
+			}
+			h, err := s.OpenWrite("/x", tt.fl)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = h.Close(true) })
-			if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
-				t.Fatal(err)
+			if !tt.nothing {
+				if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tt.other != nil {
 				tt.other(t, other)
@@ -331,6 +377,149 @@ func TestCleanUpWhileOpen(t *testing.T) {
 			wantFiles(t, dir, tt.want)
 		})
 	}
+}
+
+// An upload whose file the client removed while it was open has failed, also
+// when it is closed like a whole one: the next removal cleans up as well.
+func TestCleanUpTwiceWhileOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "x"), "older")
+	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+	h, err := s.OpenWrite("/x", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := s.RemoveAt("/x"); err != nil || actual != "/x (1)" {
+		t.Errorf("RemoveAt = %q, %v", actual, err)
+	}
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := s.RemoveAt("/x"); !errors.Is(err, ErrAnotherFile) {
+		t.Errorf("the second RemoveAt = %q, %v", actual, err)
+	}
+	wantFiles(t, dir, map[string]string{"x": "older"})
+}
+
+// What the client saw while the upload was running does not tell it what
+// becomes of it: when it removes the name after the failure, it cleans up.
+// What it saw after the failure does, also when the CLOSE comes last.
+func TestCleanUpSeenBefore(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		byOther bool // another connection of the user has listed the directory
+		refused bool // else the connection breaks
+		after   bool // the listing came after the refusal
+	}{
+		"listed, refused":            {false, true, false},
+		"listed by another, refused": {true, true, false},
+		"listed by another, broken":  {true, false, false},
+		"refused, listed":            {false, true, true},
+		"refused, listed by another": {true, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "x"), "older")
+			opts := DefaultMountOptions()
+			opts.MaxFileSize = 8
+			tbl := inbox(t, dir, opts)
+			s, other := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
+			h, err := s.OpenWrite("/x", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
+				t.Fatal(err)
+			}
+			sees := func() {
+				if tt.byOther {
+					listNames(t, other, "/")
+				} else {
+					listNames(t, s, "/")
+				}
+			}
+			if !tt.after {
+				sees()
+			}
+			if tt.refused {
+				if _, err := h.WriteAt([]byte(" and more"), 4); !errors.Is(err, ErrTooLarge) {
+					t.Fatalf("write = %v", err)
+				}
+			}
+			want, left := "/x (1)", map[string]string{"x": "older"}
+			if tt.after {
+				sees()
+				want, left = "", map[string]string{"x (1)": "sent"}
+			}
+			if err := h.Close(!tt.refused); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.refused {
+				s = other // the client goes on by it
+			}
+			if actual, err := s.RemoveAt("/x"); err != nil || actual != want {
+				t.Errorf("RemoveAt = %q, %v; want %q", actual, err, want)
+			}
+			wantFiles(t, dir, left)
+		})
+	}
+}
+
+// A client that has ignored a refusal cleans up once it is through with its
+// file, however long that took.
+func TestCleanUpLongAfterRefusal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "x"), "older")
+	opts := DefaultMountOptions()
+	opts.MaxFileSize = 8
+	s := as(t, inbox(t, dir, opts), "alice", "full")
+	h, err := s.OpenWrite("/x", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("more than 8 bytes"), 0); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("write = %v", err)
+	}
+	after(2*time.Minute)(t, s)
+	if err := h.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := s.RemoveAt("/x"); err != nil || actual != "/x (1)" {
+		t.Errorf("RemoveAt = %q, %v", actual, err)
+	}
+	wantFiles(t, dir, map[string]string{"x": "older"})
+}
+
+// A failure of an upload that goes on with an earlier one counts from then on.
+func TestCleanUpAfterSecondFailure(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "x"), "older")
+	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+	breaksOff(t, s)
+	after(50*time.Second)(t, s)
+	h, err := s.OpenWrite("/x", reput)
+	if err != nil || h.Path() != "/x (1)" {
+		t.Fatalf("%v, %v", h, err)
+	}
+	if _, err := h.WriteAt([]byte(" and more"), h.minOffset); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	after(100*time.Second)(t, s)
+	if actual, err := s.RemoveAt("/x"); err != nil || actual != "/x (1)" {
+		t.Errorf("RemoveAt = %q, %v", actual, err)
+	}
+	wantFiles(t, dir, map[string]string{"x": "older"})
 }
 
 // breaksOff has the connection of an upload to x break.
@@ -646,7 +835,7 @@ func TestMeantAfterFailedRename(t *testing.T) {
 // inode: the client does not get the older file instead, nor the other one.
 func TestMeantFileGone(t *testing.T) {
 	t.Parallel()
-	for _, another := range []string{"", "bob's", "a program's", "written over"} {
+	for _, another := range []string{"", "bob's", "made", "written over", "over"} {
 		dir := t.TempDir()
 		mustWrite(t, filepath.Join(dir, "x"), "older")
 		tbl := inbox(t, dir, DefaultMountOptions())
@@ -660,13 +849,16 @@ func TestMeantFileGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch another {
-		case "a program's": // in its place at once, with the same times
+		case "made": // by a program, in its place at once, as long and as old
 			tmp := filepath.Join(dir, "tmp")
 			mustWrite(t, tmp, another)
 			err = cmp.Or(os.Chtimes(tmp, fi.ModTime(), fi.ModTime()), os.Rename(tmp, sent))
-		case "written over": // which also keeps the inode
+		case "written over": // which keeps the inode
 			mustWrite(t, sent, another)
 			err = os.Chtimes(sent, fi.ModTime(), fi.ModTime())
+		case "over": // the same, by as many bytes
+			mustWrite(t, sent, another)
+			err = os.Chtimes(sent, fi.ModTime(), fi.ModTime().Add(time.Second))
 		default:
 			err = os.Remove(sent) // a program on the host
 		}
@@ -681,6 +873,12 @@ func TestMeantFileGone(t *testing.T) {
 		}
 		if another != "" {
 			want["x (1)"] = another
+		}
+		if another == "made" || another == "bob's" { // the client sets the times of its upload by the name
+			mtime := fi.ModTime().Add(-time.Hour)
+			if err := s.Setstat("/x", Attrs{Atime: mtime, Mtime: mtime, HasTimes: true}); err != nil {
+				t.Error(err)
+			}
 		}
 		if _, err := s.Move("/x", "/y", true); !errors.Is(err, ErrAnotherFile) || !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("rename: %v", err)
@@ -779,39 +977,86 @@ func TestMeantLatestOfAll(t *testing.T) {
 		}
 	}
 	atomic := func(o *MountOptions) { o.AtomicUploads = true }
+	begins := func(t *testing.T, s *Session) { // an upload that ends after others
+		t.Helper()
+		killed(t, s, "/x", "began first")
+	}
+	ends := func(t *testing.T, s *Session) {
+		t.Helper()
+		for _, hs := range s.writers {
+			if err := hs[0].Close(false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	goesOnAt := func(name, data string) step { // with an upload that broke off, by its own name
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			h, err := s.OpenWrite(name, reput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte(data), h.minOffset); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Close(false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for name, tt := range map[string]struct {
 		opts   func(*MountOptions)
 		steps  []on
 		remove bool // else rename to y
 		by     int
 		want   map[string]string // "x" is "older" at first
+		err    error
 	}{
 		"sent again after a piece, removed": {
-			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c1,
+			nil,
+			[]on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}},
+			true, c1,
 			map[string]string{"x (1)": "a piece"},
+			nil,
 		},
 		"sent again after a piece, removed by a third": {
-			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c2,
+			nil,
+			[]on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}},
+			true, c2,
 			map[string]string{"x (1)": "a piece"},
+			nil,
 		},
 		"sent again after nothing was left, removed": {
-			atomic, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c1,
+			atomic,
+			[]on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}},
+			true, c1,
 			map[string]string{},
+			nil,
 		},
 		"sent again after a failure, renamed by the first": {
-			nil, []on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}}, false, c0,
+			nil,
+			[]on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}},
+			false, c0,
 			map[string]string{"x (1)": "", "y": "again"},
+			nil,
 		},
 		"sent again after nothing was left, renamed by the first": {
-			atomic, []on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}}, false, c0,
+			atomic,
+			[]on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}},
+			false, c0,
 			map[string]string{"y": "again"},
+			nil,
 		},
 		"sent again after both were taken": {
-			nil, []on{{c0, sends("first")}, {c0, gone("x", "x (1)")}, {c1, sends("again")}}, false, c0,
+			nil,
+			[]on{{c0, sends("first")}, {c0, gone("x", "x (1)")}, {c1, sends("again")}},
+			false, c0,
 			map[string]string{"y": "again"},
+			nil,
 		},
 		"moved there after a piece, removed": {
-			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, func(t *testing.T, s *Session) {
+			nil,
+			[]on{{c0, breaksOff}, {c0, gone("x")}, {c1, func(t *testing.T, s *Session) {
 				t.Helper()
 				if _, err := upload(t, s, "/t", put, "again"); err != nil {
 					t.Fatal(err)
@@ -819,41 +1064,93 @@ func TestMeantLatestOfAll(t *testing.T) {
 				if _, err := s.Move("/t", "/x", false); err != nil {
 					t.Fatal(err)
 				}
-			}}}, true, c1, map[string]string{"x (1)": "a piece"},
+			}}},
+			true, c1,
+			map[string]string{"x (1)": "a piece"},
+			nil,
 		},
 		"the older one went elsewhere, the newer broke off": {
-			nil, []on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, breaksOff}}, false, c2,
+			nil,
+			[]on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, breaksOff}},
+			false, c2,
 			map[string]string{"x (1)": "monday's", "y": "a piece"},
+			nil,
 		},
 		"the older one went elsewhere, the newer runs": {
-			nil, []on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, running}}, false, c2,
+			nil,
+			[]on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, running}},
+			false, c2,
 			map[string]string{"x (1)": "monday's", "y": "on its way"},
+			nil,
 		},
 		"it broke off again after a whole one": {
-			nil, []on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, breaksOff}}, false, c1,
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, breaksOff}},
+			false, c1,
 			map[string]string{"x": "a piece", "x (2)": "a piece", "y": "whole"},
+			nil,
 		},
 		"it is being sent again after a whole one": {
-			nil, []on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, running}}, false, c1,
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, running}},
+			false, c1,
 			map[string]string{"x": "a piece", "x (2)": "on its way", "y": "whole"},
+			nil,
+		},
+		"it ended last, though it began first": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c0, begins}, {c1, sends("whole")}, {c0, ends}},
+			false, c2,
+			map[string]string{"x": "a piece", "x (2)": "whole", "y": "began first"},
+			nil,
+		},
+		"a second one of its session began later": {
+			nil,
+			[]on{{c0, begins}, {c0, sends("whole")}, {c0, ends}},
+			false, c0,
+			map[string]string{"x": "older", "x (2)": "whole", "y": "began first"},
+			nil,
+		},
+		"a piece completed by its own name": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c1, breaksOff}, {c2, goesOnAt("/x (1)", ", and the rest")}},
+			false, c2,
+			map[string]string{"x": "a piece", "y": "a piece, and the rest"},
+			nil,
+		},
+		"a piece, opened by its own name, nothing sent": {
+			nil,
+			[]on{{c0, breaksOff}, {c1, goesOnAt("/x (1)", "")}},
+			true, c0,
+			map[string]string{"x": "older"},
+			nil,
 		},
 		"another failed, removed by one that sent before": {
-			nil, []on{{c0, sends("whole")}, {c1, failsMidway}}, true, c0,
+			nil,
+			[]on{{c0, sends("whole")}, {c1, failsMidway}},
+			true, c0,
 			map[string]string{"x": "older", "x (1)": "whole"},
+			nil,
 		},
 		"a program gave it the name": {
-			nil, []on{{c0, sends("sent")}, {c0, moves("x (1)", "x")}}, false, c0,
+			nil,
+			[]on{{c0, sends("sent")}, {c0, moves("x (1)", "x")}},
+			false, c0,
 			map[string]string{"y": "sent"},
+			nil,
 		},
 		"the older one could not be read": {
-			nil, []on{{c0, sends("sent")}, {c0, moves("x", "z")}, {c0, func(t *testing.T, s *Session) {
+			nil,
+			[]on{{c0, sends("sent")}, {c0, moves("x", "z")}, {c0, func(t *testing.T, s *Session) {
 				t.Helper()
 				if f, err := s.OpenRead("/x"); err == nil {
 					f.Close()
 					t.Fatal("it was read")
 				}
-			}}, {c0, moves("z", "x")}}, false, c0,
+			}}, {c0, moves("z", "x")}},
+			false, c0,
 			map[string]string{"x": "older", "y": "sent"},
+			nil,
 		},
 		"continued on another connection": {
 			func(o *MountOptions) { o.Resume = ResumeAppendOnly },
@@ -869,7 +1166,166 @@ func TestMeantLatestOfAll(t *testing.T) {
 				if err := h.Close(false); err != nil {
 					t.Fatal(err)
 				}
-			}}}, false, c0, map[string]string{"x": "older", "y": "sent, more"},
+			}}},
+			false, c0,
+			map[string]string{"x": "older", "y": "sent, more"},
+			nil,
+		},
+		"it failed two minutes ago": {
+			nil,
+			[]on{{c0, failsMidway}, {c0, after(2 * time.Minute)}},
+			false, c0,
+			map[string]string{"x (1)": "", "y": "older"},
+			nil,
+		},
+		"another sent its own since": {
+			nil,
+			[]on{{c0, sends("mine")}, {c1, sends("another's")}},
+			false, c0,
+			map[string]string{"x": "older", "x (2)": "another's", "y": "mine"},
+			nil,
+		},
+		"a piece, and the whole one still runs and was listed": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c0, begins}, {c0, lists("/")}},
+			false, c0,
+			map[string]string{"x": "a piece", "y": "began first"},
+			nil,
+		},
+		"it failed, another sent its own, and it had nothing left to send": {
+			nil,
+			[]on{{c0, failsMidway}, {c1, sends("another's")}, {c0, goesOn}},
+			true, c0,
+			map[string]string{"x": "older", "x (2)": "another's"},
+			nil,
+		},
+		"a piece, and one that began meanwhile still runs, listed": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				h := killed(t, s, "/x", "a piece")
+				begins(t, s)
+				if err := h.Close(true); err != nil {
+					t.Fatal(err)
+				}
+			}}, {c0, lists("/")}},
+			false, c0,
+			map[string]string{"x": "a piece", "y": "began first"},
+			nil,
+		},
+		"another sent it again after a failure, removed": {
+			nil,
+			[]on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}},
+			true, c0,
+			map[string]string{"x (1)": ""},
+			nil,
+		},
+		"another that began before the failure got the name, removed": {
+			nil,
+			[]on{{c0, gone("x")}, {c1, begins}, {c0, failsMidway}, {c1, ends}},
+			true, c0,
+			map[string]string{"x": "began first"},
+			nil,
+		},
+		"another got the name while it runs, removed": {
+			nil,
+			[]on{{c0, begins}, {c0, gone("x")}, {c1, sends("whole")}},
+			true, c0,
+			map[string]string{"x": "whole"},
+			nil,
+		},
+		"one failed, another runs elsewhere, removed by a third": {
+			nil,
+			[]on{{c0, failsMidway}, {c1, begins}},
+			true, c2,
+			map[string]string{"x": "older", "x (2)": "began first"},
+			nil,
+		},
+		"one failed, another runs under the name, removed by a third": {
+			nil,
+			[]on{{c0, failsMidway}, {c0, gone("x")}, {c1, begins}},
+			true, c2,
+			map[string]string{"x (1)": ""},
+			nil,
+		},
+		"listed before it had a name": {
+			atomic,
+			[]on{{c0, begins}, {c0, lists("/")}, {c1, lists("/")}, {c0, ends}},
+			false, c0,
+			map[string]string{"x": "older", "y": "began first"},
+			nil,
+		},
+		"the older one read before it had a name": {
+			atomic,
+			[]on{{c0, begins}, {c0, reads("/x")}, {c0, ends}},
+			false, c0,
+			map[string]string{"x": "older", "y": "began first"},
+			nil,
+		},
+		"the older one read by another": {
+			nil,
+			[]on{{c0, sends("sent")}, {c1, reads("/x")}},
+			false, c0,
+			map[string]string{"x": "older", "y": "sent"},
+			nil,
+		},
+		"a piece, and the whole one is gone": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c1, sends("whole")}, {c1, gone("x (1)")}},
+			false, c2,
+			map[string]string{"y": "a piece"},
+			nil,
+		},
+		"a piece, and a try to go on with it": {
+			func(o *MountOptions) { o.StatRedirect, o.Resume = false, ResumeAppendOnly }, // else it goes on with the whole one
+			[]on{{c0, gone("x")}, {c0, breaksOff}, {c1, sends("whole")}, {c2, func(t *testing.T, s *Session) {
+				t.Helper()
+				h, err := s.OpenWrite("/x", reput)
+				if err != nil || h.Path() != "/x" {
+					t.Fatalf("%v, %v", h, err)
+				}
+				if err := h.Close(true); err != nil {
+					t.Fatal(err)
+				}
+			}}},
+			false, c0,
+			map[string]string{"x": "a piece", "y": "whole"},
+			nil,
+		},
+		"nothing was left, and a program took the name": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				piece(t, s, "/x", "")
+			}}, {c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				if err := s.views[0].root.WriteFile("x", []byte("a program's"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}}},
+			true, c1,
+			map[string]string{"x": "a program's"},
+			ErrAnotherFile,
+		},
+		"it was refused to go on with what is gone, not closed": {
+			atomic,
+			[]on{{c0, gone("x")}, {c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				h, err := s.OpenWrite("/x", reput)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = h.Close(true) })
+				if err := s.views[0].root.WriteFile("x", []byte("a program's"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.WriteAt([]byte("the rest"), 6); !errors.Is(err, ErrPastEnd) {
+					t.Fatalf("write = %v", err)
+				}
+			}}},
+			false, c0,
+			map[string]string{"y": "a program's"},
+			nil,
 		},
 		"another broke off before it sent more": {
 			func(o *MountOptions) { o.Resume = ResumeAppendOnly },
@@ -882,7 +1338,10 @@ func TestMeantLatestOfAll(t *testing.T) {
 				if err := h.Close(true); err != nil {
 					t.Fatal(err)
 				}
-			}}}, true, c1, map[string]string{"x (1)": "sent"},
+			}}},
+			true, c1,
+			map[string]string{"x (1)": "sent"},
+			nil,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -904,8 +1363,8 @@ func TestMeantLatestOfAll(t *testing.T) {
 			} else {
 				_, err = conn[tt.by].Move("/x", "/y", false)
 			}
-			if err != nil {
-				t.Error(err)
+			if !errors.Is(err, tt.err) {
+				t.Errorf("%v, want %v", err, tt.err)
 			}
 			wantFiles(t, dir, tt.want)
 		})
@@ -913,59 +1372,131 @@ func TestMeantLatestOfAll(t *testing.T) {
 }
 
 // An atomic upload that gets its name is what the client is told of from then
-// on, though an earlier one went elsewhere.
+// on, though one that ended before went elsewhere, whichever began first.
 func TestAtomicGotTheName(t *testing.T) {
 	t.Parallel()
-	opts := DefaultMountOptions()
-	opts.AtomicUploads = true
-	dir := t.TempDir()
-	mustWrite(t, filepath.Join(dir, "x"), "older")
-	s := as(t, inbox(t, dir, opts), "alice", "full")
-	if h, err := upload(t, s, "/x", put, "first"); err != nil || h.Path() != "/x (1)" {
-		t.Fatalf("upload = %v, %v", h, err)
+	for name, meanwhile := range map[string]bool{"before it": false, "meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			opts := DefaultMountOptions()
+			opts.AtomicUploads = true
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "x"), "older")
+			s := as(t, inbox(t, dir, opts), "alice", "full")
+			var h *WriteHandle
+			begins := func() {
+				var err error
+				if h, err = s.OpenWrite("/x", put); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.WriteAt([]byte("the second"), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if meanwhile {
+				begins()
+			}
+			if h, err := upload(t, s, "/x", put, "first"); err != nil || h.Path() != "/x (1)" {
+				t.Fatalf("upload = %v, %v", h, err)
+			}
+			if err := os.Remove(filepath.Join(dir, "x")); err != nil { // another program
+				t.Fatal(err)
+			}
+			if !meanwhile {
+				begins()
+			}
+			if err := h.Close(false); err != nil || h.Path() != "/x" {
+				t.Fatalf("Close = %v, at %s", err, h.Path())
+			}
+			if fi, err := s.Stat("/x"); err != nil || fi.Size() != int64(len("the second")) {
+				t.Errorf("Stat = %v, %v", fi, err)
+			}
+			if m, err := s.Move("/x", "/y", false); err != nil || m.Actual != "" {
+				t.Errorf("Move = %+v, %v", m, err)
+			}
+			wantFiles(t, dir, map[string]string{"x (1)": "first", "y": "the second"})
+		})
 	}
-	if err := os.Remove(filepath.Join(dir, "x")); err != nil { // another program
-		t.Fatal(err)
-	}
-	if h, err := upload(t, s, "/x", put, "the second"); err != nil || h.Path() != "/x" {
-		t.Fatalf("upload = %v, %v", h, err)
-	}
-	if fi, err := s.Stat("/x"); err != nil || fi.Size() != int64(len("the second")) {
-		t.Errorf("Stat = %v, %v", fi, err)
-	}
-	if m, err := s.Move("/x", "/y", false); err != nil || m.Actual != "" {
-		t.Errorf("Move = %+v, %v", m, err)
-	}
-	wantFiles(t, dir, map[string]string{"x (1)": "first", "y": "the second"})
 }
 
-// Once a directory has another name, the names in it mean the files that are
-// there now, and those of the directory that has its old name.
+// Once the client has given a directory another name, the names in it mean the
+// files that are there now, and those of the directory that has its old name,
+// also when another program has moved one of the two.
 func TestMeantAfterDirectoryMoved(t *testing.T) {
 	t.Parallel()
+	for name, byProgram := range map[string]string{"both": "", "the old one": "new", "the new one": "live"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "live", "x"), "older")
+			mustWrite(t, filepath.Join(dir, "live2", "x"), "older") // stays
+			mustWrite(t, filepath.Join(dir, "new", "x"), "new")
+			s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+			for _, name := range []string{"/live/x", "/live2/x", "/new/x"} {
+				if h, err := upload(t, s, name, put, "sent"); err != nil || h.Path() != name+" (1)" {
+					t.Fatalf("upload = %v, %v", h, err)
+				}
+			}
+			for _, r := range [][2]string{{"live", "old"}, {"new", "live"}} {
+				var err error
+				if r[0] == byProgram {
+					err = s.views[0].root.Rename(r[0], r[1])
+				} else {
+					_, err = s.Move("/"+r[0], "/"+r[1], false)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fi, err := s.Stat("/live/x"); err != nil || fi.Size() != int64(len("new")) {
+				t.Errorf("Stat = %v, %v", fi, err)
+			}
+			for _, name := range []string{"/live/x", "/old/x"} {
+				if m, err := s.Move(name, name+"2", false); err != nil || m.Actual != "" {
+					t.Errorf("Move of %s = %+v, %v", name, m, err)
+				}
+			}
+			if m, err := s.Move("/live2/x", "/live2/x2", false); err != nil || m.Actual != "/live2/x (1)" {
+				t.Errorf("Move in the directory that stayed = %+v, %v", m, err)
+			}
+			wantFiles(t, dir, map[string]string{
+				"live/x2": "new", "live/x (1)": "sent", "live2/x": "older", "live2/x2": "sent",
+				"old/x2": "older", "old/x (1)": "sent",
+			})
+		})
+	}
+}
+
+// A client that moves the older file out of the way while its upload to a
+// temporary file is under way still means the upload afterwards.
+func TestMovedTheOlderMeanwhile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
-	mustWrite(t, filepath.Join(dir, "live", "x"), "older")
-	mustWrite(t, filepath.Join(dir, "new", "x"), "new")
-	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
-	for _, name := range []string{"/live/x", "/new/x"} {
-		if h, err := upload(t, s, name, put, "sent"); err != nil || h.Path() != name+" (1)" {
-			t.Fatalf("upload = %v, %v", h, err)
-		}
+	mustWrite(t, filepath.Join(dir, "x"), "older")
+	opts := DefaultMountOptions()
+	opts.AtomicUploads = true
+	tbl := inbox(t, dir, opts)
+	s := as(t, tbl, "alice", "full")
+	h, err := s.OpenWrite("/x", put)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, r := range [][2]string{{"/live", "/old"}, {"/new", "/live"}} {
-		if _, err := s.Move(r[0], r[1], false); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
+		t.Fatal(err)
 	}
-	if fi, err := s.Stat("/live/x"); err != nil || fi.Size() != int64(len("new")) {
-		t.Errorf("Stat = %v, %v", fi, err)
+	if m, err := s.Move("/x", "/y", false); err != nil || m.Actual != "" {
+		t.Errorf("Move of the older one = %+v, %v", m, err)
 	}
-	for _, name := range []string{"/live/x", "/old/x"} {
-		if m, err := s.Move(name, name+"2", false); err != nil || m.Actual != "" {
-			t.Errorf("Move of %s = %+v, %v", name, m, err)
-		}
+	if h, err := upload(t, as(t, tbl, "bob", "upload"), "/x", put, "bob's"); err != nil || h.Path() != "/x" {
+		t.Fatalf("upload = %v, %v", h, err)
 	}
-	wantFiles(t, dir, map[string]string{"live/x2": "new", "live/x (1)": "sent", "old/x2": "older", "old/x (1)": "sent"})
+	if err := h.Close(false); err != nil || h.Path() != "/x (1)" {
+		t.Fatalf("Close = %v, at %s", err, h.Path())
+	}
+	if m, err := s.Move("/x", "/z", false); err != nil || m.Actual != "/x (1)" {
+		t.Errorf("Move of the upload = %+v, %v", m, err)
+	}
+	wantFiles(t, dir, map[string]string{"x": "bob's", "y": "older", "z": "sent"})
 }
 
 // Another connection of the user moves the upload by its own name. The name

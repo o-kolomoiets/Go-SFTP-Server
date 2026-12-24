@@ -341,9 +341,10 @@ Back up, with owners and modes:
 | `/etc/systemd/system/gosftpd.service.d/`, `/etc/tmpfiles.d/gosftpd*.conf`, `/etc/logrotate.d/` | Your drop-ins, tmpfiles overrides and logrotate file. |
 | Exec hook programs | The scripts your `[[hooks]]` run, such as `/usr/local/bin/archive-upload`. |
 
-Bans, the stat redirects of `on_conflict = "rename"` and the record of what
-each user uploaded in the last hour live in memory; a restart clears them, and
-no backup holds them.
+Bans, the stat redirects of `on_conflict = "rename"`, the record of what
+each user uploaded in the last hour, and what a [temporary
+name](configuration.md#temporary-names) stands for live in memory; a restart
+clears them, and no backup holds them.
 
 To restore, stop gosftpd, restore the files, then check them as the
 service user before you start it:

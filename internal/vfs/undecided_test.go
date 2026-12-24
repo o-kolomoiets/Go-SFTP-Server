@@ -28,7 +28,7 @@ func contents(t *testing.T, dir string) map[string]string {
 		if strings.HasPrefix(rel, ".versions") {
 			rel = ".versions/…" // named after the time
 		}
-		files[rel] = readFile(t, p)
+		files[filepath.ToSlash(rel)] = readFile(t, p)
 		return err
 	})
 	if err != nil {

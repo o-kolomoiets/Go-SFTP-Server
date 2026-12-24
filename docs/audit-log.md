@@ -85,7 +85,9 @@ not the one that has the name `path`. The client had uploaded to `path`, the
 name was taken, the upload went to `actual_path`, and the client meant what it
 had sent ([Temporary names](configuration.md#temporary-names); for
 `fs.setstat` the [stat redirect](configuration.md#upload-conflicts)). The file
-at `path` was not touched.
+at `path` was not touched. An `fs.setstat` for an upload that is being written
+to a temporary file has no `actual_path`, since that file has no name yet: it
+does not touch a file at `path` either.
 
 `result` is `ok`, `denied`, `error` or `aborted` (the connection ended during
 the transfer; an empty file the upload created is removed). An upload with a

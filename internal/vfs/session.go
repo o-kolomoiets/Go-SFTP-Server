@@ -595,6 +595,10 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	if !v.perm.Has(PermSetstat) && !own {
 		return Changed{}, ErrDenied
 	}
+	before, err := v.root.Lstat(rel)
+	if err != nil {
+		return Changed{}, osError(err)
+	}
 	if err := v.root.Chtimes(rel, a.Atime, a.Mtime); err != nil {
 		return Changed{}, osError(err)
 	}
@@ -606,7 +610,7 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	}
 	fi, err := v.root.Lstat(rel)
 	if err == nil {
-		s.changed(v, rel, fi, false)
+		s.changed(v, before, fi, false)
 	}
 	if rel == named {
 		c.Where = Where{Mount: v.name(), HostPath: v.hostPath(rel), Info: fi}

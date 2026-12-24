@@ -355,25 +355,30 @@ example to `report.pdf (1).filepart`, and SFTP cannot tell the client.
 gosftpd remembers it instead:
 
 - **A RENAME moves the file that the client sent**, not the older one, as long
-  as the connection lasts. When the client has listed the directory since, or
+  as its session lasts. When the client has listed the directory since, or
   downloaded the older file, it may know both: then the file that it names is
-  moved.
-- **A piece never gets the final name when there is a whole file.** If the
+  moved. A listing on another connection of the same user counts from a minute
+  after the upload on, so a script that sends many files and renames them all
+  at the end should have an account of its own, or remove old files first.
+- **A piece does not get the final name when there is a whole file.** If the
   file that has the name is known not to be whole, because its upload broke
   off, was refused or still runs, a RENAME moves the whole file that the user
   has sent to the name since, also after a listing and also when it was sent on
-  another connection, within the last hour.
+  another connection, within the last hour. To get a piece out of the way,
+  delete it: moving it moves the whole file.
 - **A REMOVE removes the file that has the name**, so `rm report.pdf` after a
   `put` that went to `report (1).pdf` removes `report.pdf`. Only a client that
   cleans up after a failure means something else: for a minute after an upload
-  failed that had gone elsewhere, or that was refused, a REMOVE of the name
-  removes what is left of that upload, or fails with "no such file". A listing
-  ends this, too.
+  that went elsewhere has failed, a REMOVE of the name removes what is left of
+  that upload. A listing ends this, and so does an upload that gets the name.
+- If what the client means is gone, both fail, and the older file stays: "what
+  was sent to this name is gone; the file that has it now is another one".
 
 The audit log names the file in `actual_path`. The older file stays as it is:
-delete a leftover `NAME.filepart` when nobody needs it any more. [ADR
-0017](adr/0017-what-a-client-means.md) has the reasons, and what gosftpd cannot
-know.
+delete a leftover `NAME.filepart` when nobody needs it any more. gosftpd
+remembers this for the last 4096 names of each user, and forgets it when it is
+restarted. [ADR 0017](adr/0017-what-a-client-means.md) has the reasons, and what
+gosftpd cannot know.
 
 ### Resuming uploads
 
@@ -394,7 +399,8 @@ the beginning of the file it is an upload like any other (OpenSSH `scp`),
 further on it continues the file (WinSCP, programs with JSch), and then it has
 to begin at the end of it. Otherwise it is refused: "existing data is
 immutable", or "the file ends before the place where this upload goes on;
-resume it again".
+resume it again". The same goes for a client that goes on with a file which is
+gone since it asked for the size.
 
 A file that a client opens for reading *and* writing can only be written
 (sshfs does so when a program updates a file): reading from it fails, and
@@ -418,6 +424,12 @@ With `own`, the default, a file is a user's own unfinished upload when
 - or they uploaded it within the last hour, nobody has changed it since and
   gosftpd was not restarted: a client that cancels an upload closes the file
   like one that has sent all of it, and a server cannot tell them apart.
+
+A connection that breaks after the last byte and before the client closes the
+file leaves a whole file that counts as unfinished. That does no harm, and
+ends as described above. Under `on_conflict = "reject"` its user cannot send
+the file again under that name, but can continue it, with nothing left to
+send, or rename it.
 
 Neither counts once the user has uploaded to the name again and that upload
 went to another file (a copy, or a temporary file under `version`): the end
@@ -466,9 +478,11 @@ write fails, up to 20 MiB behind the first missing byte may be cut. Let such
 a program start over after a full disk.
 
 `append-only` is for users who add to the end of a file day after day, such
-as a log. Do not use it with FileZilla: when it has reconnected, it continues
-whatever file has the name, also one that was there before, and the end of the
-new file would land behind the old one. With `own` that is refused.
+as a log. Do not use it with clients that continue a broken upload, such as
+FileZilla, WinSCP and programs with JSch: when they have reconnected, they
+continue whatever file has the name, also one that was there before (WinSCP
+and JSch once a minute has passed), and the end of the new file lands behind
+the old one. With `own` that is refused.
 
 ### Atomic uploads
 

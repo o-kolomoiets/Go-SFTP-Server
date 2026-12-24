@@ -81,6 +81,10 @@ No hook fires for a rename that is not marked:
   An unfinished upload that its user continues later counts as uploaded
   then;
 - another user renames the file;
+- the connection broke after the last byte and before the client closed the
+  file. The client that comes back finds nothing left to send and renames the
+  file, and gosftpd cannot tell that it is whole. No other event fires a hook
+  for it either, so sweep the directory now and then if no file may be missed;
 - an upload to the same name started again in between (a retry gives up
   what is there). When the new upload ends, the rename that follows moves
   that one and is marked, also where the conflict policy gave it another
