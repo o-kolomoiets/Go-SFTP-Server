@@ -124,7 +124,7 @@ unavailable.
 - A resumed upload can only append: the bytes the file had stay as they
   were, except under the policy `overwrite` for a user with the `overwrite`
   permission, who may write anywhere in it.
-- Users can resume only their own unfinished uploads
+- Other users can resume only their own unfinished uploads
   ([`resume = "own"`](configuration.md#resuming-uploads)), not append to
   somebody else's file. With `resume = "append-only"`, whoever may upload
   to a mount can append to every file in it, under every policy.
@@ -135,11 +135,12 @@ unavailable.
   file and takes its name only when the client closes it; an aborted one
   leaves nothing.
 - `max_file_size` (no limit unless you set it) bounds every write by its end
-  offset, so sparse writes far past the end are refused; `min_free_space` (1 GiB by default) refuses to
-  open files for writing on a nearly full filesystem, and refuses further
-  writes of the uploads open there once it is (checked after each MiB the
-  uploads on a filesystem write, at once for a write that grows a file by a
-  MiB or more, then before every write while it is low).
+  offset, so sparse writes far past the end are refused.
+- `min_free_space` (1 GiB by default) refuses to open files for writing on a
+  nearly full filesystem, and refuses further writes of the uploads open
+  there once it is (checked after each MiB the uploads on a filesystem write,
+  at once for a write that grows a file by a MiB or more, then before every
+  write while it is low).
 
 ## Limits of the protection
 

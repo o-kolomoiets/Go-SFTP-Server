@@ -591,12 +591,11 @@ let such a disk hold up the rest:
   waits until what they were doing has ended: a slow disk may still be
   storing an upload that has arrived. It does so for a minute at most, and
   not that long when a disk does not answer, unless another one is still
-  storing uploads. The
-  connections that are left then have no `session.end` or `fs.upload` event,
-  and the log says "closed connections wait for a disk that does not answer;
-  stopping without them". The process ends all the same, unless the kernel
-  does not let it: a call in an uninterruptible wait (state `D` in `ps`)
-  keeps it, also after SIGKILL, until the disk answers.
+  storing uploads. The connections that are left then have no `session.end`
+  or `fs.upload` event, and the log says "closed connections wait for a disk
+  that does not answer; stopping without them". The process ends all the
+  same, unless the kernel does not let it: a call in an uninterruptible wait
+  (state `D` in `ps`) keeps it, also after SIGKILL, until the disk answers.
 - **A start** and `config validate --check-fs` wait 30 seconds, then fail
   with "mounts.NAME.path: PATH does not answer: its disk hangs, or the
   server that has it is gone" and exit status 2. To start without the
