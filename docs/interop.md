@@ -116,6 +116,11 @@ how it does this:
   for a finished upload: `NAME.filepart` stays, with `result = "ok"` in the
   audit log.
 
+If gosftpd or its host crashed during an upload, WinSCP may say "Cannot close
+remote file" when it goes on, and shows gosftpd's reason: "the end of this
+unfinished upload was damaged and is cut off now; resume it again". Start the
+upload once more: it sends what is missing.
+
 To have gosftpd's conflict policy decide about large files, too, turn the
 temporary name off: Preferences → Transfer → Endurance → "Enable transfer
 resume/transfer to temporary filename for:" → **Disable**, in scripts `put
