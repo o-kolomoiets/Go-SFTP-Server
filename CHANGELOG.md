@@ -296,6 +296,9 @@ Most of these were found by the check against the security checklist
 - An upload of a new file was refused with "file is busy" now and then
   although nobody else wrote to that file: another upload had just removed
   one, and the file system had given its inode number to the new file.
+- With `on_conflict = "overwrite"`, two uploads that created the same file at
+  the same moment could both succeed and leave a mix of the two. Now one of
+  them fails with "file is busy".
 - With `atomic_uploads`, an exclusive create (`O_EXCL`) whose name another
   client took while it was written went through the conflict policy at close:
   it replaced that file under `overwrite`, or landed under another name. It

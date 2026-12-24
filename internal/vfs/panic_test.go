@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // What a panic must not leave behind (ADR 0016): a file that stays busy, or a
@@ -48,6 +49,7 @@ func TestClosePanics(t *testing.T) {
 		"in place, broken off": {false, true, file},
 		"atomic":               {true, false, file},
 		"at once":              {false, false, func(h *WriteHandle) { h.v = new(view) }},
+		"atomic, at once":      {true, false, func(h *WriteHandle) { h.v = new(view) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -78,7 +80,8 @@ func TestClosePanics(t *testing.T) {
 // The end of a session closes the uploads that a panic left open.
 func TestSessionClosesUploads(t *testing.T) {
 	t.Parallel()
-	tbl := inbox(t, t.TempDir(), DefaultMountOptions())
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
 	s, other := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
 	h, err := s.OpenWrite("a.bin", put)
 	if err != nil {
@@ -88,11 +91,17 @@ func TestSessionClosesUploads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.WriteAt([]byte("piece"), 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if !isClosed(h.f) {
 		t.Error("the upload's file is still open")
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || other.arrived(h.v, h.rel, fi) {
+		t.Errorf("the upload counts as complete: %v", err)
 	}
 	if err := still.Close(false); err != nil {
 		t.Errorf("the upload of another session: %v", err)
@@ -123,16 +132,17 @@ func TestLargeGrowthPanics(t *testing.T) {
 
 // The inode number of a file that is gone can be that of the next new one,
 // which is not busy although the end of the upload to the old one is not over
-// yet. A file that was there before is.
+// yet, and does not become that upload's. A file that was there before is
+// busy.
 func TestNewFileIsNotBusy(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+	tbl := inbox(t, dir, DefaultMountOptions())
+	s, bob := as(t, tbl, "alice", "full"), as(t, tbl, "bob", "full")
 	ending, err := s.OpenWrite("a.bin", put)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ending.Close(false)
 	open := func() *os.File {
 		f, err := os.OpenFile(filepath.Join(dir, "a.bin"), os.O_WRONLY, 0)
 		if err != nil {
@@ -143,13 +153,56 @@ func TestNewFileIsNotBusy(t *testing.T) {
 	if _, err := s.reservedHandle(ending.v, "a.bin", open(), ConflictNone); !errors.Is(err, ErrBusy) {
 		t.Errorf("a new file with the number of one that is being written: %v, want ErrBusy", err)
 	}
-	ending.closed.Store(true)
-	if _, _, err := s.resumed(ending.v, &WriteHandle{rel: "a.bin", f: open()}, true); !errors.Is(err, ErrBusy) {
-		t.Errorf("a file whose upload is ending: %v, want ErrBusy", err)
+
+	ended := make(chan error, 1)
+	func() {
+		tbl.umu.Lock() // which the end needs once the file is closed
+		defer tbl.umu.Unlock()
+		go func() { ended <- ending.Close(false) }()
+		for start := time.Now(); !ending.closed.Load(); time.Sleep(time.Millisecond) {
+			if time.Since(start) > 20*time.Second {
+				t.Fatal("the end of the upload does not say that it closes the file")
+			}
+		}
+		if _, _, err := s.resumed(ending.v, &WriteHandle{rel: "a.bin", f: open()}, true); !errors.Is(err, ErrBusy) {
+			t.Errorf("a file whose upload is ending: %v, want ErrBusy", err)
+		}
+		h, err := bob.reservedHandle(bob.views[0], "a.bin", open(), ConflictNone)
+		if err != nil {
+			t.Fatalf("a new file with the number of one that is gone: %v", err)
+		}
+		defer h.giveBack()
+		if s.uploading(ending.v, h.ino) {
+			t.Error("the new file counts as the one that alice has open")
+		}
+	}()
+	if err := <-ended; err != nil {
+		t.Error(err)
 	}
-	h, err := s.reservedHandle(ending.v, "a.bin", open(), ConflictNone)
+	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || s.arrived(ending.v, "a.bin", fi) {
+		t.Errorf("the new file counts as the one that alice uploaded: %v", err)
+	}
+}
+
+// Until the upload that made a file has claimed it, another one can open it,
+// write it and be done. The first would write over that.
+func TestNewFileIsWritten(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opts := DefaultMountOptions()
+	opts.OnConflict = ConflictOverwrite
+	tbl := inbox(t, dir, opts)
+	s := as(t, tbl, "alice", "full")
+	f, err := os.OpenFile(filepath.Join(dir, "a.bin"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		t.Fatalf("a new file with the number of one that is gone: %v", err)
+		t.Fatal(err)
 	}
-	h.giveBack()
+	piece(t, as(t, tbl, "bob", "full"), "a.bin", "piece")
+	if _, err := s.reservedHandle(s.views[0], "a.bin", f, ConflictNone); !errors.Is(err, ErrBusy) {
+		t.Errorf("a file that another upload wrote meanwhile: %v, want ErrBusy", err)
+	}
+	if !isClosed(f) {
+		t.Error("the file is still open")
+	}
+	isFree(t, tbl)
 }

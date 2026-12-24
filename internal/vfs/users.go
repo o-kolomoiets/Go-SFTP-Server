@@ -132,6 +132,9 @@ func (s *Session) record(v *view, rel string, e ownEntry, h *WriteHandle) {
 	}
 	e.until = now.Add(OwnTTL)
 	if h != nil {
+		if h.gone.Load() {
+			return // e is about the new file
+		}
 		// Asked for under the lock: passOver tells the upload before it
 		// looks for the entry.
 		e.passed = h.passed.Load()
@@ -165,13 +168,13 @@ func (s *Session) entry(v *view, rel string) (e ownEntry, ok bool) {
 
 // uploading reports whether an upload of this user to a file of their own
 // has cur open. While it does its inode cannot be reused, so the device and
-// inode are proof enough.
+// inode are proof enough; claim notices when it is in the moment after.
 func (s *Session) uploading(v *view, cur os.FileInfo) bool {
 	t := s.t
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, h := range t.writing {
-		if h.owned && h.s.user == s.user && h.v.m.dir == v.m.dir && os.SameFile(h.ino, cur) {
+		if h.owned && !h.gone.Load() && h.s.user == s.user && h.v.m.dir == v.m.dir && os.SameFile(h.ino, cur) {
 			return true
 		}
 	}

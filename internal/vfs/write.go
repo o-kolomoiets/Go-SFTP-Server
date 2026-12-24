@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -85,6 +86,7 @@ type WriteHandle struct {
 	passed    atomic.Bool  // the user uploaded to the file's name again: see passOver
 	broken    atomic.Bool  // the file is not what the client sent up to its size: see endWhole
 	closed    atomic.Bool  // Close has come to closing the file: see claim
+	gone      atomic.Bool  // the file was removed, and a new one has its inode number: see claim
 	closeOnce sync.Once
 	closeErr  error
 	info      fs.FileInfo // the file when it was closed
@@ -259,11 +261,15 @@ func (t *Table) claim(h *WriteHandle) error {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, w := range t.writing {
-		// A file that is gone frees its inode number once it is closed, a
+		if !os.SameFile(w.ino, ino) {
+			continue
+		}
+		// A file that was removed frees its inode number once it is closed, a
 		// moment before release: one that h just created can have it.
-		if os.SameFile(w.ino, ino) && (!h.reserved || !w.closed.Load()) {
+		if !h.reserved || !w.closed.Load() {
 			return ErrBusy
 		}
+		w.gone.Store(true)
 	}
 	h.ino = ino
 	t.writing = append(t.writing, h)
@@ -332,6 +338,12 @@ func (s *Session) reservedHandle(v *view, rel string, f *os.File, conflict strin
 		return nil, err
 	}
 	h.id = h.ino
+	// Another upload can have opened the file in place, written it and closed
+	// it before the claim.
+	if fi, err := h.f.Stat(); err != nil || fi.Size() > 0 {
+		h.giveBack()
+		return nil, cmp.Or(osError(err), ErrBusy)
+	}
 	return h, nil
 }
 
