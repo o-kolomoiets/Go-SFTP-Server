@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 )
 
 // panicLog panics itself instead of logging.
@@ -39,6 +41,9 @@ func TestContain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.name == "nil pointer" {
+				testutil.NeedMemoryFaults(t)
+			}
 			m := NewMetrics("test")
 			var b bytes.Buffer
 			ended := 0
@@ -114,7 +119,9 @@ func TestAdminPanic(t *testing.T) {
 
 	var log strings.Builder
 	m := NewMetrics("test")
-	h := NewAdmin(AdminOptions{Metrics: m, Log: slog.New(slog.NewTextHandler(&log, nil))}).Handler() // without the Health that /readyz asks
+	health := NewHealth(func() bool { panic("test") }) // which /readyz asks
+	health.SetReady()
+	h := NewAdmin(AdminOptions{Metrics: m, Health: health, Log: slog.New(slog.NewTextHandler(&log, nil))}).Handler()
 	if w := request(t, h, http.MethodGet, "/readyz"); w.Code != http.StatusInternalServerError || w.Body.String() != "internal error\n" {
 		t.Errorf("a request that panics: %d %q, want 500", w.Code, w.Body.String())
 	}

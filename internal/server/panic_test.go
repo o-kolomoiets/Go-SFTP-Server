@@ -25,6 +25,7 @@ import (
 
 	"github.com/o-kolomoiets/go-sftp-server/internal/audit"
 	"github.com/o-kolomoiets/go-sftp-server/internal/obs"
+	"github.com/o-kolomoiets/go-sftp-server/internal/testutil"
 	"github.com/o-kolomoiets/go-sftp-server/internal/vfs"
 )
 
@@ -503,7 +504,6 @@ func TestPanicBesideTheSessions(t *testing.T) {
 		t.Parallel()
 		e := startTrap(t, func(*Config) {})
 		synctest.Test(t, func(t *testing.T) {
-			// This connection panics when it is to send one.
 			lc := &liveConn{sconn: &ssh.ServerConn{Conn: &fakeConn{}}, log: e.cfg.Log}
 			done := make(chan struct{})
 			defer close(done)
@@ -542,13 +542,22 @@ type panicSigner struct{ ssh.Signer }
 
 func (panicSigner) Sign(io.Reader, []byte) (*ssh.Signature, error) { panic("test") }
 
-// fakeConn is a connection that can only be closed.
+// fakeConn is a connection that can only be closed, and panics when it is to
+// send a request.
 type fakeConn struct {
 	ssh.Conn
 	closed atomic.Bool
 }
 
 func (c *fakeConn) Close() error { c.closed.Store(true); return nil }
+
+func (c *fakeConn) SendRequest(string, bool, []byte) (bool, []byte, error) { panic("test") }
+
+// panicChannel is a channel to be opened that panics when it is asked for its
+// type.
+type panicChannel struct{ ssh.NewChannel }
+
+func (panicChannel) ChannelType() string { panic("test") }
 
 // fakeChannel is the channel of a client that sends nothing, and closes it
 // when the server does.
@@ -572,52 +581,70 @@ func (c *fakeChannel) SendRequest(name string, _ bool, payload []byte) (bool, er
 func TestPanicInTheChannels(t *testing.T) {
 	t.Parallel()
 
-	e := startTrap(t, func(*Config) {})
-	sn := e.srv.snap.Load()
-	conn := &fakeConn{}
-	chans := make(chan ssh.NewChannel, 2)
-	chans <- nil // panics when it is asked anything
-	chans <- nil
-	close(chans)
-	lc := &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
-	e.srv.serveChannels(sn, lc, chans, "alice", "conn", &activity{}, &hostKeyProofs{}, e.al)
-	if !conn.closed.Load() || len(chans) > 0 {
-		t.Errorf("the connection: closed %v, and %d channels not taken", conn.closed.Load(), len(chans))
-	}
-
-	conn = &fakeConn{}
-	lc = &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
-	global := make(chan *ssh.Request, 2)
-	global <- nil
-	global <- &ssh.Request{Type: "keepalive@openssh.com"}
-	close(global)
-	e.srv.serveRequests(lc, global, &hostKeyProofs{})
-	if !conn.closed.Load() || len(global) > 0 {
-		t.Errorf("the connection: closed %v, and %d of its requests not taken", conn.closed.Load(), len(global))
-	}
-
-	in, client := io.Pipe()
-	ch := &fakeChannel{in: in, client: client, status: make(chan string, 2)}
-	reqs := make(chan *ssh.Request, 3)
-	reqs <- &ssh.Request{Type: "subsystem", Payload: ssh.Marshal(struct{ Name string }{"sftp"})}
-	reqs <- nil
-	reqs <- &ssh.Request{Type: "env"}
-	close(reqs)
-	e.srv.serveSession(sn, ch, reqs, "alice", "conn", &hostKeyProofs{}, e.al, e.cfg.Log)
-	for range 2 { // from both that end the session
-		if st := <-ch.status; st != "exit-status 00 00 00 01" {
-			t.Errorf("the client was sent %s", st)
+	once := func(t *testing.T, e *trapEnv) {
+		t.Helper()
+		if n := e.panics(); n != 1 {
+			t.Errorf("%v panics counted, want 1:\n%s", n, e.log)
 		}
 	}
-	if len(reqs) > 0 {
-		t.Errorf("%d requests not taken", len(reqs))
-	}
-	if log := e.trap.String(); !regexp.MustCompile(`"event":"session.end",.*"exit_status":1`).MatchString(log) {
-		t.Errorf("the session's end is not in the audit log:\n%s", log)
-	}
-	if n := e.panics(); n != 3 {
-		t.Errorf("%v panics counted, want 3:\n%s", n, e.log)
-	}
+	t.Run("a channel", func(t *testing.T) {
+		t.Parallel()
+		e := startTrap(t, func(*Config) {})
+		chans := make(chan ssh.NewChannel, 2)
+		chans <- panicChannel{}
+		chans <- panicChannel{}
+		close(chans)
+		conn := &fakeConn{}
+		lc := &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
+		e.srv.serveChannels(e.srv.snap.Load(), lc, chans, "alice", "conn", &activity{}, &hostKeyProofs{}, e.al)
+		if !conn.closed.Load() || len(chans) > 0 {
+			t.Errorf("the connection: closed %v, and %d channels not taken", conn.closed.Load(), len(chans))
+		}
+		once(t, e)
+	})
+	t.Run("a request of the connection", func(t *testing.T) {
+		t.Parallel()
+		e := startTrap(t, func(*Config) {})
+		reqs := make(chan *ssh.Request, 2)
+		reqs <- &ssh.Request{Type: proveRequest, WantReply: true, Payload: []byte("malformed")}
+		reqs <- &ssh.Request{Type: "keepalive@openssh.com"}
+		close(reqs)
+		conn := &fakeConn{}
+		lc := &liveConn{sconn: &ssh.ServerConn{Conn: conn}, log: e.cfg.Log}
+		e.srv.serveRequests(lc, reqs, &hostKeyProofs{
+			log:  slog.New(panicHandler{e.cfg.Log.Handler(), "host key proof refused"}),
+			keys: []ssh.Signer{e.userKey}, done: make(chan struct{}),
+		})
+		if !conn.closed.Load() || len(reqs) > 0 {
+			t.Errorf("the connection: closed %v, and %d of its requests not taken", conn.closed.Load(), len(reqs))
+		}
+		once(t, e)
+	})
+	t.Run("a request of a session", func(t *testing.T) {
+		t.Parallel()
+		testutil.NeedMemoryFaults(t) // nothing else in that loop can panic
+		e := startTrap(t, func(*Config) {})
+		in, client := io.Pipe()
+		ch := &fakeChannel{in: in, client: client, status: make(chan string, 2)}
+		reqs := make(chan *ssh.Request, 3)
+		reqs <- &ssh.Request{Type: "subsystem", Payload: ssh.Marshal(struct{ Name string }{"sftp"})}
+		reqs <- nil
+		reqs <- &ssh.Request{Type: "env"}
+		close(reqs)
+		e.srv.serveSession(e.srv.snap.Load(), ch, reqs, "alice", "conn", &hostKeyProofs{}, e.al, e.cfg.Log)
+		for range 2 { // from both that end the session
+			if st := <-ch.status; st != "exit-status 00 00 00 01" {
+				t.Errorf("the client was sent %s", st)
+			}
+		}
+		if len(reqs) > 0 {
+			t.Errorf("%d requests not taken", len(reqs))
+		}
+		if log := e.trap.String(); !regexp.MustCompile(`"event":"session.end",.*"exit_status":1`).MatchString(log) {
+			t.Errorf("the session's end is not in the audit log:\n%s", log)
+		}
+		once(t, e)
+	})
 }
 
 // panicHandler is a log that panics at one message.

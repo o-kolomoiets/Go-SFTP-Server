@@ -86,6 +86,13 @@ gosftpd cannot reach into them. And the Go runtime ends the process without
 a panic when memory runs out, when a stack overflows or when it finds a map
 used by two goroutines at once.
 
+On Windows, for which there are no builds of gosftpd yet, a nil pointer is
+such a case too, on processors with AMX (newer Intel Xeons). Windows reports
+the fault on the goroutine's own stack, and where that has too little room
+left, Go ends the process
+([golang/go#81238](https://github.com/golang/go/issues/81238), open in
+December 2026). Other panics are recovered there as everywhere.
+
 For these cases the server has to come back by itself. The packaged unit
 sets `GOTRACEBACK=crash`: Go then ends a crashed process with SIGABRT
 instead of exit status 2, `Restart=on-failure` starts it again after two
@@ -140,6 +147,9 @@ restart policies restart, and dumps no core.
   calls every method that `pkg/sftp` may call and makes it panic.
 - The tests of the other packages fail on every "internal error" in the log,
   since a contained panic would otherwise pass unnoticed.
+- A test makes the server panic with a call of `panic` where it can. One that
+  needs a nil pointer calls `testutil.NeedMemoryFaults`, which skips it on
+  Windows.
 - Before this was merged, a throw-away copy of the server got a possible
   panic in front of every statement of its packages. A test ran all kinds of
   requests of three users at once, let one of the 3710 places they reach

@@ -569,6 +569,7 @@ flowchart LR
 
 - [ ] An isolation test suite on `windows-latest`: `NUL`, `con.txt`, `a.txt::$DATA`, `C:/x`, `..\..\x`, `secret.txt.`, a conflict between `Report.PDF` and `report.pdf` (`O_EXCL` and `strings.EqualFold` instead of byte comparison).
 - [ ] WinSCP interop: `windows-latest` + `winscp.com` in batch mode against gosftpd on the same runner: temp upload via `.filepart`, resume, the `upload` preset.
+- [ ] A nil pointer can still end the whole server on Windows, on processors with AMX ([golang/go#81238](https://github.com/golang/go/issues/81238), ADR 0016): wait for a fix in Go, or say so in `docs/install.md`.
 - [ ] `windows/amd64` is added to `.goreleaser.yaml` (zip) and marked experimental in the README and `docs/install.md`.
 
 **Definition of Done:** the isolation test suite and the WinSCP job are green on `windows-latest`; the release contains `gosftpd_*_windows_amd64.zip`. **Estimate:** 4–6 pd. **Dependencies:** M3. **Risks:** Windows semantics (letter case, ADS, reserved names) is Tier 2, with a separate test suite.
