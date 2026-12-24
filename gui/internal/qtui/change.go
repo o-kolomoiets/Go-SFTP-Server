@@ -76,7 +76,7 @@ func (w *Window) do(c change) {
 					w.told = told
 				}
 			}
-			w.readActivity()
+			w.readActivity(true)
 			if err == nil && c.then != nil {
 				c.then()
 			}
@@ -153,7 +153,9 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 	}
 	if err != nil {
 		text := summary(err)
+		_, others := errors.AsType[*supervisor.ChangedError](err)
 		switch {
+		case c.Reloaded && others: // gosftpd read what they changed, and how things are now
 		case c.Reloaded:
 			text += " gosftpd read what was saved before the error, and uses it already."
 		case c.ReloadFailed == app.ReloadInternal:
@@ -172,8 +174,8 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 }
 
 // applied says what was done, and what came of it for the people who are
-// connected: later are those who have it only once they connect again.
-func (w *Window) applied(done string, later []string, c app.Change) {
+// connected: later is what they have only once they connect again.
+func (w *Window) applied(done, later string, c app.Change) {
 	w.showMore(c.Warnings)
 	switch c.Disconnected {
 	case 0:
@@ -182,8 +184,8 @@ func (w *Window) applied(done string, later []string, c app.Change) {
 	default:
 		done += fmt.Sprintf(" %d connections ended.", c.Disconnected)
 	}
-	if len(later) > 0 {
-		done += fmt.Sprintf(" %s it once they connect again.", hasHave(later))
+	if later != "" {
+		done += " " + later
 	}
 	w.setStatus(done)
 	if w.restartDue() {
@@ -209,8 +211,12 @@ func unreadBy(c app.Change) unread {
 	return unread{}
 }
 
-// heard keeps what came of the reload of c, if there was one.
+// heard keeps what came of the reload of c, if there was one. A gosftpd
+// that has stopped meanwhile shares nothing as before.
 func (w *Window) heard(c app.Change) {
+	if w.state != sharing {
+		return
+	}
 	if u := unreadBy(c); u.why != "" {
 		w.unread, w.retell = u, true
 	} else if c.Reloaded {
@@ -326,7 +332,7 @@ type grant struct {
 }
 
 // grant is what a connection of the person named name gets, if gosftpd can
-// open their folders: Session.Without are those it could not. ok is false
+// open their folders: Session.Without tells which it could not. ok is false
 // for someone who may not sign in.
 func (v served) grant(name string) (g grant, ok bool) {
 	g.dirs = v.cur.Dirs
@@ -336,14 +342,14 @@ func (v served) grant(name string) (g grant, ok bool) {
 			onlyRead(g.access, folder)
 		}
 	}
-	return g, ok
+	return g.less(v.unavailable), ok
 }
 
 // to is what the person named name gets when they connect. ok is false for
 // someone who may not sign in.
 func (v served) to(name string) (g grant, ok bool) {
 	g, ok = v.grant(name)
-	return g.less(slices.Concat(v.unavailable, v.shut)), ok
+	return g.less(v.shut), ok
 }
 
 // less is g without the folders of names.
@@ -385,23 +391,46 @@ func (w *Window) keepers() []string {
 	return names
 }
 
-// gain are the people who are connected and may do more in a folder now than
-// before, or have one of those of back at all, only once they connect again.
-func (w *Window) gain(before served, back []string) []string {
-	var names []string
-	for _, s := range w.snap.Connected {
-		had, _ := before.to(s.User)
-		now, _ := w.now().to(s.User)
-		got, more := w.got(s), false
-		for folder, p := range now.access {
-			more = more || !includes(had.access[folder], p) && !includes(got.access[folder], p) ||
-				p != "" && got.access[folder] == "" && slices.Contains(back, folder)
+// gain says which folders the people connected have, or may do more in, only
+// once they connect again: those where they may do more now than before, and
+// those of back that they do not have.
+func (w *Window) gain(before served, back []string) string {
+	var who []string                 // and what they have or may do
+	folders := map[string][]string{} // where, by who
+	add := func(names []string, does, folder string) {
+		if len(names) == 0 {
+			return
 		}
-		if more && !slices.Contains(names, s.User) {
-			names = append(names, s.User)
+		if !slices.Contains(who, does) {
+			who = append(who, does)
 		}
+		folders[does] = append(folders[does], folder)
 	}
-	return names
+	for _, f := range w.cur.Settings.Folders {
+		var has, more []supervisor.Session
+		for _, s := range w.snap.Connected {
+			had, _ := before.to(s.User)
+			now, _ := w.now().to(s.User)
+			got, p := w.got(s).access[f.Name], now.access[f.Name]
+			gives := !includes(had.access[f.Name], p)
+			switch {
+			case includes(got, p), slices.Contains(s.Homeless, f.Name): // which connecting again does not change
+			case got != "" && gives:
+				more = append(more, s)
+			case got == "" && (gives || slices.Contains(back, f.Name)):
+				has = append(has, s)
+			}
+		}
+		all := app.Names(has)
+		some := without(app.Names(more), all)
+		add(all, hasHave(all), f.Name)
+		add(some, listed(some)+" may do more in", f.Name)
+	}
+	said := make([]string, len(who))
+	for i, does := range who {
+		said[i] = fmt.Sprintf("%s %s once they connect again.", does, listed(folders[does]))
+	}
+	return strings.Join(said, " ")
 }
 
 // waits is what of the configuration does not apply yet, and what stands in
@@ -588,8 +617,12 @@ func (w *Window) restart(done string) {
 		defer cancel()
 		defer context.AfterFunc(leaving, cancel)()
 		d, err := w.app.Restart(ctx, now)
+		after, loadErr := w.load() // the new gosftpd has read it, too
 		return func() {
 			leave()
+			if loadErr == nil {
+				w.show(after)
+			}
 			w.restarted(d, user, done, err)
 		}
 	})

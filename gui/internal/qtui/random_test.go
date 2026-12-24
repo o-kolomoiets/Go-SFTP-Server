@@ -231,17 +231,17 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 		return string(b)
 	}
 	tells := map[string]string{ // what the status says of how it stands with Docs
-		"open": " again.", "another": "Docs is another folder now", "gone": "The folder Docs was not found",
-		"closed": "so it cannot be shared", "closed, but used": "but people can still reach files in it",
+		"open": " again.", "another": anotherDocs + " shared instead.", "another, not shared yet": "Docs is another folder now",
+		"gone": "The folder Docs was not found", "closed": "so it cannot be shared", "closed, but used": "but people can still reach files in it",
 	}
 	told := func() { // by gosftpd's restart, for a change or once nobody is connected
 		said := status(w)
-		for how, text := range tells {
-			switch {
-			case how == "open" || !strings.Contains(said, text):
-			case how == "another":
-				last, shared = "open", d.at
-			default: // it was not made, for that reason
+		if strings.Contains(said, tells["another"]) {
+			last, shared = "open", d.at
+			return
+		}
+		for _, how := range []string{"gone", "closed", "closed, but used"} { // it was not made, for that reason
+			if strings.Contains(said, tells[how]) {
 				last = how
 			}
 		}
@@ -327,7 +327,10 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			reached = slices.Contains(u.Reachable, "Docs")
 		}
 		now := stands(reached)
-		isNew := now != last || now == "another" && !refused
+		if now == "another" && (refused || waits) {
+			now = "another, not shared yet"
+		}
+		isNew := now != last || now == "another"
 		if isNew && !strings.Contains(said, tells[now]) {
 			wrong("the status does not say %q", tells[now])
 		}
@@ -338,13 +341,15 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			"The folder Docs is there again":            d.open(),
 			"You may open the folder Docs again":        d.open(),
 			"Docs is another folder now":                d.open(),
+			anotherDocs + " shared instead":             now == "another" || now == "open",
+			anotherDocs + " shared once the server":     waits && !refused,
 			"gosftpd refused to read its configuration": refused,
 		} {
 			if strings.Contains(said, text) && !may {
 				wrong("that is not so: %q", text)
 			}
 		}
-		if last = now; now == "another" && !refused {
+		if last = now; now == "another" {
 			last, shared = "open", d.at
 		}
 		if refused {
@@ -371,7 +376,7 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 		if more := has != "" && has != gets || inboxGot == "full" && inboxNow == "read"; keeps != more {
 			wrong("the one connected has %q of Docs and %s of Inbox, whoever connects %q and %s: the window says that they keep more: %v", has, inboxGot, gets, inboxNow, keeps)
 		}
-		if lacks := has == "" && gets != ""; isNew && d.open() && strings.Contains(said, "partner has it once they connect again.") != lacks {
+		if lacks := has == "" && gets != ""; isNew && d.open() && strings.Contains(said, "partner has Docs once they connect again.") != lacks {
 			wrong("the one connected has %q of Docs, whoever connects %q", has, gets)
 		}
 	}

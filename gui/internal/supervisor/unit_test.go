@@ -632,6 +632,56 @@ func TestActivityUnavailable(t *testing.T) {
 	}
 }
 
+// Somebody is connected from their login until the connection ends, also
+// while no session is open on it: what gosftpd had read by the login applies
+// to every session that they start there. Of a log that does not tell of
+// connections, only the sessions count.
+func TestActivityConnections(t *testing.T) {
+	var a Activity
+	connected := func() string {
+		var out []string
+		for _, s := range a.Connected() {
+			out = append(out, fmt.Sprintf("%s/%s %s %d %v %v", s.ConnID, s.SessionID, s.User, s.Reloads, s.Without, s.Homeless))
+		}
+		return strings.Join(out, ", ")
+	}
+	at := time.Now()
+	for _, tc := range []struct {
+		what string
+		e    Event
+		want string
+	}{
+		{"a start", Event{Name: "server.start"}, ""},
+		{"a client", Event{Name: "conn.accept", ConnID: "c1"}, ""},
+		{"a login", Event{Name: "auth.success", ConnID: "c1", User: "bob", Time: at}, "c1/ bob 0 [] []"},
+		{"a reload", Event{Name: "server.reload", Result: "ok"}, "c1/ bob 0 [] []"},
+		{"a session", Event{Name: "session.start", ConnID: "c1", SessionID: "s1", User: "bob", Time: at}, "c1/s1 bob 0 [] []"},
+		{"without a folder", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", Mount: "Docs", Reason: "mount_unavailable"}, "c1/s1 bob 0 [Docs] []"},
+		{"nor one of their own", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", Mount: "Home", Reason: "home_missing"}, "c1/s1 bob 0 [Docs Home] [Home]"},
+		{"another session", Event{Name: "session.start", ConnID: "c1", SessionID: "s2", User: "bob", Time: at}, "c1/s1 bob 0 [Docs Home] [Home], c1/s2 bob 0 [] []"},
+		{"its end", Event{Name: "session.end", ConnID: "c1", SessionID: "s2"}, "c1/s1 bob 0 [Docs Home] [Home]"},
+		{"the end of the first", Event{Name: "session.end", ConnID: "c1", SessionID: "s1"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"a client that does not sign in", Event{Name: "conn.accept", ConnID: "c2"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"its end", Event{Name: "conn.close", ConnID: "c2"}, "c1/ bob 0 [Docs Home] [Home]"},
+		{"the end of the connection", Event{Name: "conn.close", ConnID: "c1"}, ""},
+		{"a login without its connection", Event{Name: "auth.success", ConnID: "c3", User: "eve"}, ""},
+		{"its session", Event{Name: "session.start", ConnID: "c3", SessionID: "s1", User: "eve"}, "c3/s1 eve 1 [] []"},
+		{"the end of that", Event{Name: "session.end", ConnID: "c3", SessionID: "s1"}, ""},
+		{"a client", Event{Name: "conn.accept", ConnID: "c4"}, ""},
+		{"a login", Event{Name: "auth.success", ConnID: "c4", User: "bob"}, "c4/ bob 1 [] []"},
+		{"a start, after one that was killed", Event{Name: "server.start"}, ""},
+	} {
+		if a.Apply(tc.e); connected() != tc.want {
+			t.Errorf("after %s: %q, want %q", tc.what, connected(), tc.want)
+		}
+	}
+	a.Apply(Event{Name: "conn.accept", ConnID: "c5"})
+	a.Apply(Event{Name: "auth.success", ConnID: "c5", User: "bob"})
+	if a.Exited(); connected() != "" {
+		t.Errorf("after the exit: %q", connected())
+	}
+}
+
 func TestReloadResult(t *testing.T) {
 	r := Event{Name: "server.reload", Result: "ok", RestartRequired: "mounts.photos.path, mounts.inbox.read_only", Unavailable: "photos"}.reloadResult()
 	if !r.OK || !slices.Equal(r.RestartRequired, []string{"mounts.photos.path", "mounts.inbox.read_only"}) || !slices.Equal(r.Unavailable, []string{"photos"}) {

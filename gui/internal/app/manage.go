@@ -121,7 +121,8 @@ func (a *App) SetOnConflict(ctx context.Context, cur Current, v string) (Change,
 // from the people, then init refuses the rest): gosftpd reads the file
 // all the same, so that it serves what the file says, and the error is
 // returned with what the reload did. One that failed before it wrote
-// anything needs no reload.
+// anything needs no reload, but when somebody else had written something:
+// the window shows that from now on.
 func (a *App) change(ctx context.Context, run func(context.Context) (string, error)) (Change, error) {
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
@@ -131,7 +132,7 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	changed := a.G.Layout.Changed()
 	w, runErr := run(ctx)
 	c := Change{Warnings: w}
-	if runErr != nil && !changed() {
+	if _, others := errors.AsType[*supervisor.ChangedError](runErr); runErr != nil && !others && !changed() {
 		return c, runErr
 	}
 	read := a.G.Layout.Changed()

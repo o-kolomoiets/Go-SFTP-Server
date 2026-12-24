@@ -76,16 +76,19 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 }
 
 // readActivity reads what gosftpd wrote to the audit log since the last
-// time: who is connected, what waits for a restart, and the activity.
-func (w *Window) readActivity() {
+// time: who is connected, what waits for a restart, and the activity. behind
+// is whether gosftpd has read its configuration since the window has; loaded
+// says that the window has just done so.
+func (w *Window) readActivity(loaded bool) (behind bool) {
 	snap, err := w.app.Activity()
 	if err != nil {
 		w.actState.SetText("The activity log cannot be read: " + err.Error())
-		return
+		return false
 	}
 	w.snap = snap
-	if w.state == sharing && !w.busy && snap.Reloads != w.reads {
+	if behind = w.state == sharing && snap.Reloads != w.reads; behind && loaded {
 		w.obeyed()
+		behind = false
 	}
 	w.has = w.granted(snap.Connected)
 	who := app.Names(snap.Connected)
@@ -100,19 +103,20 @@ func (w *Window) readActivity() {
 		w.whoChanged()
 	}
 	w.showActivity(false)
+	return behind
 }
 
 // granted is what the connections of sessions got, by connection: what
-// gosftpd served when each began.
+// gosftpd served when somebody signed in on each.
 func (w *Window) granted(sessions []supervisor.Session) map[string]grant {
 	has := map[string]grant{}
 	for _, s := range sessions {
 		got, known := w.has[s.ConnID]
 		switch {
 		case known:
-		case s.Reloads < w.reads: // it began before gosftpd read this configuration
+		case s.Reloads < w.reads: // before gosftpd read this configuration
 			got, _ = w.before.grant(s.User)
-		case s.Reloads > w.reads: // after it read one that do has still to show
+		case s.Reloads > w.reads: // after it read one that the window has not
 			continue
 		default:
 			got, _ = w.serves.grant(s.User)
@@ -257,7 +261,7 @@ func (w *Window) clearActivity() {
 		w.fail("Could not keep where the activity was cleared", err.Error())
 		return
 	}
-	w.readActivity()
+	w.readActivity(false)
 	w.showActivity(true)
 	w.setStatus("Cleared the activity view, also of what the filter left out. The activity log keeps every entry.")
 }

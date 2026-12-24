@@ -393,8 +393,16 @@ Otherwise the environment could:
     who connected meanwhile. gosftpd says it: `server.reload` names the
     mounts that it does not serve (`mounts_unavailable`, ADR 0005), and
     `fs.denied` those that a session lacks from its start. What a connection
-    got the window takes from the last reload that succeeded before it, and
-    not from the files or from what is there now.
+    got the window takes from the last reload that succeeded before its
+    login, since gosftpd holds a connection to the configuration that it
+    signed in under, and not from the files or from what is there now. A
+    connection counts from its login to its end, also while no session is
+    open on it: OpenSSH keeps one open with `ControlPersist`, and a session
+    started there later has what the login had.
+  - gosftpd also reads its configuration without the window having asked: for
+    a SIGHUP from a terminal, or once a disk answers again. The window then
+    reads it too, and looks for the folders: it must not show one
+    configuration while gosftpd uses another.
   - What gosftpd refuses by its rules the window refuses before it asks
     gosftpd, in words that name the folder and not the mount, such as one
     that holds the app's own state directory. For one inside another or
@@ -420,12 +428,16 @@ Otherwise the environment could:
     another owner or mode of a file (gosftpd refuses one that others may
     write to), one more or less. The files that editors keep beside a
     person's, such as `.#partner.toml`, do not count, as gosftpd does not
-    read them. Until then the window says that gosftpd shares as before.
+    read them. Until then the window says that gosftpd shares as before. What
+    a setting made by hand names outside `config.toml` and `users.d`, such as
+    a `revoked_keys_file`, is not looked at: when that file was the reason,
+    the next change in the window has gosftpd read everything again.
   - Another directory in a folder's place may hold files that nobody meant
     to share, so the window says that it is another one. It compares, by
     device and inode number, with the last one there that could be shared,
     also when there was none for a while or a closed one, and also while it
-    does not share. When the folder's disk goes too, it forgets which one it
+    does not share. When that one is shared it says as gosftpd has it: at
+    once, once the server has started again (under Landlock), or not. When the folder's disk goes too, it forgets which one it
     was: FAT, exFAT and network disks may number a folder anew once they are
     back, and a window that calls a folder another one each time its disk is
     connected teaches people not to read that. So another folder on a disk
@@ -465,8 +477,9 @@ Otherwise the environment could:
   - After `user set` narrows someone's access, or a folder is removed or
     made read-only, the GUI names those of the people connected who keep
     more than they have now, until they disconnect, and offers the same
-    restart as below. When a change gives someone connected more, it says
-    that they have it once they connect again.
+    restart as below. When a change gives someone connected more, or a folder
+    is back that they do not have, it names the folder and says that they
+    have it once they connect again: the same message may tell of others.
 - **Restarts.** The GUI restarts gosftpd only for the keys a reload lists
   in `restart_required`, or when the person asks.
   - On Linux, under Landlock, a new folder and upload rights on a
@@ -480,9 +493,11 @@ Otherwise the environment could:
     writes `session.end` and `server.stop` to the audit log, whose events
     carry no pid. A second server on the same port and log would mix its
     events with the new one's; a review reproduced this with v0.5.0.
-  - So the GUI restarts only when no session is open: a `session.start`
-    without its `session.end`. While one is, it names what waits and for
-    whom, and restarts by itself once the last one ends.
+  - So the GUI restarts only while nobody is signed in: while the audit log
+    has no `auth.success` without the `conn.close` of its connection (with
+    `audit.events` made by hand without `conn`: no `session.start` without
+    its `session.end`). While somebody is, it names what waits and for whom,
+    and restarts by itself once the last of them has disconnected.
   - **Restart now** does not wait for that: it asks, naming the people
     connected, and says that their transfers may be cut. Pressed again
     while gosftpd drains, it sends the second SIGTERM.

@@ -142,7 +142,8 @@ const (
 	isMissing                   // it is not there
 	isClosed                    // this user may not open it, and so it cannot be shared
 	isReachable                 // nor this one, but people reach files in it all the same
-	isAnother                   // another directory took its place (Replaced)
+	isAnother                   // another directory took its place (Replaced), and is shared
+	isApart                     // the same, but gosftpd does not share that one, or not yet
 )
 
 // standing is how it stands with the folder named name; others are those
@@ -156,9 +157,29 @@ func (w *Window) standing(name string, others []string) standing {
 	case slices.Contains(u.Missing, name):
 		return isMissing
 	case slices.Contains(others, name):
-		return isAnother
+		if when := w.sharedWhen(name); when == sharedNow || when == sharedLater {
+			return isAnother
+		}
+		return isApart
 	}
 	return isShared
+}
+
+// sharedWhen says when the directory is shared that took the place of the
+// folder named name: whether it is, gosftpd says.
+func (w *Window) sharedWhen(name string) string {
+	byRestart := app.SharedByRestart(w.serves.pending, name)
+	switch {
+	case w.unread != unread{}:
+		return ""
+	case w.state != sharing:
+		return sharedLater
+	case !slices.Contains(w.serves.unavailable, name), byRestart && w.restartDue(): // which follows at once
+		return sharedNow
+	case byRestart:
+		return sharedAfter
+	}
+	return notShared
 }
 
 // allShared reports whether nothing is to be told of any folder.
@@ -249,6 +270,8 @@ func them(names []string) string {
 const (
 	sharedNow   = " shared instead"
 	sharedLater = " shared when you start sharing"
+	sharedAfter = " shared once the server has started again"
+	notShared   = " not shared (the warnings under Activity say why)"
 )
 
 // replaced says that other directories stand where the folders of names
@@ -748,7 +771,7 @@ func (w *Window) foldersChecked(found app.Found) {
 	case w.state == sharing && found.Stale:
 		w.do(change{look: true, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return w.app.Recheck(ctx) }})
 	case w.unread != unread{}: // gosftpd still has the ones of before
-		if news := w.news(false); news != "" {
+		if news, _ := w.news(false); news != "" {
 			w.fail(news+" But "+w.unread.why, w.unread.more)
 		}
 	default:
@@ -776,7 +799,7 @@ func (w *Window) looked(before served, c app.Change, err error) {
 		// gosftpd stopped, or stops, which the status says. The next look
 		// tells the rest.
 	case w.unread != unread{}:
-		text := w.news(false)
+		text, _ := w.news(false)
 		switch {
 		case text != "":
 			text += " But " + w.unread.why
@@ -787,7 +810,8 @@ func (w *Window) looked(before served, c app.Change, err error) {
 		}
 		w.fail(text, joinNonEmpty(w.unread.more, c.Warnings))
 	case err != nil: // the window could not read what gosftpd did
-		w.fail(strings.TrimSpace(w.news(w.retell)+" "+summary(err)), joinNonEmpty(commandOf(err), c.Warnings))
+		news, _ := w.news(w.retell)
+		w.fail(strings.TrimSpace(news+" "+summary(err)), joinNonEmpty(commandOf(err), c.Warnings))
 	default:
 		w.tell(before, c)
 	}
@@ -798,38 +822,34 @@ func (w *Window) looked(before served, c app.Change, err error) {
 // simply shared when the status said before that gosftpd had not read its
 // configuration.
 func (w *Window) tell(before served, c app.Change) {
-	later := w.gain(before, slices.AppendSeq(w.app.Replaced(), maps.Keys(w.told)))
-	news := w.news(w.retell)
+	news, back := w.news(w.retell)
 	if news == "" && w.retell {
 		news = "gosftpd has read its configuration now, and what was changed applies."
 	}
 	w.retell = false
 	if news != "" {
-		w.applied(news, later, c)
+		w.applied(news, w.gain(before, back), c)
 	}
 }
 
 // news says how it stands with the folders where that is something else than
 // the status told last, or with again of all that are not simply shared.
-func (w *Window) news(again bool) string {
+// Those of back are shared again, or another one in their place now.
+func (w *Window) news(again bool) (text string, back []string) {
 	folders, others := w.cur.Settings.Folders, w.app.Replaced()
-	told, when := map[string]standing{}, sharedLater
-	switch {
-	case w.unread != unread{}:
-		when = ""
-	case w.state == sharing:
-		when = sharedNow
-	}
-	var back, opened, another, not []string
+	told := map[string]standing{}
+	another := map[string][]string{} // by when they are shared
+	var opened, not []string
 	for _, f := range folders {
 		was, now := w.told[f.Name], w.standing(f.Name, others)
-		if now != isShared && (now != isAnother || when == "") {
+		if now != isShared && now != isAnother {
 			told[f.Name] = now
 		}
 		switch {
 		case now == was && !again:
-		case now == isAnother:
-			another = append(another, f.Name)
+		case now == isAnother, now == isApart:
+			when := w.sharedWhen(f.Name)
+			another[when] = append(another[when], f.Name)
 		case now != isShared:
 			not = append(not, f.Name)
 		case was == isClosed || was == isReachable:
@@ -839,9 +859,7 @@ func (w *Window) news(again bool) string {
 		}
 	}
 	w.told = told
-	if when != "" {
-		w.app.Told(others)
-	}
+	w.app.Told(slices.Concat(another[sharedNow], another[sharedLater]))
 	var said []string
 	if len(opened) > 0 {
 		said = append(said, "You may open "+folderNamed(opened)+" again.")
@@ -849,8 +867,10 @@ func (w *Window) news(again bool) string {
 	if len(back) > 0 {
 		said = append(said, there(back))
 	}
-	if len(another) > 0 {
-		said = append(said, replaced(another, when))
+	for _, when := range []string{"", sharedNow, sharedLater, sharedAfter, notShared} {
+		if names := another[when]; len(names) > 0 {
+			said = append(said, replaced(names, when))
+		}
 	}
 	if len(not) > 0 {
 		said = append(said, cannotShare(folders, w.cur.Unshared, not))
@@ -858,7 +878,7 @@ func (w *Window) news(again bool) string {
 	if w.state == idle && len(said) > 0 && len(w.cur.Missing) == 0 {
 		said = append(said, "Press Start sharing to share these folders again.")
 	}
-	return strings.Join(said, " ")
+	return strings.Join(said, " "), slices.Concat(opened, back, another[sharedNow])
 }
 
 // without returns names less those of others.

@@ -465,7 +465,7 @@ var plainDetails = []struct {
 	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
 	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
 	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},
-	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not exist\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
+	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* (?:does not exist|is not a directory)\b`), "The folder $1 was not found: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.*: permission denied; the mount is unavailable\b`), "You have no permission to open the folder $1. People who sign in now cannot use it until you have."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* does not answer; the mount stays as it was`), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
 	{regexp.MustCompile(`^mounts\.(.+?)\.path\b.* outside the Landlock ruleset\b`), "The folder $1 is shared only once sharing starts again."},

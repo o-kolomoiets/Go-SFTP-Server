@@ -71,33 +71,36 @@ func TestKeepersAndGain(t *testing.T) {
 	one := config(nil, two, "active", map[string]string{"In": "upload"})
 	less := config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"})
 	more := config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"})
+	const hasDocs, inMore = "amy has Docs once they connect again.", "amy may do more in In once they connect again."
 	for _, tc := range []struct {
 		what             string
 		got, before, now served // what amy got as they connected, before the change, and after it
-		keep, gain       bool
+		keep             bool
+		gain             string
 	}{
-		{"nothing", all, all, all, false, false},
-		{"less access", all, all, less, true, true},
-		{"more access", all, all, more, false, true},
-		{"a folder taken away", all, all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
-		{"a folder made read-only", all, all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
-		{"disabled", all, all, config(nil, two, "disabled", both), false, false}, // the reload ends it
-		{"disabled, and the reload ends nothing", all, all, config([]string{"reload.disconnect_removed_users"}, two, "disabled", both), true, false},
-		{"another folder", one, one, all, false, true},
-		{"another folder, shared only after a restart", one, one, missing(waiting(all, "mounts.Docs.path"), "Docs"), false, false},
-		{"uploads, let only after a restart", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), config(nil, []supervisor.Folder{readOnly, docs}, "active", both), waiting(all, "mounts.In.read_only"), false, false},
-		{"a folder that went missing", all, all, missing(all, "Docs"), true, false},
-		{"a folder that is back", missing(all, "Docs"), missing(all, "Docs"), all, false, true},
-		{"a folder that is back, and was never gone for them", all, missing(all, "Docs"), all, false, false},
-		{"the same, and they have less of another than they may", less, missing(more, "Docs"), more, false, false},
-		{"a folder where they got nothing", shut(all, "Docs"), shut(all, "Docs"), shut(all, "Docs"), false, false},
-		{"a folder where nobody gets anything now", all, all, shut(all, "Docs"), true, false},
-		{"another setting that waits", all, all, waiting(all, "metrics.listen"), false, false},
-		{"a folder that is back, told before", missing(all, "Docs"), all, all, false, false},
-		{"another directory", at(all, docs1), at(all, docs1), at(all, docs2), true, false},
-		{"another directory, of no use to them", at(one, docs1), at(one, docs1), at(one, docs2), false, false},
-		{"the first directory again", at(all, docs1), at(all, docs2), at(all, docs1), false, false},
-		{"a directory that no look tells", at(all, docs1), at(all, docs1), at(all, nil), false, false},
+		{"nothing", all, all, all, false, ""},
+		{"less access", all, all, less, true, inMore}, // to see what is in it, which upload does not let them
+		{"more access", all, all, more, false, inMore},
+		{"a folder taken away", all, all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, ""},
+		{"a folder made read-only", all, all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, ""},
+		{"disabled", all, all, config(nil, two, "disabled", both), false, ""}, // the reload ends it
+		{"disabled, and the reload ends nothing", all, all, config([]string{"reload.disconnect_removed_users"}, two, "disabled", both), true, ""},
+		{"another folder", one, one, all, false, hasDocs},
+		{"another folder, and more in the first", one, one, more, false, inMore + " " + hasDocs},
+		{"another folder, shared only after a restart", one, one, missing(waiting(all, "mounts.Docs.path"), "Docs"), false, ""},
+		{"uploads, let only after a restart", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), config(nil, []supervisor.Folder{readOnly, docs}, "active", both), waiting(all, "mounts.In.read_only"), false, ""},
+		{"a folder that went missing", all, all, missing(all, "Docs"), true, ""},
+		{"a folder that is back", missing(all, "Docs"), missing(all, "Docs"), all, false, hasDocs},
+		{"a folder that is back, and was never gone for them", all, missing(all, "Docs"), all, false, ""},
+		{"the same, and they have less of another than they may", less, missing(more, "Docs"), more, false, ""},
+		{"a folder where they got nothing", shut(all, "Docs"), shut(all, "Docs"), shut(all, "Docs"), false, ""},
+		{"a folder where nobody gets anything now", all, all, shut(all, "Docs"), true, ""},
+		{"another setting that waits", all, all, waiting(all, "metrics.listen"), false, ""},
+		{"a folder that is back, told before", missing(all, "Docs"), all, all, false, ""},
+		{"another directory", at(all, docs1), at(all, docs1), at(all, docs2), true, ""},
+		{"another directory, of no use to them", at(one, docs1), at(one, docs1), at(one, docs2), false, ""},
+		{"the first directory again", at(all, docs1), at(all, docs2), at(all, docs1), false, ""},
+		{"a directory that no look tells", at(all, docs1), at(all, docs1), at(all, nil), false, ""},
 	} {
 		got, _ := tc.got.grant("amy")
 		w := &Window{cur: tc.now.cur, serves: tc.now, who: []string{"amy"}, has: map[string]grant{"c1": got, "c2": got}}
@@ -107,15 +110,19 @@ func TestKeepersAndGain(t *testing.T) {
 		if got := slices.Equal(w.keepers(), []string{"amy"}); got != tc.keep {
 			t.Errorf("%s: keepers %q", tc.what, w.keepers())
 		}
-		if got := slices.Equal(w.gain(tc.before, nil), []string{"amy"}); got != tc.gain {
-			t.Errorf("%s: gain %q", tc.what, w.gain(tc.before, nil))
+		if got := w.gain(tc.before, nil); got != tc.gain {
+			t.Errorf("%s: gain %q, want %q", tc.what, got, tc.gain)
 		}
 		// Docs is back, after the status told of it: only for whoever did not
 		// have it all the time.
 		_, had := got.less(slices.Concat(tc.got.unavailable, tc.got.shut)).access["Docs"]
 		now, _ := w.now().to("amy")
-		if got, want := len(w.gain(tc.before, []string{"Docs"})) > 0, tc.gain || !had && now.access["Docs"] != ""; got != want {
-			t.Errorf("%s, and Docs is back: gain %v, want %v", tc.what, got, want)
+		want := tc.gain
+		if want == "" && !had && now.access["Docs"] != "" {
+			want = hasDocs
+		}
+		if got := w.gain(tc.before, []string{"Docs"}); got != want {
+			t.Errorf("%s, and Docs is back: gain %q, want %q", tc.what, got, want)
 		}
 	}
 }

@@ -41,7 +41,9 @@ about mounts than a reload: a mount that fails its checks (a directory that
 is missing or that this user may not open, a disk that is not mounted under
 `require_mountpoint`, one [that does not
 answer](#a-disk-that-does-not-answer)) is an error there, while a reload
-serves without that mount until a later reload finds it usable.
+serves without that mount until a later reload finds it usable. A directory
+that is served already and that gosftpd may no longer open stays, and users
+are refused in it until its permissions allow it again.
 
 Add gosftpd's user to a group, for example to let it into a directory, and
 the check says OK, but a reload still says `permission denied`: a running

@@ -177,10 +177,7 @@ func (a *App) disputedLocked(name, dir string, l *look) bool {
 	if a.activity.Reloads == a.askedAt {
 		return false // it has not looked since it was asked
 	}
-	waits := slices.ContainsFunc(a.activity.Pending, func(k string) bool {
-		folder, key := MountOf(k)
-		return folder == name && key == "path"
-	})
+	waits := SharedByRestart(a.activity.Pending, name)
 	shared := !slices.Contains(a.activity.Unavailable, name)
 	if shared && l.dir != nil || !shared && (!l.there || waits) {
 		delete(a.disputed, dir)
@@ -208,6 +205,15 @@ func MountOf(k string) (folder, key string) {
 	return "", ""
 }
 
+// SharedByRestart reports whether pending, the settings that wait for a
+// restart, tell that gosftpd shares the folder named name only then.
+func SharedByRestart(pending []string, name string) bool {
+	return slices.ContainsFunc(pending, func(k string) bool {
+		folder, key := MountOf(k)
+		return folder == name && key == "path"
+	})
+}
+
 // sawLocked keeps l as what the last look at the directory dir found, and
 // returns it, or the later one there is: a look for several folders takes as
 // long as the slowest disk. a.mu is held.
@@ -232,6 +238,21 @@ func (a *App) asksLocked() {
 	if a.asked == nil {
 		a.asked = map[string]*look{}
 	}
+	a.opened = maps.Clone(a.asked)
+}
+
+// Opened returns the directories of folders, by name, that the last look
+// found before gosftpd was asked to look for them: those that it opened.
+func (a *App) Opened(folders []supervisor.Folder) map[string]fs.FileInfo {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dirs := map[string]fs.FileInfo{}
+	for _, f := range folders {
+		if l := a.opened[f.Dir()]; l != nil && l.dir != nil {
+			dirs[f.Name] = l.dir
+		}
+	}
+	return dirs
 }
 
 // sameDisk reports whether a and b are on the same disk; nil is on none.

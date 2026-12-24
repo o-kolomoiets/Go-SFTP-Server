@@ -139,7 +139,7 @@ func TestKeptAccess(t *testing.T) {
 		settled(t, w, "partner's access", sharing)
 	}
 	access("full")
-	if s := status(w); s != "Changed what partner may do. partner has it once they connect again." || on(w.restartNow.IsVisible) {
+	if s := status(w); s != "Changed what partner may do. partner may do more in Inbox once they connect again." || on(w.restartNow.IsVisible) {
 		t.Errorf("status after more access: %q, Restart now visible %v", s, on(w.restartNow.IsVisible))
 	}
 	access("read") // less than "upload", with which they connected

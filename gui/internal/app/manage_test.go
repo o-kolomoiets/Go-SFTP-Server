@@ -369,8 +369,9 @@ func TestHalfDoneChange(t *testing.T) {
 	}
 }
 
-// A change of what the window does not show any more is refused, and the
-// server is not asked to read the configuration again.
+// A change of what the window does not show any more is refused. The server
+// reads what was changed instead, as the window does: else the window would
+// show what does not apply.
 func TestChangedMeanwhile(t *testing.T) {
 	a, inbox, docs := newApp(t)
 	ctx := t.Context()
@@ -399,8 +400,8 @@ func TestChangedMeanwhile(t *testing.T) {
 		"SetPassword": func(cur Current) (Change, error) { return a.SetPassword(ctx, cur, "bob", "secret one") },
 		"Enable":      func(cur Current) (Change, error) { return a.Enable(ctx, cur, "bob") },
 	} {
-		if c, err := change(window); !isChanged(err) || c.Reloaded || readConfig(t, a) != edited {
-			t.Errorf("%s = %+v, %v; want a ChangedError and no reload", what, c, err)
+		if c, err := change(window); !isChanged(err) || !c.Reloaded || readConfig(t, a) != edited {
+			t.Errorf("%s = %+v, %v; want a ChangedError, and what is there read", what, c, err)
 		}
 	}
 	// A setting made by hand goes only with a change that agrees to it.
@@ -427,6 +428,11 @@ func TestChangedMeanwhile(t *testing.T) {
 	}
 	if got := people(t, a)["bob"].Access; len(got) != 1 || got["Docs"] != "read" {
 		t.Errorf("bob may use %v", got)
+	}
+
+	// One that is refused for another reason leaves the server alone.
+	if c, err := a.AddPerson(ctx, load(t, a), NewPerson{Name: "bob", Password: "correct horse"}); err == nil || c.Reloaded {
+		t.Errorf("AddPerson of somebody who is there = %+v, %v", c, err)
 	}
 }
 

@@ -72,6 +72,8 @@ type App struct {
 	// it was asked again for because it said otherwise.
 	seen, asked, disputed map[string]*look
 	askedAt               int
+	// opened is what asked was at first (Opened).
+	opened map[string]*look
 	// refused is set when gosftpd did not use the configuration then. It
 	// does not before that reports another one.
 	refused func() bool

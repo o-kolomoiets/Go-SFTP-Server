@@ -1103,7 +1103,10 @@ gives that user no keys (so deleting the file, or linking it to `/dev/null`,
 revokes them), and a mount that fails its checks (a disk that is not
 mounted with `require_mountpoint`, a missing directory, one that gosftpd may
 not open, a missing `--dir`) is unavailable until the next reload; the audit
-log's `server.reload` names it in `mounts_unavailable`. A mount whose disk
+log's `server.reload` names it in `mounts_unavailable`. A directory that
+gosftpd serves already and that now denies it access (`chmod 0`) it keeps
+open: users are refused there, by the directory's permissions, until these
+allow it again, which takes no reload. A mount whose disk
 does not answer stays as it was, or is left out when it is new, and gosftpd
 reloads once more by itself when the disk answers ([A disk that does not
 answer](operations.md#a-disk-that-does-not-answer)). Only a pipe, such as

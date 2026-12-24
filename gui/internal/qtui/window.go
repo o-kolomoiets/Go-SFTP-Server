@@ -437,10 +437,15 @@ func (w *Window) showConfig() {
 }
 
 // tick is the window's own work, every pollEvery: it reads the activity,
-// starts gosftpd again when that waited for the last person to disconnect,
-// and looks for the folders now and then.
+// and the configuration when gosftpd has without being asked, as for a
+// SIGHUP or a disk that answers again; it starts gosftpd again when that
+// waited for the last person to disconnect, and looks for the folders now
+// and then.
 func (w *Window) tick() {
-	w.readActivity()
+	if w.readActivity(false) && w.quiet() {
+		w.do(change{look: true, run: func(context.Context, app.Current) (app.Change, error) { return app.Change{Reloaded: true}, nil }})
+		return
+	}
 	if w.restartDue() {
 		w.restart("")
 		return
@@ -639,6 +644,7 @@ func (w *Window) started(d supervisor.Details, user, msg string) {
 	w.showDetails(d, user)
 	w.who, w.has, w.held, w.unread, w.retell, w.told = nil, nil, false, unread{}, false, nil
 	w.serves, w.reads = served{cur: w.cur}, w.snap.Reloads
+	w.serves.cur.Dirs = w.app.Opened(w.cur.Settings.Folders)
 	w.before = w.serves
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
