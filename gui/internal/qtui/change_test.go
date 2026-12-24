@@ -125,6 +125,17 @@ func TestKeepersAndGain(t *testing.T) {
 			t.Errorf("%s, and Docs is back: gain %q, want %q", tc.what, got, want)
 		}
 	}
+
+	// With two connections, one of them from before Docs was theirs, they are
+	// named once.
+	now := config(nil, two, "active", map[string]string{"In": "upload", "Docs": "full"})
+	first, _ := one.grant("amy")
+	second, _ := all.grant("amy")
+	w := &Window{cur: now.cur, serves: now, who: []string{"amy"}, has: map[string]grant{"c1": first, "c2": second}}
+	w.snap.Connected = []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}
+	if got := w.gain(all, nil); got != hasDocs {
+		t.Errorf("two connections: gain %q, want %q", got, hasDocs)
+	}
 }
 
 // What a connection got is what gosftpd served when it began: not what the

@@ -637,6 +637,13 @@ func TestReplaced(t *testing.T) {
 	if found := a.Look([]supervisor.Folder{in, d}); !found.Stale {
 		t.Errorf("Look while sharing the old one = %+v", found)
 	}
+	old, err := os.Stat(docs + ".old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(a.Opened([]supervisor.Folder{in, d})["Docs"], old) {
+		t.Error("Opened does not give the old one, which gosftpd has open")
+	}
 	told("while sharing", "Docs")
 	if _, err := a.Recheck(t.Context()); err != nil {
 		t.Fatal(err)

@@ -76,6 +76,19 @@ func restartNow(t *testing.T, w *Window, end func()) {
 	waitFor(t, "the restart", func() bool { return w.state == sharing && w.shown.PID != pid })
 }
 
+// noLandlock has gosftpd share without Landlock, so that it can share another
+// directory in the place of a folder at once, and returns the window for it.
+func noLandlock(t *testing.T, w *Window, a *app.App) *Window {
+	t.Helper()
+	stop(t, w)
+	byHand(t, a, func(s string) string { return strings.Replace(s, "[server]\n", "[server]\nlandlock = 'off'\n", 1) })
+	w = open(t, a, Options{})
+	mainthread.Wait(func() { w.start.Click() })
+	started(t, w)
+	noLooks(w)
+	return w
+}
+
 // Under Landlock, gosftpd shares the directory that took the place of a
 // folder only once it has started again: until then the window does not say
 // that it does.
@@ -130,12 +143,7 @@ func TestReplacedAndNotShared(t *testing.T) {
 	mkdirs(t, inbox, docs)
 	w, a, _ := newWindow(t, Options{})
 	share(t, w, inbox, docs)
-	stop(t, w)
-	byHand(t, a, func(s string) string { return strings.Replace(s, "[server]\n", "[server]\nlandlock = 'off'\n", 1) })
-	w = open(t, a, Options{})
-	mainthread.Wait(func() { w.start.Click() })
-	started(t, w)
-	noLooks(w)
+	w = noLandlock(t, w, a)
 	config, err := os.ReadFile(a.G.Layout.Config())
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +161,68 @@ func TestReplacedAndNotShared(t *testing.T) {
 	byHand(t, a, func(string) string { return string(config) })
 	hup(t, w, a)
 	waitFor(t, "the window to say so", func() bool { return w.status.Text() == anotherDocs+" shared instead." })
+
+	// While gosftpd refuses its configuration, it cannot say when.
+	byHand(t, a, func(s string) string { return s + "\nlistne = 3\n" })
+	rename(t, docs, docs+".older")
+	mkdirs(t, docs)
+	look(t, w)
+	settled(t, w, "another Docs, while refused", sharing)
+	if s := status(w); s != "Error: Docs is another folder now, of the same name and place. But gosftpd refused to read its configuration (config), and shares as before until it can." {
+		t.Errorf("status while refused: %q", s)
+	}
+	byHand(t, a, func(string) string { return string(config) })
+	look(t, w)
+	settled(t, w, "another Docs, once read", sharing)
+	if s := status(w); s != anotherDocs+" shared instead." {
+		t.Errorf("status once read: %q", s)
+	}
+}
+
+// Whoever connected while a folder was not shared has it only once they
+// connect again: also when it had been closed, when another one took its
+// place, and when it came back once before without the window noticing.
+func TestBackForThoseConnected(t *testing.T) {
+	dir := t.TempDir()
+	inbox, above := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Team")
+	docs := filepath.Join(above, "Docs")
+	mkdirs(t, inbox, above, docs)
+	w, a, _ := newWindow(t, Options{})
+	key := share(t, w, inbox, docs)
+	w = noLandlock(t, w, a)
+	n := 0
+	for _, tc := range []struct {
+		what       string
+		away, back func()
+		want       string
+	}{
+		{"closed", func() { chmod(t, above, 0) }, func() { chmod(t, above, 0o755) }, "You may open the folder Docs again."},
+		{"another", func() { n++; rename(t, docs, docs+strconv.Itoa(n)) }, func() { mkdirs(t, docs) }, anotherDocs + " shared instead."},
+	} {
+		for _, twice := range []bool{false, true} {
+			tc.away()
+			look(t, w)
+			settled(t, w, tc.what, sharing)
+			end := connect(t, w, "partner", key) // without Docs
+			if twice {
+				mainthread.Wait(w.poll.Stop)
+				tc.back()
+				hup(t, w, a)
+				tc.away()
+				mainthread.Wait(w.tick)
+				settled(t, w, tc.what+", as before", sharing)
+				mainthread.Wait(w.poll.Start2)
+			}
+			tc.back()
+			look(t, w)
+			settled(t, w, tc.what+", and back", sharing)
+			if s, want := status(w), tc.want+" partner has Docs once they connect again."; s != want {
+				t.Errorf("%s, back twice %t: status %q, want %q", tc.what, twice, s, want)
+			}
+			end()
+			waitFor(t, "partner to be gone", func() bool { return len(w.who) == 0 })
+		}
+	}
 }
 
 // The status names the folder that somebody has only once they connect again:
