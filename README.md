@@ -439,8 +439,8 @@ for a new partner.
   the host, the port, their user name, the host key's fingerprint and a ready
   `sftp` command. Programs with a window, such as FileZilla, WinSCP and
   Cyberduck, ask for the same details ([not tested yet](#client-compatibility));
-- **see what happens:** who is connected, and who uploaded, downloaded or
-  changed which file, and when;
+- **see what happens:** who is connected, who uploaded, downloaded or
+  changed which file and when, and what was refused or failed;
 - **stop someone:** disabling a person ends their connections at once, and
   closing the window stops sharing.
 
@@ -499,6 +499,12 @@ numbers are the release candidate v0.6.0-rc.2's:
   data race in pkg/sftp v1.13 that could crash a server (gosftpd works
   around it), a config parser panic and an off-by-one in the path length
   limit.
+- **Broken on purpose, every night.** A nightly run makes the server panic
+  at about 5200 places in its code, one at a time, while three users work
+  with it. Only the session, connection or reload that hits the panic may
+  end; everything else must go on, with nothing left behind. The about 190
+  statements where more can go wrong are
+  [listed, with the reasons](test/faults/accepted_test.go).
 - **Tested against real clients.** Every change runs OpenSSH `sftp` and `scp`
   (9.6p1 and 10.6p1), paramiko 5.0.0, rclone v1.75.0 and lftp 4.9.2 against a
   fresh build: escapes, overwrites, resume, permissions, `kill -9` in the
