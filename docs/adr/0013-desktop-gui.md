@@ -373,11 +373,20 @@ Otherwise the environment could:
     nothing and so brings up no question of macOS), and refuses one that
     the person may not open; one that they may not write to becomes
     read-only. A folder that is closed to them later is marked, and what to
-    do about it said, as for one that is gone. gosftpd still has it open:
-    whoever is connected is refused like everybody else, and can use it
-    again as soon as it is opened. Only `EACCES` counts: macOS
+    do about it said, as for one that is gone. Only `EACCES` counts: macOS
     answers `EPERM` for Documents and the like until the person allows
     them, which it asks once gosftpd opens them.
+  - What people can still do in a closed folder depends on what gosftpd has
+    open, and the window says it. A folder that was closed itself
+    (`chmod 0`) gosftpd keeps: whoever is connected is refused like
+    everybody else, and all can use it again as soon as it is opened. When
+    only listing it is denied (`chmod a-r`), people can still get files by
+    name, so the window does not say that it cannot be shared. When a
+    directory above it was closed, or another closed one took its place,
+    the window has gosftpd reload, which lets go of it: nobody who connects
+    gets it, but whoever is connected keeps it and is named. So is whoever
+    is connected when the directory is closed that holds a folder of each
+    person's own (`{user}`): gosftpd opened theirs when they connected.
   - What gosftpd refuses by its rules the window refuses before it asks
     gosftpd, in words that name the folder and not the mount, such as one
     that holds the app's own state directory. For one inside another or
@@ -390,7 +399,11 @@ Otherwise the environment could:
     window compares the directory it finds with the one gosftpd opened, and
     has it reload when they differ, also when a folder is back. Not when the
     folder's disk does not answer: then a reload changes nothing, and
-    gosftpd makes one by itself when it does.
+    gosftpd makes one by itself when it does. A reload that fails, as while
+    somebody edits `config.toml`, is made again once a file has changed. A
+    folder on a disk that is mounted on demand is looked at with a slash at
+    the end of its path, which mounts the disk as opening it does: the look
+    would find the mount point otherwise, and gosftpd the disk.
   - Another directory in a folder's place may hold files that nobody meant
     to share, so the window says that it is another one. It compares, by
     device and inode number, with the last one there that could be shared,
@@ -400,10 +413,13 @@ Otherwise the environment could:
     back, and a window that calls a folder another one each time its disk is
     connected teaches people not to read that. So another folder on a disk
     that was away goes unnoticed, and so does one made anew in place of a
-    deleted one while the app does not share, when it gets the number of
-    that one, as on ext4. Its time of birth would tell the two apart, but
-    on Linux Go's standard library does not read it, and not every file
-    system has one.
+    deleted one when it gets the number of that one, as on ext4. Nothing but
+    an open directory keeps a number from being used again: gosftpd has it
+    open while the app shares, until a look finds the folder gone and has
+    gosftpd let go of it. Under Landlock the kernel keeps it for as long as
+    gosftpd runs. The time of birth would tell the two apart, but on Linux
+    Go's standard library does not read it, and not every file system has
+    one.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give

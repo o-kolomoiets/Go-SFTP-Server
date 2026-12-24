@@ -70,6 +70,11 @@ type App struct {
 	// or closed, and replaced what Replaced has not told yet.
 	seen, shared, known map[string]fs.FileInfo
 	replaced            []string
+	// stale is set once a look found another directory than gosftpd opened,
+	// until gosftpd looks again. It refused to when refused is not nil, and
+	// does not before that reports another configuration.
+	stale   bool
+	refused func() bool
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -108,13 +113,8 @@ type Current struct {
 	ByHand []string
 	// Drop is set for a change whose person agreed to lose ByHand with it.
 	Drop bool
-	// Missing are the names of the folders that are not where they were:
-	// moved, renamed or deleted, or on a disk that is not connected; and
-	// Closed, those of them that are there, but that this user has no
-	// permission to open. gosftpd does not start while one is; one that
-	// runs shares the others.
-	Missing, Closed []string
-	People          []supervisor.Person
+	Unshared
+	People []supervisor.Person
 }
 
 // PasswordRewrites reports whether giving someone a password writes
@@ -174,7 +174,7 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	_, _ = a.Poll()
 	a.forgetOthers(s.Folders)
 	found := a.Look(s.Folders)
-	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: found.Missing, Closed: found.Closed, People: ps}, nil
+	return Current{Configured: true, Settings: s, ByHand: byHand, Unshared: found.Unshared, People: ps}, nil
 }
 
 // Form is what the person filled in to share.
@@ -430,7 +430,7 @@ func (a *App) startable(ctx context.Context) error {
 		return err
 	}
 	if found := a.Look(s.Folders); len(found.Missing) > 0 {
-		return &MissingError{Names: found.Missing, Closed: found.Closed}
+		return &MissingError{found.Unshared}
 	}
 	return nil
 }

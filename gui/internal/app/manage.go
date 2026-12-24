@@ -134,8 +134,9 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	if runErr != nil && !changed() {
 		return c, runErr
 	}
+	read := a.G.Layout.Changed()
 	a.mu.Lock()
-	srv, stopping := a.srv, a.stopping
+	srv, stopping, shared, stale := a.srv, a.stopping, a.shared, a.stale
 	if srv != nil {
 		a.reloaded = true
 		a.opensLocked()
@@ -157,6 +158,11 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 		return c, firstErr(runErr, fmt.Errorf("applying the change: %w", err))
 	}
 	c.Reloaded = r.OK
+	if !r.OK { // gosftpd has the folders open that it had
+		a.mu.Lock()
+		a.shared, a.stale, a.refused = shared, stale, read
+		a.mu.Unlock()
+	}
 	c.RestartRequired = r.RestartRequired
 	c.Disconnected = r.Disconnected
 	if r.OK {

@@ -232,6 +232,11 @@ of your own, or a script that runs `gosftpd init --force`.
 - `gosftpd_mounts_unavailable` did not count a mount that a reload had to
   leave out because its directory, though it passed the checks, could not be
   opened.
+- With Landlock, a reload that found a file or a mount in a directory that
+  gosftpd may no longer search said that it is "outside the Landlock ruleset
+  applied at start", and named it in `restart_required`. A restart does not
+  help there: such a mount keeps gosftpd from starting. Now it says
+  `permission denied` only.
 - With the audit log on stdout, the default, the next event killed the
   server once the program reading its stdout had gone, as after `gosftpd
   serve … | head`. Now writing the event fails, and `audit.on_error` says

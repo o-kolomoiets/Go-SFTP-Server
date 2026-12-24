@@ -5,10 +5,12 @@
 package qtui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -124,26 +126,37 @@ func (w *Window) markFound(r *folderRow) {
 	r.find.SetVisible(missing && !closed)
 }
 
-// setMissing marks the folders that cannot be shared now; closed are those
-// of missing that are there, but may not be opened.
-func (w *Window) setMissing(missing, closed []string) {
-	w.cur.Missing, w.cur.Closed = missing, closed
+// setUnshared marks the folders that cannot be shared now.
+func (w *Window) setUnshared(u app.Unshared) {
+	w.cur.Unshared = u
 	for _, r := range w.folders {
 		w.markFound(r)
 	}
 	w.updateEnabled()
 }
 
-// cannotShare says why the folders named missing cannot be shared now, and
-// what to do; closed are those of them that may not be opened.
-func cannotShare(folders []supervisor.Folder, missing, closed []string) string {
+// tellOf marks the folders that cannot be shared now, and returns what the
+// status has to say of those of names.
+func (w *Window) tellOf(u app.Unshared, names []string) string {
+	w.setUnshared(u)
+	w.told = u
+	return cannotShare(w.cur.Settings.Folders, u, names)
+}
+
+// cannotShare says why the folders of names, which are among those of u,
+// cannot be shared now, and what to do.
+func cannotShare(folders []supervisor.Folder, u app.Unshared, names []string) string {
+	remove := len(folders) > len(u.Missing) // one that can be shared has to stay
+	gone, closed := without(names, u.Closed), common(names, u.Closed)
 	var said []string
-	remove := len(folders) > len(missing) // one has to stay
-	if gone := without(missing, closed); len(gone) > 0 {
+	if len(gone) > 0 {
 		said = append(said, notFound(folders, gone, remove))
 	}
-	if closed = slices.DeleteFunc(slices.Clone(closed), func(n string) bool { return !slices.Contains(missing, n) }); len(closed) > 0 {
-		said = append(said, mayNotOpen(folders, closed, remove))
+	if shut := without(closed, u.Reachable); len(shut) > 0 {
+		said = append(said, mayNotOpen(folders, shut, remove, false))
+	}
+	if open := common(closed, u.Reachable); len(open) > 0 {
+		said = append(said, mayNotOpen(folders, open, remove, true))
 	}
 	return strings.Join(said, " ")
 }
@@ -163,12 +176,17 @@ func notFound(folders []supervisor.Folder, names []string, remove bool) string {
 }
 
 // mayNotOpen says that the folders of names are closed to this user, and
-// what to do.
-func mayNotOpen(folders []supervisor.Folder, names []string, remove bool) string {
-	text, next := fmt.Sprintf("You have no permission to open the folder %s%s, so it cannot be shared: ", names[0], at(folders, names[0])), names[0]
+// what to do. reachable is whether people can use some of what is in them
+// all the same.
+func mayNotOpen(folders []supervisor.Folder, names []string, remove, reachable bool) string {
+	text, but, next := fmt.Sprintf("You have no permission to open the folder %s%s, ", names[0], at(folders, names[0])), "so it cannot be shared", names[0]
 	if len(names) > 1 {
-		text, next = fmt.Sprintf("You have no permission to open the folders %s, so they cannot be shared: ", listed(names)), "each"
+		text, but, next = fmt.Sprintf("You have no permission to open the folders %s, ", listed(names)), "so they cannot be shared", "each"
 	}
+	if reachable {
+		but = "but people can still reach files in " + them(names)
+	}
+	text += but + ": "
 	if remove {
 		return text + "to share without " + them(names) + ", press Remove."
 	}
@@ -524,9 +542,10 @@ func (w *Window) folderAccessChanged(r *folderRow) {
 // people may upload to.
 func (w *Window) openToUploads(f supervisor.Folder, p app.Place) {
 	folders, but := w.listedFolders(), ""
-	switch one := []string{f.Name}; {
+	switch {
 	case p.Closed:
-		but = cannotShare(folders, one, one)
+		others := without(w.cur.Missing, []string{f.Name})
+		but = mayNotOpen(folders, []string{f.Name}, len(folders) > len(others)+1, slices.Contains(w.cur.Reachable, f.Name))
 	case p.Locked && !f.PerPerson(): // else it is the folder that holds theirs
 		but = onlyInside(f)
 	}
@@ -589,14 +608,12 @@ func s(names []string) string {
 // findFolder asks where a folder is now that was not found, unless it is
 // back.
 func (w *Window) findFolder(r *folderRow) {
+	folders := w.cur.Settings.Folders
 	w.meanwhile(func() func() {
-		found := w.app.Look([]supervisor.Folder{r.folder})
+		found := w.app.Look(folders)
 		return func() {
-			if len(found.Missing) == 0 || len(found.Closed) > 0 { // it is back, or only closed
-				one := []string{r.folder.Name}
-				found.Missing = append(without(w.cur.Missing, one), found.Missing...)
-				found.Closed = append(without(w.cur.Closed, one), found.Closed...)
-				w.foldersChecked(found)
+			if !slices.Contains(found.Missing, r.folder.Name) || slices.Contains(found.Closed, r.folder.Name) {
+				w.foldersChecked(found) // it is back, or only closed
 				return
 			}
 			where := "Where is the folder " + r.folder.Name + " now?"
@@ -679,22 +696,24 @@ func (w *Window) checkFolders() {
 }
 
 // foldersChecked shows which folders are missing now, and tells of those
-// that were there before, are there again or are others now. While
-// sharing, it has gosftpd look too.
+// that it has not told of (told), and that are there again or are others
+// now. While sharing, it has gosftpd look too.
 func (w *Window) foldersChecked(found app.Found) {
-	gone, back := without(found.Missing, w.cur.Missing), without(w.cur.Missing, found.Missing)
+	if !reflect.DeepEqual(w.cur.Unshared, found.Unshared) {
+		w.setUnshared(found.Unshared)
+	}
+	gone, back, closed := without(found.Missing, w.told.Missing), without(w.told.Missing, found.Missing), w.told.Closed
 	others := w.app.Replaced(found.Missing)
-	closed := w.cur.Closed
 	same := len(gone)+len(back)+len(without(found.Closed, closed))+len(without(closed, found.Closed)) == 0
 	if same && len(others) == 0 && !found.Stale {
 		return
 	}
-	w.setMissing(found.Missing, found.Closed)
+	w.told = found.Unshared
 	w.keepBefore(others)
 	reload := w.state == sharing && (found.Stale || len(back) > 0)
 	back = without(back, others) // which says more
 	var said []string
-	if opened := without(back, without(back, closed)); len(opened) > 0 {
+	if opened := common(back, closed); len(opened) > 0 {
 		said = append(said, "You may open "+folderNamed(opened)+" again.")
 	}
 	if back := without(back, closed); len(back) > 0 {
@@ -707,16 +726,17 @@ func (w *Window) foldersChecked(found app.Found) {
 		gone = found.Missing
 	}
 	if len(gone) > 0 {
-		said = append(said, cannotShare(w.cur.Settings.Folders, gone, found.Closed))
+		said = append(said, cannotShare(w.cur.Settings.Folders, found.Unshared, gone))
 	}
 	if w.state == idle && len(found.Missing) == 0 {
 		said = append(said, "Press Start sharing to share these folders again.")
 	}
 	done := strings.Join(said, " ")
 	if done == "" { // only gosftpd has to look again
-		done = w.status.Text()
+		done = cmp.Or(w.unread, w.status.Text())
 	}
 	if reload {
+		w.unread = done
 		w.do(change{done: done, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return w.app.Recheck(ctx) }})
 		return
 	}
@@ -739,3 +759,6 @@ func (w *Window) keepBefore(names []string) {
 func without(names, others []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(others, n) })
 }
+
+// common returns those of names that are among others.
+func common(names, others []string) []string { return without(names, without(names, others)) }

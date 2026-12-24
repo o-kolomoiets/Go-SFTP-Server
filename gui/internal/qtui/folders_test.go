@@ -294,7 +294,7 @@ func TestFolderCloses(t *testing.T) {
 	if s := status(w); !strings.HasPrefix(s, "The folder Inbox was not found at "+inbox+". If you moved or renamed it, press Find…") {
 		t.Errorf("status: %q", s)
 	}
-	both := on(func() string { return cannotShare(w.cur.Settings.Folders, w.cur.Missing, w.cur.Closed) })
+	both := on(func() string { return cannotShare(w.cur.Settings.Folders, w.cur.Unshared, w.cur.Missing) })
 	if !strings.HasPrefix(both, "The folder Inbox was not found") || !strings.HasSuffix(both, " "+why+docs+", so it cannot be shared: to share another one, press Add folder…, then Remove next to Docs.") {
 		t.Errorf("both: %q", both)
 	}
@@ -324,7 +324,7 @@ func TestFolderCloses(t *testing.T) {
 			t.Errorf("%s told again: %q", name, s)
 		}
 	}
-	if s := on(func() string { return cannotShare(w.cur.Settings.Folders, w.cur.Missing, w.cur.Closed) }); s != "You have no permission to open the folders Inbox and Docs, so they cannot be shared: to share another one, press Add folder…, then Remove next to each." {
+	if s := on(func() string { return cannotShare(w.cur.Settings.Folders, w.cur.Unshared, w.cur.Missing) }); s != "You have no permission to open the folders Docs and Inbox, so they cannot be shared: to share another one, press Add folder…, then Remove next to each." {
 		t.Errorf("both closed: %q", s)
 	}
 }
@@ -419,9 +419,143 @@ func TestClosedWhileConnected(t *testing.T) {
 	if s := status(w); s != "You may open the folders Docs and Inbox again." {
 		t.Errorf("status with both open again: %q", s)
 	}
-	// gosftpd let go of Docs at the change of partner's access.
 	if out, err := sftp(t, w, "partner", key, "put "+key+" /Docs/x\nput "+key+" /Inbox/x\n"); err != nil {
 		t.Errorf("uploads with both open again: %v\n%s", err, out)
+	}
+}
+
+// What people can still do in a folder that this user may not open any more,
+// the window says: whoever is connected keeps what gosftpd has let go of,
+// and nobody who connects gets it.
+func TestClosedButServed(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		closed         string      // the directory, seen from the folder
+		mode           os.FileMode // that it gets
+		another        bool        // another directory took the folder's place
+		own            bool        // each person has a folder of their own in it
+		keeps, reaches bool        // partner, who is connected; whoever connects
+	}{
+		{name: "above", closed: "..", keeps: true},
+		{name: "people's own", closed: ".", own: true, keeps: true},
+		{name: "another one", closed: ".", another: true, keeps: true},
+		{name: "itself", closed: "."},
+		{name: "not to be listed", closed: ".", mode: 0o300, reaches: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			inbox, team := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Team")
+			docs := filepath.Join(team, "Docs")
+			mkdirs(t, inbox, team, docs, filepath.Join(docs, "partner"))
+			w, a, _ := newWindow(t, Options{})
+			key := share(t, w, inbox, docs)
+			if tc.own {
+				stop(t, w)
+				byHand(t, a, func(s string) string { return strings.Replace(s, `"`+docs+`"`, `"`+docs+`/{user}"`, 1) })
+				w = open(t, a, Options{})
+				mainthread.Wait(func() { w.start.Click() })
+				started(t, w)
+			}
+			connect(t, w, "partner", key)
+			if tc.another {
+				rename(t, docs, docs+".away")
+				mkdirs(t, docs)
+			}
+			chmod(t, filepath.Join(docs, tc.closed), tc.mode)
+			look(t, w)
+			settled(t, w, "Docs to be closed", sharing)
+			look(t, w) // which has nothing to add
+			want, waiting := "You have no permission to open the folder Docs at "+docs+", so it cannot be shared: to share without it, press Remove.", ""
+			if tc.reaches {
+				want = "You have no permission to open the folder Docs at " + docs + ", but people can still reach files in it: to share without it, press Remove."
+			}
+			if tc.keeps {
+				waiting = "partner keeps the access they had until they disconnect. Stop sharing ends their connections."
+			}
+			mainthread.Wait(func() {
+				w.tick()
+				if s := w.status.Text(); s != want {
+					t.Errorf("status: %q", s)
+				}
+				if got := w.waiting.Text(); got != waiting || w.restartNow.IsVisible() {
+					t.Errorf("waiting: %q, want %q; Restart now visible %v", got, waiting, w.restartNow.IsVisible())
+				}
+			})
+			if out, err := sftp(t, w, "partner", key, "put "+key+" /Docs/new\n"); (err == nil) != tc.reaches {
+				t.Errorf("an upload to Docs by whoever connects: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// A folder that a change finds missing is told at the next look, also when
+// something else had to be said first.
+func TestChangeFindsMissing(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, docs)
+	w, a := shared(t, inbox, docs)
+	var access map[string]string
+	change := func(what string) {
+		t.Helper()
+		mainthread.Wait(func() {
+			w.checked = time.Now() // no other look
+			if access = map[string]string{"Inbox": "read", "Docs": "full"}; what == "back" {
+				access = map[string]string{"Inbox": "full", "Docs": "full"}
+			}
+			w.applyAccess(person(w, "partner").p, access)
+		})
+		settled(t, w, "a change with Docs "+what, on(func() state { return w.state }))
+		if s := status(w); !strings.HasPrefix(s, "Changed what partner may do.") {
+			t.Errorf("status after a change with Docs %s: %q", what, s)
+		}
+	}
+	rename(t, docs, docs+".away")
+	change("gone")
+	const gone = "The folder Docs was not found at "
+	for _, s := range []string{gone, "read"} { // told once
+		look(t, w)
+		if got := status(w); !strings.HasPrefix(got, s) {
+			t.Errorf("status: %q, want %q…", got, s)
+		}
+		mainthread.Wait(func() { w.setStatus("read") })
+	}
+	rename(t, docs+".away", docs)
+	change("back")
+	look(t, w)
+	mainthread.Wait(func() {
+		if got, r := w.status.Text(), row(t, w, "Docs"); !strings.HasPrefix(got, "Changed what partner may do.") || r.find.IsVisible() {
+			t.Errorf("status after a change that found Docs back: %q, Find… visible %v", got, r.find.IsVisible())
+		}
+	})
+
+	// While sharing, gosftpd may refuse to look: the window says so, and
+	// what it had to say itself once gosftpd does not.
+	mainthread.Wait(func() { w.start.Click() })
+	started(t, w)
+	right, err := os.ReadFile(a.G.Layout.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byHand(t, a, func(s string) string { return s + "\nlistne = 3\n" })
+	rename(t, docs, docs+".away")
+	look(t, w)
+	settled(t, w, "the look to be refused", sharing)
+	refused := status(w)
+	if !strings.HasPrefix(refused, "Error: ") || !strings.Contains(refused, "keeps sharing as before") {
+		t.Errorf("status with a wrong config.toml: %q", refused)
+	}
+	look(t, w)
+	if got := status(w); got != refused {
+		t.Errorf("status after another look: %q", got)
+	}
+	if err := os.WriteFile(a.G.Layout.Config(), right, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	look(t, w)
+	settled(t, w, "gosftpd to look", sharing)
+	if got := status(w); !strings.HasPrefix(got, gone) {
+		t.Errorf("status with config.toml right again: %q", got)
 	}
 }
 

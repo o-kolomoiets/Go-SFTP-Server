@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -716,8 +717,9 @@ func TestMovedAfterAdding(t *testing.T) {
 	}
 }
 
-// A folder in a directory that may not be searched is there, though a look
-// cannot tell which one: gosftpd shares on what it has open.
+// gosftpd has a folder open that is in a directory that may not be searched
+// any more, but could not open it again: it lets go of it once it looks, as
+// of one that is gone.
 func TestClosedAbove(t *testing.T) {
 	a, inbox, docs := newApp(t)
 	above := filepath.Join(filepath.Dir(docs), "above")
@@ -731,12 +733,162 @@ func TestClosedAbove(t *testing.T) {
 		if err := os.Chmod(above, mode); err != nil {
 			t.Fatal(err)
 		}
-		if got := a.Look([]supervisor.Folder{in, d}); got.Stale || slices.Contains(got.Closed, "Docs") != (mode == 0) {
+		if got := a.Look([]supervisor.Folder{in, d}); !got.Stale || slices.Contains(got.Closed, "Docs") != (mode == 0) || got.Kept != nil {
 			t.Errorf("Look with the directory above %v = %+v", mode, got)
+		}
+		if _, err := a.Recheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Look([]supervisor.Folder{in, d}); got.Stale || slices.Contains(got.Closed, "Docs") != (mode == 0) {
+			t.Errorf("Look with the directory above %v, once gosftpd did = %+v", mode, got)
 		}
 	}
 	if got := a.Replaced(nil); got != nil {
 		t.Errorf("%q were replaced", got)
+	}
+}
+
+// gosftpd keeps a folder open that is closed itself, and nobody can do more
+// in it than this user. What people have of their own in one, gosftpd opens
+// when they connect.
+func TestClosedItself(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	homes := filepath.Join(filepath.Dir(docs), "Homes")
+	if err := os.Mkdir(homes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folders := []supervisor.Folder{{Name: "Inbox", Path: inbox}, {Name: "Docs", Path: docs}, {Name: "Homes", Path: filepath.Join(homes, supervisor.UserPlaceholder)}}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, folders...)
+	both := []string{"Docs", "Homes"}
+	closed := func(what string, mode fs.FileMode, want Found) {
+		t.Helper()
+		for _, dir := range []string{docs, homes} {
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := a.Look(folders); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, want %+v", what, got, want)
+		}
+	}
+	start(t, a)
+	closed("closed", 0, Found{Unshared: Unshared{Missing: both, Closed: both, Kept: []string{"Docs"}}})
+	closed("not to be listed", 0o300, Found{Unshared: Unshared{Missing: both, Closed: both, Kept: both, Reachable: both}})
+	if _, err := a.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	closed("closed, once gosftpd looked", 0, Found{Unshared: Unshared{Missing: both, Closed: both, Kept: []string{"Docs"}}})
+	closed("open again", 0o700, Found{})
+
+	// Another one that is closed is not what gosftpd has.
+	if err := errors.Join(os.Rename(docs, docs+".away"), os.Mkdir(docs, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []bool{true, false} {
+		if got := a.Look(folders); got.Stale != stale || !slices.Equal(got.Closed, []string{"Docs"}) || got.Kept != nil {
+			t.Errorf("Look at another one, closed = %+v, want stale %v", got, stale)
+		}
+		if _, err := a.Recheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Nothing is kept by a gosftpd that has stopped.
+	closed("open", 0o700, Found{Stale: true})
+	a.StopNow()
+	<-a.Done()
+	_ = a.Exited()
+	closed("closed while not sharing", 0, Found{Unshared: Unshared{Missing: both, Closed: both}})
+}
+
+// gosftpd refuses to look while its configuration cannot be read, and is
+// asked again once the file is another one: until then it shares a folder on
+// that is gone.
+func TestGoneWhileRefused(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	in, d := supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, in, d)
+	start(t, a)
+	stale := func(what string, want bool) {
+		t.Helper()
+		for range 2 {
+			if got := a.Look([]supervisor.Folder{in, d}); got.Stale != want {
+				t.Errorf("%s: %+v, want stale %v", what, got, want)
+			}
+		}
+	}
+	stale("at first", false)
+	config := a.G.Layout.Config()
+	right, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recheck := func(reloaded bool) {
+		t.Helper()
+		if c, err := a.Recheck(t.Context()); err != nil || c.Reloaded != reloaded {
+			t.Errorf("Recheck = %+v, %v, want reloaded %v", c, err, reloaded)
+		}
+	}
+	for _, text := range []string{string(right) + "\nlistne = 3\n", string(right) + "\nlisten = [\n"} {
+		if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(docs, docs+".away"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		stale("gone", true)
+		recheck(false)
+		stale("refused", false)
+	}
+	if err := os.WriteFile(config, right, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale("the file is right again", true)
+	recheck(true)
+	stale("once gosftpd looked", false)
+
+	// It opened a folder that is gone again, and refuses to let go of it.
+	if err := os.Rename(docs+".away", docs); err != nil {
+		t.Fatal(err)
+	}
+	recheck(true) // as any change does,
+	load(t, a)    // and the window after each
+	if err := errors.Join(os.Rename(docs, docs+".away"), os.WriteFile(config, []byte("listen = ["), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	stale("opened and gone", true)
+	recheck(false)
+	stale("refused again", false)
+	if err := os.WriteFile(config, right, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale("the file is right once more", true)
+}
+
+// A change has gosftpd open a folder that was gone at the last look: when it
+// is gone again at the next, gosftpd still shares it.
+func TestGoneAfterBack(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	in, d := supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, in, d)
+	start(t, a)
+	for _, dirs := range [][2]string{{docs, docs + ".away"}, {docs + ".away", docs}, {docs, docs + ".away"}} {
+		if err := os.Rename(dirs[0], dirs[1]); err != nil {
+			t.Fatal(err)
+		}
+		if dirs[1] == docs {
+			if _, err := a.Recheck(t.Context()); err != nil { // as any change does,
+				t.Fatal(err)
+			}
+			load(t, a) // and the window after each
+			continue
+		}
+		if got := a.Look([]supervisor.Folder{in, d}); !got.Stale {
+			t.Errorf("Look = %+v", got)
+		}
+		if _, err := a.Recheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

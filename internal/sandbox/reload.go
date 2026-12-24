@@ -145,7 +145,8 @@ func MountUse(name string, m *config.Mount) Use {
 // when a directory rule's path is the resolved path or an ancestor of it
 // and still has its (device, inode); in both cases with the rights the
 // use needs. A path that does not exist (a dangling symlink too) is left
-// out, see Create; one that exists but cannot be resolved is not covered.
+// out, see Create, and so is one in a directory that may not be searched;
+// one that exists but cannot be resolved for another reason is not covered.
 // Paths under /dev and /proc never had rules and are left out.
 func (rs *Ruleset) Check(uses []Use) []Finding {
 	if rs == nil {
@@ -159,9 +160,9 @@ func (rs *Ruleset) Check(uses []Use) []Finding {
 		}
 		have, err := rs.rights(path)
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			// A dangling symlink: what reads it reports that, and a
-			// restart would not help.
+		case errors.Is(err, fs.ErrNotExist), closed(err):
+			// A dangling symlink, or a closed directory above: what reads it
+			// reports that, and a restart would not help.
 		case err != nil:
 			findings = append(findings, Finding{Use: u, Checked: path})
 		case have&need != need:
@@ -235,6 +236,12 @@ func (rs *Ruleset) rights(path string) (Rights, error) {
 	return have, nil
 }
 
+// closed reports whether err, of resolving a path, says that a directory
+// above it may not be searched. Its permissions deny that, never Landlock,
+// which lets every path be looked up: a restart does not cure it, and
+// gosftpd might not even start.
+func closed(err error) bool { return errors.Is(err, fs.ErrPermission) }
+
 // grants returns the rights on path, 0 when it cannot be resolved.
 func (rs *Ruleset) grants(path string) Rights {
 	have, _ := rs.rights(path)
@@ -293,7 +300,7 @@ func (rs *Ruleset) Explain(err error, need Rights) error {
 		case serr == nil && info.IsDir():
 			want = ReadDir
 		}
-		if !rs.Covers(path, want) {
+		if _, rerr := rs.rights(path); !closed(rerr) && !rs.Covers(path, want) {
 			return &hintError{err}
 		}
 	}

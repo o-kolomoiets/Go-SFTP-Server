@@ -531,9 +531,15 @@ func reopened(prev, next *Table) (names []string) {
 	return names
 }
 
-// NoAnswer says that the disk of the directory dir does not answer.
+// NoAnswer says that the disk of the directory dir does not answer. macOS
+// holds up a program in the same way that opens a folder which it protects,
+// such as Documents, until somebody has said whether it may.
 func NoAnswer(dir string) string {
-	return dir + " does not answer: its disk hangs, or the server that has it is gone"
+	text := dir + " does not answer: its disk hangs, or the server that has it is gone"
+	if runtime.GOOS == "darwin" {
+		text += ", or macOS asks on the screen whether gosftpd may open it"
+	}
+	return text
 }
 
 // openMount opens the directory of s. When its disk does not answer, kept is

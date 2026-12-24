@@ -519,12 +519,15 @@ key, which people's programs will warn about.
   others. When it is the only one, first add another folder and give each
   person access to it under **Access…**. A folder that you lose the
   permission for while you share it is named too, and the others stay shared.
+  Whoever is connected may keep that folder until they disconnect: the window
+  names them, and **Stop sharing** ends their connections.
 - **"The disk of the folder … does not answer"**, a warning under
   **Activity**: the folder is on a network drive whose server is gone, or on
   a disk that fails. The other folders stay shared, and what you change
   applies as always. People can use the folder again once its disk answers:
   gosftpd then looks at it by itself, and the warning goes away. **Stop
-  sharing** can take longer meanwhile.
+  sharing** can take longer meanwhile. On macOS the reason may also be a
+  question on the screen, whether the app may use the folder: answer it.
 - **"gosftpd does not answer"** after a change: it is saved, but gosftpd did
   not say within 20 seconds that it uses it. **Stop now**, then **Start
   sharing**, applies it.

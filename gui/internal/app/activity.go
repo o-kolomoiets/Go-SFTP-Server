@@ -454,6 +454,7 @@ var plainDetails = []struct {
 	text string // $1 is the person or the folder
 }{
 	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .* does not answer: `), "The disk of the folder $1 does not answer. People cannot use the folder until it does."},
+	{regexp.MustCompile(`^mount "(.+?)" is unavailable: .*: permission denied$`), "You have no permission to open the folder $1. People who sign in now cannot use it until you have."},
 	{regexp.MustCompile(`^mount "(.+?)" is unavailable: `), "The folder $1 cannot be opened: it was moved or deleted, or its disk is not connected. People who sign in now cannot use it until it is back."},
 	{regexp.MustCompile(`^users\.(\S+)\.access\b.*: no mounts: `), "$1 may use no folder: they can sign in, but see nothing."},
 	{regexp.MustCompile(`^users: no users configured: `), "Nobody can sign in: there is no person."},

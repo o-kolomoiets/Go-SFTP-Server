@@ -123,7 +123,8 @@ func TestWaits(t *testing.T) {
 		{waits{pending: path, missing: []string{"In"}, last: true}, "The server has to start again to share the folder Docs. It cannot without the folder In: find it first."},
 		{waits{pending: path, missing: []string{"In"}, closed: []string{"In"}}, "The server has to start again to share the folder Docs. It cannot without the folder In: remove it first."},
 		{waits{pending: path, missing: []string{"In"}, closed: []string{"In"}, last: true}, "The server has to start again to share the folder Docs. It cannot without the folder In: add another one first, then remove it."},
-		{waits{pending: path, missing: []string{"In", "My files"}, closed: []string{"In"}}, "The server has to start again to share the folder Docs. It cannot without the folders In and My files: find or remove them first."},
+		{waits{pending: path, missing: []string{"In", "My files"}, closed: []string{"In"}}, "The server has to start again to share the folder Docs. It cannot without the folders In and My files: find or remove My files, and remove In, first."},
+		{waits{pending: path, missing: []string{"In", "My files"}, closed: []string{"In"}, last: true}, "The server has to start again to share the folder Docs. It cannot without the folders In and My files: find My files, and remove In, first."},
 		{waits{keep: []string{"amy"}, who: []string{"amy"}}, "amy keeps the access they had until they disconnect. Restart now ends their connections."},
 		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect. Stop sharing ends their connections."},
 	} {

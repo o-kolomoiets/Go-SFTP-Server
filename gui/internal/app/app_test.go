@@ -335,7 +335,7 @@ func TestStartErrors(t *testing.T) {
 // not found.
 func isMissing(err error, names ...string) bool {
 	me, ok := errors.AsType[*MissingError](err)
-	return ok && slices.Equal(me.Names, names)
+	return ok && slices.Equal(me.Missing, names)
 }
 
 // A server that dies is reported with what it logged.

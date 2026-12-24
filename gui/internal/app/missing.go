@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,16 +20,31 @@ import (
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
 )
 
-// MissingError is a start that was not made because folders are not where
-// the configuration has them, or are closed to this user: gosftpd does not
-// start without them.
-type MissingError struct {
-	Names  []string // of the folders
-	Closed []string // those of Names that are there, but closed
+// Unshared are the names of the folders that cannot be shared now: gosftpd
+// does not start while there is one. One that runs shares the others.
+type Unshared struct {
+	// Missing are all of them: not where they were, because they were
+	// moved, renamed or deleted, on a disk that is not connected or does
+	// not answer, or closed.
+	Missing []string
+	// Closed are those of Missing that are there, but that this user has
+	// no permission to open.
+	Closed []string
+	// Kept are those of Closed that gosftpd has open since before they were
+	// closed, and shares on as they are: with whoever connects later as with
+	// those connected, and nobody can do more there than this user.
+	Kept []string
+	// Reachable are those of Kept where that is something: this user may not
+	// list the folder, but use what is in it by name.
+	Reachable []string
 }
 
+// MissingError is a start that was not made because of folders that cannot
+// be shared now.
+type MissingError struct{ Unshared }
+
 func (e *MissingError) Error() string {
-	return "folders that cannot be shared now: " + strings.Join(e.Names, ", ")
+	return "folders that cannot be shared now: " + strings.Join(e.Missing, ", ")
 }
 
 // statTimeout is how long a look waits for the folders: one on a network
@@ -37,15 +53,10 @@ const statTimeout = 3 * time.Second
 
 // Found is what a look for the shared folders found.
 type Found struct {
-	// Missing are the names of the folders that gosftpd cannot share now:
-	// not there, on a disk that does not answer, or closed.
-	Missing []string
-	// Closed are those of Missing that are there, but that this user has
-	// no permission to open.
-	Closed []string
+	Unshared
 	// Stale is set when gosftpd has to look too (Recheck), which it does
 	// not by itself: it keeps a directory open, and shares it on, also
-	// when it is moved or deleted.
+	// when it is moved or deleted, or one above it is closed.
 	Stale bool
 }
 
@@ -86,6 +97,10 @@ func (a *App) Look(folders []supervisor.Folder) Found {
 			found.Missing = append(found.Missing, f.Name)
 		}
 	}
+	a.mu.Lock()
+	stale, refused := a.srv != nil && a.stale, a.refused
+	a.mu.Unlock()
+	found.Stale = stale && (refused == nil || refused())
 	return found
 }
 
@@ -93,7 +108,7 @@ func (a *App) Look(folders []supervisor.Folder) Found {
 // gosftpd shares as f, and keeps for Replaced that another directory is
 // there than the last one that could be shared.
 func (a *App) compare(found *Found, f supervisor.Folder, l *look) {
-	if l.dir == nil && (l.there || l.closed) {
+	if l.there && l.dir == nil {
 		return // there, but not to be looked at
 	}
 	dir := f.Dir()
@@ -102,27 +117,38 @@ func (a *App) compare(found *Found, f supervisor.Folder, l *look) {
 	if a.seen == nil {
 		a.seen, a.known = map[string]fs.FileInfo{}, map[string]fs.FileInfo{}
 	}
-	a.seen[dir] = l.dir
+	shared, opened := a.shared[dir]
+	opens := l.dir // what gosftpd has open once it looks too
+	if l.closed && !os.SameFile(shared, l.dir) {
+		opens = nil // it keeps one that was closed since, but cannot open one
+	}
+	a.seen[dir] = opens
 	if a.srv != nil {
-		shared, opened := a.shared[dir]
 		switch {
-		case !opened && l.dir != nil: // a new folder, which gosftpd has just opened
-			a.shared[dir] = l.dir
-		case opened && shared == nil && l.dir == nil:
-		case !os.SameFile(shared, l.dir):
-			found.Stale = true
+		case !opened && opens != nil: // a new folder, which gosftpd has just opened
+			a.shared[dir] = opens
+		case opened && shared == nil && opens == nil:
+		case !os.SameFile(shared, opens):
+			a.stale = true
+		case l.closed && (l.passable || !f.PerPerson()):
+			// Each person's own folder is opened when they connect, which
+			// the one above it has to let gosftpd do.
+			found.Kept = append(found.Kept, f.Name)
+			if l.passable {
+				found.Reachable = append(found.Reachable, f.Name)
+			}
 		}
 	}
 	known := a.known[dir]
 	switch {
+	case l.closed: // Replaced tells of it once it can be shared
+		return
 	case l.dir == nil:
 		if known != nil && !sameDisk(known, l.above) {
 			// Gone with its disk, on which it may have another number
 			// once that is back: nothing tells then which one it is.
 			delete(a.known, dir)
 		}
-		return
-	case l.closed: // Replaced tells of it once it can be shared
 		return
 	case known != nil && !os.SameFile(known, l.dir) && !slices.Contains(a.replaced, f.Name):
 		a.replaced = append(a.replaced, f.Name)
@@ -145,8 +171,8 @@ func sameDisk(a, b fs.FileInfo) bool {
 // so, once: those of missing, which cannot be shared now, only later. One
 // that is gone with its disk is not compared with what is there later. Nor
 // is a directory noticed that was made anew in place of a deleted one and
-// got its number, as on ext4: gosftpd, while it shares, keeps the old one
-// open and with it the number.
+// got its number, as on ext4. No other one gets it while gosftpd holds the
+// deleted one: open, until a look finds it gone, or by a rule of Landlock.
 func (a *App) Replaced(missing []string) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -201,6 +227,7 @@ func (a *App) At(dir string) Place {
 // little old: then the next one finds another directory, and gosftpd is
 // asked once more than it had to be. a.mu is held.
 func (a *App) opensLocked() {
+	a.stale, a.refused = false, nil
 	a.shared = maps.Clone(a.seen)
 	if a.shared == nil {
 		a.shared = map[string]fs.FileInfo{}
@@ -211,7 +238,7 @@ func (a *App) opensLocked() {
 // answer holds up the one goroutine that asked it, not one more every
 // time somebody asks.
 type looks struct {
-	stat   func(string) (fs.FileInfo, error) // os.Stat; tests replace it,
+	stat   func(string) (fs.FileInfo, error) // statDir; tests replace it,
 	access func(string, uint32) error        // and syscall.Access
 	mu     sync.Mutex
 	open   map[string]*look
@@ -224,6 +251,19 @@ type look struct {
 	above  fs.FileInfo   // when none is there: the nearest thing that is, the file in its place or a directory above it
 	closed bool          // it is there, but this user has no permission to open it
 	locked bool          // nor to write to it
+	// passable is set when this user may use what is in dir by name, which
+	// may be when dir is closed: when they may not list it.
+	passable bool
+}
+
+// statDir is os.Stat for a directory. On Linux the slash at the end mounts
+// a disk that is mounted on demand, as opening the directory does: without
+// it there is another directory, the mount point, until gosftpd starts.
+func statDir(dir string) (fs.FileInfo, error) {
+	if runtime.GOOS == "linux" {
+		dir += "/"
+	}
+	return os.Stat(dir)
 }
 
 // ask looks for the directory dir with stat and access. It does not open
@@ -231,12 +271,13 @@ type look struct {
 // protects. That macOS keeps one from programs (EPERM) is for gosftpd to
 // report: only the permissions of the folder count here (EACCES).
 func (l *look) ask(dir string, stat func(string) (fs.FileInfo, error), access func(string, uint32) error) {
-	const mayOpen, mayWrite = 4 | 1, 2 // R_OK|X_OK, W_OK
+	const mayOpen, mayWrite, mayPass = 4 | 1, 2, 1 // R_OK|X_OK, W_OK, X_OK
 	fi, err := stat(dir)
 	switch {
 	case err == nil && fi.IsDir():
 		l.dir = fi
 		l.closed = errors.Is(access(dir, mayOpen), syscall.EACCES)
+		l.passable = !l.closed || !errors.Is(access(dir, mayPass), syscall.EACCES)
 		l.there = !l.closed
 		err = access(dir, mayWrite)
 		l.locked = errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EROFS)
@@ -267,7 +308,7 @@ func (ls *looks) at(dir string) *look {
 	ls.open[dir] = l
 	stat, access := ls.stat, ls.access
 	if stat == nil {
-		stat = os.Stat
+		stat = statDir
 	}
 	if access == nil {
 		access = syscall.Access

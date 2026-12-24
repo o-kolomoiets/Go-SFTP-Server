@@ -129,7 +129,7 @@ func (w *Window) afterChange() {
 // began; wasSharing is whether gosftpd shared then.
 func (w *Window) changed(done string, before served, c app.Change, err error, wasSharing bool) {
 	if c.Reloaded {
-		w.pending, w.held = c.RestartRequired, false
+		w.pending, w.held, w.unread = c.RestartRequired, false, ""
 	}
 	w.updateEnabled()
 	if wasSharing && w.state != sharing {
@@ -260,9 +260,9 @@ func onlyRead(access map[string]string, folder string) {
 }
 
 // served is what gosftpd serves: a configuration, less what of it waits for
-// a restart (pending) and the folders that are missing. A closed one is
-// served: gosftpd has it open, and whoever is connected can use it as
-// little as others until it can be opened again.
+// a restart (pending) and the folders that are missing. A closed one that it
+// kept open is served: whoever connects can do as little there as those who
+// are connected, until it can be opened again.
 type served struct {
 	cur     app.Current
 	pending []string
@@ -275,7 +275,7 @@ func (w *Window) now() served { return served{w.cur, w.pending} }
 // permissions. ok is false for someone who may not sign in.
 func (v served) to(name string) (access map[string]string, ok bool) {
 	access, ok = effective(v.cur, name)
-	for _, folder := range without(v.cur.Missing, v.cur.Closed) {
+	for _, folder := range without(v.cur.Missing, v.cur.Kept) {
 		delete(access, folder)
 	}
 	for _, k := range v.pending {
@@ -359,18 +359,25 @@ func (n waits) text() string {
 }
 
 // first says what to do about the folders missing before a restart, of what
-// the window offers for them.
+// the window offers for them: Find… only for one that is not there.
 func (n waits) first() string {
-	it := them(n.missing)
-	switch find := len(n.closed) < len(n.missing); {
-	case find && n.last:
-		return "find " + it + " first"
-	case find:
-		return "find or remove " + it + " first"
-	case n.last:
-		return "add another one first, then remove " + it
+	gone, closed := them(n.missing), them(n.missing)
+	if len(n.closed) > 0 && len(n.closed) < len(n.missing) {
+		gone, closed = listed(without(n.missing, n.closed)), listed(n.closed)
 	}
-	return "remove " + it + " first"
+	find := "find or remove " + gone
+	if n.last {
+		find = "find " + gone
+	}
+	switch {
+	case len(n.closed) == 0:
+		return find + " first"
+	case len(n.closed) < len(n.missing):
+		return find + ", and remove " + closed + ", first"
+	case n.last:
+		return "add another one first, then remove " + closed
+	}
+	return "remove " + closed + " first"
 }
 
 // mountKey matches a mount's key: $1 or $2 is the mount's name, $3 the key.
@@ -453,7 +460,14 @@ func (w *Window) showWaiting() {
 	text := ""
 	if w.state == sharing && !w.busy && !w.restartDue() { // else it is on its way
 		text = waits{
-			pending: w.pending, keep: w.keepers(), who: w.who,
+			// Under Landlock, gosftpd asks for a restart also to share a folder
+			// that this user may not open, which none helps. It looks again,
+			// and says what that needs, once they may.
+			pending: slices.DeleteFunc(slices.Clone(w.pending), func(k string) bool {
+				folder, key := mountOf(k)
+				return key == "path" && slices.Contains(w.cur.Missing, folder)
+			}),
+			keep: w.keepers(), who: w.who,
 			missing: w.cur.Missing, closed: w.cur.Closed, last: len(w.cur.Missing) == len(w.folders), held: w.held,
 		}.text()
 	}
@@ -549,8 +563,7 @@ func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
 	if _, ok := errors.AsType[*app.KeptError](err); ok {
 		const kept = "The server was not restarted, and shares as before"
 		if me, ok := errors.AsType[*app.MissingError](err); ok {
-			w.setMissing(me.Names, me.Closed)
-			w.fail(kept+". "+cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), "")
+			w.fail(kept+". "+w.tellOf(me.Unshared, me.Missing), "")
 		} else { // when closing the window ended it, afterChange says more
 			w.fail(kept+": "+err.Error(), commandOf(err))
 		}

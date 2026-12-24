@@ -80,6 +80,7 @@ func TestFilter(t *testing.T) {
 func TestPlainRecord(t *testing.T) {
 	for err, want := range map[string]string{
 		`mount "Docs" is unavailable: open /srv/docs: no such file or directory`:                                    "The folder Docs cannot be opened: ",
+		`mount "Docs" is unavailable: open /srv/team/docs: permission denied`:                                       "You have no permission to open the folder Docs.",
 		`mount "Docs" is unavailable: /srv/docs does not answer: its disk hangs, or the server that has it is gone`: "The disk of the folder Docs does not answer.",
 	} {
 		if got := PlainRecord(supervisor.LogRecord{Level: "WARN", Msg: "mount unavailable", Attrs: map[string]any{"err": err}}); !strings.HasPrefix(got, want) {

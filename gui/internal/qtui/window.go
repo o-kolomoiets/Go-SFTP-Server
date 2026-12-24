@@ -136,6 +136,13 @@ type Window struct {
 	// last began at checked.
 	checking bool
 	checked  time.Time
+	// told are the folders that cannot be shared now that the status told
+	// of. A change that finds another one says nothing of it: the next look
+	// does.
+	told app.Unshared
+	// unread is what a look had to say when gosftpd refused to look too,
+	// which said something else, "" once it did.
+	unread string
 	// lost is the control that gets the focus back, nil for none, and
 	// keeping is set while keepFocus runs.
 	lost    *lostFocus
@@ -380,7 +387,7 @@ func (w *Window) Show() {
 			case w.opts.StartSharing:
 				w.startSharing()
 			case len(cur.Missing) > 0:
-				w.setStatus(cannotShare(cur.Settings.Folders, cur.Missing, cur.Closed))
+				w.setStatus(w.tellOf(cur.Unshared, cur.Missing))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -407,6 +414,7 @@ func (w *Window) show(cur app.Current) {
 		w.port.SetValue(cur.Port())
 	}
 	w.cur = cur
+	w.told = app.Unshared{Missing: common(w.told.Missing, cur.Missing), Closed: common(w.told.Closed, cur.Missing)}
 	w.showConfig()
 }
 
@@ -580,9 +588,8 @@ func (w *Window) startFailed(err error, before, warnings string) {
 		w.fail(before+summary, more)
 	}
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
-		w.setMissing(me.Names, me.Closed)
 		before = cmp.Or(before, "Sharing did not start. ")
-		fail(cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), warnings)
+		fail(w.tellOf(me.Unshared, me.Missing), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
@@ -624,7 +631,7 @@ func joinNonEmpty(parts ...string) string {
 // without the person added next would mislead.
 func (w *Window) started(d supervisor.Details, user, msg string) {
 	w.showDetails(d, user)
-	w.who, w.has, w.pending, w.held = nil, nil, nil, false
+	w.who, w.has, w.pending, w.held, w.unread = nil, nil, nil, false, ""
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
 	if msg == "" {
