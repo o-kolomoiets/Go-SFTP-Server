@@ -166,6 +166,7 @@ func TestFoldersAtRandom(t *testing.T) {
 }
 
 func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.Rand) {
+	t.Helper()
 	dir := t.TempDir()
 	inbox := filepath.Join(dir, "Inbox")
 	d := &docs{t: t, above: filepath.Join(dir, "Team"), own: own}

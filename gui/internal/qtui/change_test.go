@@ -117,6 +117,31 @@ func TestKeepersAndGain(t *testing.T) {
 	}
 }
 
+// What a connection got is what gosftpd served when it began: not what the
+// files say now, nor what gosftpd read since.
+func TestGranted(t *testing.T) {
+	config := func(docs string) served {
+		return served{cur: app.Current{People: []supervisor.Person{{Name: "amy", Status: "active", Access: map[string]string{"Docs": docs}}}}}
+	}
+	w := &Window{
+		cur: config("full").cur, serves: config("readwrite"), before: config("read"), reads: 2,
+		has: map[string]grant{"known": {access: map[string]string{"Docs": "upload"}}, "ended": {}},
+	}
+	var got []string
+	for id, g := range w.granted([]supervisor.Session{
+		{ConnID: "known", User: "amy", Reloads: 2},
+		{ConnID: "since", User: "amy", Reloads: 2},
+		{ConnID: "before", User: "amy", Reloads: 1},
+		{ConnID: "next", User: "amy", Reloads: 3}, // what gosftpd serves then is not shown yet
+	}) {
+		got = append(got, id+" "+g.access["Docs"])
+	}
+	slices.Sort(got)
+	if want := []string{"before read", "known upload", "since readwrite"}; !slices.Equal(got, want) {
+		t.Errorf("granted %q, want %q", got, want)
+	}
+}
+
 func TestWaits(t *testing.T) {
 	path, upload := []string{"mounts.Docs.path"}, []string{`mounts."My files".read_only`, "mounts.In.path", "mounts.Docs.path", "metrics.listen"}
 	for _, tc := range []struct {
@@ -387,6 +412,16 @@ func TestNoAnswer(t *testing.T) {
 			t.Errorf("status %q, partner %+v", s, person(w, "partner").p)
 		}
 	})
+
+	// Once it does, the window says so.
+	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "gosftpd to read its configuration", func() bool { return w.unread == unread{} })
+	look(t, w)
+	if s := status(w); s != "gosftpd has read its configuration now, and what was changed applies." {
+		t.Errorf("status once it has: %q", s)
+	}
 }
 
 // Closing the window during a change closes it once the change is done,

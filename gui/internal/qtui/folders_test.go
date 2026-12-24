@@ -5,6 +5,7 @@
 package qtui
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -496,7 +497,7 @@ func TestChangeFindsMissing(t *testing.T) {
 	mkdirs(t, inbox, docs)
 	w, a := shared(t, inbox, docs)
 	var access map[string]string
-	change := func(what string) {
+	allow := func(what string) {
 		t.Helper()
 		mainthread.Wait(func() {
 			w.checked = time.Now() // no other look
@@ -511,7 +512,7 @@ func TestChangeFindsMissing(t *testing.T) {
 		}
 	}
 	rename(t, docs, docs+".away")
-	change("gone")
+	allow("gone")
 	const gone = "The folder Docs was not found at "
 	for _, s := range []string{gone, "read"} { // told once
 		look(t, w)
@@ -521,7 +522,7 @@ func TestChangeFindsMissing(t *testing.T) {
 		mainthread.Wait(func() { w.setStatus("read") })
 	}
 	rename(t, docs+".away", docs)
-	change("back")
+	allow("back")
 	look(t, w)
 	mainthread.Wait(func() {
 		if got, r := w.status.Text(), row(t, w, "Docs"); !strings.HasPrefix(got, "Changed what partner may do.") || r.find.IsVisible() {
@@ -549,13 +550,51 @@ func TestChangeFindsMissing(t *testing.T) {
 	if got := status(w); got != refused {
 		t.Errorf("status after another look: %q", got)
 	}
-	if err := os.WriteFile(a.G.Layout.Config(), right, 0o600); err != nil {
-		t.Fatal(err)
+	// It is asked again once the file is another one, which the status tells
+	// when that is refused for something else.
+	for _, tc := range []struct{ added, want string }{
+		{"# still wrong", "read"},
+		{"port = 3", "Error: gosftpd refused to read its configuration (config), and shares as before until it can."},
+	} {
+		byHand(t, a, func(s string) string { return s + tc.added + "\n" })
+		mainthread.Wait(func() { w.setStatus("read") })
+		look(t, w)
+		settled(t, w, "another look to be refused", sharing)
+		if got := status(w); got != tc.want {
+			t.Errorf("status once %q was refused too: %q", tc.added, got)
+		}
 	}
+	repair := func() {
+		t.Helper()
+		if err := os.WriteFile(a.G.Layout.Config(), right, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repair()
 	look(t, w)
 	settled(t, w, "gosftpd to look", sharing)
 	if got := status(w); !strings.HasPrefix(got, gone) {
 		t.Errorf("status with config.toml right again: %q", got)
+	}
+
+	// A change that applies says so: that gosftpd reads its configuration
+	// again needs no word then.
+	rename(t, docs+".away", docs)
+	look(t, w)
+	settled(t, w, "Docs to be shared again", sharing)
+	byHand(t, a, func(s string) string { return s + "\nlistne = 3\n" })
+	mainthread.Wait(func() {
+		w.do(change{look: true, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return a.Recheck(ctx) }})
+	})
+	settled(t, w, "gosftpd to refuse", sharing)
+	if got := status(w); !strings.Contains(got, "gosftpd refused to read its configuration") {
+		t.Errorf("status of a refusal: %q", got)
+	}
+	repair()
+	allow("shared")
+	look(t, w)
+	if got := status(w); !strings.HasPrefix(got, "Changed what partner may do.") {
+		t.Errorf("status after a change that gosftpd read, and a look: %q", got)
 	}
 }
 

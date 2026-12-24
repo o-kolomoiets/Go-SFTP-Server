@@ -340,10 +340,10 @@ type look struct {
 	passable bool
 }
 
-// same reports whether x and y found the same: a directory, closed to this
-// user or not, or none.
-func (x *look) same(y *look) bool {
-	return x.closed == y.closed && (x.dir == nil) == (y.dir == nil) && (x.dir == nil || os.SameFile(x.dir, y.dir))
+// same reports whether l and other found the same: a directory, closed to
+// this user or not, or none.
+func (l *look) same(other *look) bool {
+	return l.closed == other.closed && (l.dir == nil) == (other.dir == nil) && (l.dir == nil || os.SameFile(l.dir, other.dir))
 }
 
 // statDir is os.Stat for a directory. On Linux the slash at the end mounts

@@ -729,6 +729,22 @@ func TestMovedAfterAdding(t *testing.T) {
 		}
 		load(t, a)
 	}
+
+	// Another one takes its place at once: gosftpd has the one open that was
+	// there when somebody chose it.
+	cur := load(t, a)
+	if p := a.At(docs); p != (Place{}) {
+		t.Fatalf("At(%s) = %+v", docs, p)
+	}
+	if _, err := a.SetFolders(t.Context(), cur, []supervisor.Folder{in, d}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Rename(docs, docs+".away"), os.Mkdir(docs, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if found := a.Look([]supervisor.Folder{in, d}); !found.Stale {
+		t.Errorf("Look once another took its place = %+v", found)
+	}
 }
 
 // gosftpd has a folder open that is in a directory that may not be searched
@@ -888,6 +904,18 @@ func TestGoneWhileRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale("the file is right once more", true)
+
+	// It is started again instead: that is as good as reading the file.
+	a.Stop()
+	<-a.Done()
+	if err := a.Exited(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(docs+".away", docs); err != nil {
+		t.Fatal(err)
+	}
+	start(t, a)
+	stale("started again", false)
 }
 
 // A change has gosftpd open a folder that was gone at the last look: when it
@@ -1032,12 +1060,14 @@ func TestDisputed(t *testing.T) {
 		}
 	}
 	look("at first", false)
-	rename(docs, docs+".away")
-	meanwhile()
-	rename(docs+".away", docs)
-	look("gone only as gosftpd looked", true, "Docs")
-	recheck()
-	look("shared again", false)
+	for range 2 { // each time
+		rename(docs, docs+".away")
+		meanwhile()
+		rename(docs+".away", docs)
+		look("gone only as gosftpd looked", true, "Docs")
+		recheck()
+		look("shared again", false)
+	}
 
 	rename(docs, docs+".away")
 	look("gone", true)

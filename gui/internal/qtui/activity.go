@@ -14,6 +14,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
+	"github.com/o-kolomoiets/go-sftp-server/gui/internal/supervisor"
 )
 
 // The Activity section (M5b-05, ADR 0013 "Activity"): the server's
@@ -86,21 +87,7 @@ func (w *Window) readActivity() {
 	if w.state == sharing && !w.busy && snap.Reloads != w.reads {
 		w.obeyed()
 	}
-	has := map[string]grant{}
-	for _, s := range snap.Connected {
-		got, known := w.has[s.ConnID]
-		switch {
-		case known:
-		case s.Reloads < w.reads: // it began before gosftpd read this configuration
-			got, _ = w.before.grant(s.User)
-		case s.Reloads > w.reads: // after it read one that do has still to show
-			continue
-		default:
-			got, _ = w.serves.grant(s.User)
-		}
-		has[s.ConnID] = got
-	}
-	w.has = has
+	w.has = w.granted(snap.Connected)
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who
@@ -113,6 +100,26 @@ func (w *Window) readActivity() {
 		w.whoChanged()
 	}
 	w.showActivity(false)
+}
+
+// granted is what the connections of sessions got, by connection: what
+// gosftpd served when each began.
+func (w *Window) granted(sessions []supervisor.Session) map[string]grant {
+	has := map[string]grant{}
+	for _, s := range sessions {
+		got, known := w.has[s.ConnID]
+		switch {
+		case known:
+		case s.Reloads < w.reads: // it began before gosftpd read this configuration
+			got, _ = w.before.grant(s.User)
+		case s.Reloads > w.reads: // after it read one that do has still to show
+			continue
+		default:
+			got, _ = w.serves.grant(s.User)
+		}
+		has[s.ConnID] = got
+	}
+	return has
 }
 
 // showActivity shows the last snapshot; force redraws the table even
