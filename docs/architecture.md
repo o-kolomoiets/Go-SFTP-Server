@@ -1,9 +1,9 @@
 # Architecture
 
 gosftpd is one Go binary. `cmd/gosftpd` calls `internal/cli`, and all code
-is under `internal/`: there is no public Go API (ADR 0001). The desktop GUI
+is under `internal/`: there is no public Go API (ADR 0001). The desktop app
 is a separate Go module, `gui/`, that runs gosftpd as a child process
-([below](#the-desktop-gui)). This document describes the code as it is; why
+([below](#the-desktop-app)). This document describes the code as it is; why
 it is so is in the [design decisions](adr/), named here by number.
 
 ## Packages
@@ -104,8 +104,10 @@ a third one ends the process.
    that reads through `sftpd.Gate`. When the client ends the session, the
    server sends `exit-status` and writes `session.end`.
 
-A panic ends one session or one connection, never the server ([ADR
-0016](adr/0016-contain-panics.md)). Go lets only the goroutine that panics
+A panic ends one session or one connection, not the server ([ADR
+0016](adr/0016-contain-panics.md)); only one in a goroutine that runs nothing
+but library code still ends the process, as running out of memory does, and
+the packaged unit then starts it again. Go lets only the goroutine that panics
 recover, so every goroutine defers `obs.Metrics.Contain`, and every method
 that `pkg/sftp` calls in its own goroutines recovers by itself
 (`sftpd/serve.go`). `obs/rules_test.go` checks the first, and that every
@@ -126,8 +128,8 @@ lock is released by a `defer`; `TestMethodsRecover` checks the second.
    it: `/mount/path`, or `/path` for a user with one mount (`flatten`, on by
    default). It does the operation through the mount's `os.Root`, so that
    no path leaves the mount, symlinks included. Uploads follow the mount's
-   conflict policy, and go through a temporary file with `atomic_uploads`
-   and under `on_conflict = "version"`.
+   conflict policy, and go through a temporary file with `atomic_uploads`,
+   and under `on_conflict = "version"` when they replace a file.
 4. `vfs` returns errors of its own; `sftpd` maps them to SFTP status codes
    with fixed messages, which never name a host path.
 5. The operation writes an audit event when its category is in
@@ -138,7 +140,9 @@ lock is released by a `defer`; `TestMethodsRecover` checks the second.
 ## Reload
 
 SIGHUP runs the reload loop (`internal/cli/reload.go`, ADR 0005); under
-`--ephemeral` and in atmoz mode it is only logged. The loop tells systemd it
+`--ephemeral` and in atmoz mode it is only logged. So does a disk that did not
+answer at the last reload, once it does ([A disk that does not
+answer](operations.md#a-disk-that-does-not-answer)). The loop tells systemd it
 is reloading, reopens the audit log, then reads and checks the
 configuration again. An invalid configuration keeps the running one; parts
 that cannot be used are handled one by one: host keys that cannot be loaded
@@ -179,7 +183,7 @@ layout of the image and the packages are listed in
 [compatibility.md](compatibility.md), which also says which of them may
 change.
 
-## The desktop GUI
+## The desktop app
 
 `gui/` is a module of its own (`go.mod` there), so that the server does not
 depend on Qt (ADR 0013). `gosftpd-gui` runs gosftpd: it changes the
@@ -193,7 +197,7 @@ configuration only through gosftpd's commands (`init`, `config show --json`,
 | `gui/internal/qtui` | The window, in Qt 6 Widgets through miqt: the only package that knows the toolkit |
 | `gui/internal/app` | What the window does: sharing, users, who is connected |
 | `gui/internal/supervisor` | Runs gosftpd and reads what it prints |
-| `gui/internal/gosftpdtest` | Helpers for the GUI's tests |
+| `gui/internal/gosftpdtest` | Helpers for the app's tests |
 
 ## See also
 

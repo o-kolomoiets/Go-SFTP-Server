@@ -120,6 +120,10 @@ gosftpd.
 - Use `on_conflict = "rename"` (the default) or `"reject"` for drop-boxes,
   `"version"` for folders that are synced, and `"overwrite"` only for users
   you trust with existing data.
+- Keep `resume = "own"`, the default from v0.6.0, where several people upload
+  to one mount: with `"append-only"`, the default before, each of them can
+  append to everybody's files. The full example of v0.5.0 set it, so look for
+  the line if your configuration began as a copy of that.
 - Use `atomic_uploads = true` where another program picks up new files, so
   it never sees a partial one.
 - Use `symlinks = "deny"` if local users can create links in served
@@ -133,7 +137,7 @@ gosftpd.
   not their rate. The time connections hold a slot without logging in
   counts toward a ban, with wrong passwords and rejected keys
   ([`[auth.ban]`](../configuration.md#authban)), but a client with many
-  addresses gets a round from each. Rate-limit new connections in the
+  addresses gets at least a round from each. Rate-limit new connections in the
   firewall, which also bounds the CPU spent on key exchanges
   (CVE-2002-20001, "DHEat"): during such a flood, key exchanges of
   legitimate clients can run out of `handshake_timeout`, and that time
@@ -151,9 +155,9 @@ gosftpd.
   `max_connections_per_ip`. One client's wrong passwords ban all of them; if
   that happens, list the address in `auth.ban.exempt` rather than turning
   bans off.
-- A monitoring check that connects and then waits for `handshake_timeout`
-  gets its host banned. Let it close the connection at once, use `gosftpd
-  healthcheck`, or list its host in `auth.ban.exempt`.
+- A monitoring check that connects every minute and then waits for
+  `handshake_timeout` gets its host banned. Let it close the connection at
+  once, use `gosftpd healthcheck`, or list its host in `auth.ban.exempt`.
 - Behind a load balancer, have it send PROXY protocol and list only its own
   addresses in `server.trusted_proxies`; firewall gosftpd's port so that
   nothing else reaches it
@@ -173,9 +177,9 @@ The checklist above is for a server. For `gosftpd-gui` on your own computer
 
 - Share a folder made for it, not your home folder or your documents.
 - Let the app generate passwords, or use public keys.
-- It listens on port 2022 on every network the computer is on. Open the
-  firewall, or forward the port on your router, only while you share, and
-  press **Stop sharing** when the files have arrived.
+- It listens on every network the computer is on, on port 2022 unless you
+  chose another. Open the firewall, or forward the port on your router, only
+  while you share, and press **Stop sharing** when the files have arrived.
 - For a server that always runs, install the service instead
   ([install.md](../install.md)): it has a user and a sandbox of its own.
 - Keep the app up to date. The macOS app carries its own Qt, which macOS does

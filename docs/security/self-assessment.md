@@ -2,7 +2,7 @@
 
 How gosftpd measures up to its own security checklist,
 [ROADMAP §7.2](../../ROADMAP.md#72-security-checklist), checked against
-the code on 2026-12-15 (M6). The controls themselves are described in
+the code on 2026-12-15. The controls themselves are described in
 [security.md](../security.md); the threats they answer, in the
 [threat model](threat-model.md).
 
@@ -42,7 +42,7 @@ file named.
 | govulncheck clean | Met | CI job `vuln` scans the main and tools modules on every change, job `gui` the desktop app's; `vuln.yml` scans the latest release each week | `.github/workflows/ci.yml`, `.github/workflows/vuln.yml` |
 | Handshake deadline | Met: one deadline for key exchange and login | `internal/server/server.go` | `TestSilentClientTimesOut` (fails without the deadline) |
 | Only `session` channels and the `sftp` subsystem | Met | `internal/server/server.go` | `TestOnlySFTPSubsystem`: exec, shell, another subsystem, `direct-tcpip` |
-| `exit-status` | Met | `internal/server/server.go` | `TestExitStatus` (status 0; the failure status has no test) |
+| `exit-status` | Met | `internal/server/server.go` | `TestExitStatus` (status 0), `TestPanicEndsOnlyItsSession` (status 1) |
 | `DiscardRequests` | Met differently ([ADR 0008](../adr/0008-host-key-rotation.md)): every global request is refused except `hostkeys-prove-00@openssh.com` | `internal/server/hostkeys.go` | `TestHostKeyAnnouncement`, `TestHostKeyProofRefused` |
 | All file operations through `os.Root` | Met: `renameat2` and `unlinkat` take directory descriptors opened through it and a single name | `internal/vfs` | `TestLexicalEscape`, `TestSymlinkEscape`, `FuzzResolveInRoot`, `TestErrorsDoNotLeakHostPaths` |
 | One `resolve()` for all paths, the rename target too | Met. A resume on a name redirected to an upload's copy reuses the name `resolve()` gave the copy; it stays inside the mount | `internal/vfs/session.go` | `TestResolve`, `FuzzResolve`, `TestSymlinkEscape` |
@@ -79,15 +79,15 @@ file named.
 | argon2id `m=19456,t=2,p=1` | Met for new hashes; imported hashes up to 64 MiB and bcrypt are accepted | `internal/auth/password.go` | `TestHashPassword`, `TestParsePasswordHash` |
 | Semaphore | Met: one check per `GOMAXPROCS` | `internal/auth/auth.go` | `TestCheckPasswordTakesASlot` |
 | Dummy hash, constant time | Met for attempts one after another | `internal/auth/pad.go`, `internal/auth/password.go` | `TestPasswordPadding`, `TestPasswordClasses`, `TestPasswordTiming` (skipped under `-race`; CI runs it without `-race` on Linux and Windows) |
-| Certificates: `IsUserAuthority` (GO-2026-5015) | Met differently ([ADR 0007](../adr/0007-user-certificates.md)): `CertChecker.Authenticate` is not used; the CA is checked against the user before the signature | `internal/auth/cert.go` | `TestCertificateChecks`, `FuzzCertificate`, `TestCertificateLogin` |
+| Certificates: `IsUserAuthority` (GO-2026-5015) | Met differently ([ADR 0007](../adr/0007-user-certificates.md)): `CertChecker.Authenticate` is not used; a CA that nothing trusts is refused before the signature is checked. Whether this user trusts the CA is checked after it, so that an unknown user costs the same | `internal/auth/cert.go` | `TestCertificateChecks`, `FuzzCertificate`, `TestCertificateLogin` |
 | … principal is the user | Met differently (ADR 0007): the user's name by default, other principals by configuration; none or an empty one refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestCertificateZeroConfig` |
 | … `force-command` refused | Met differently (ADR 0007): accepted only as `internal-sftp` or `sftp-server`, which change nothing; every other critical option refused | `internal/auth/cert.go` | `TestCertificateChecks`, `TestSFTPOnlyCommand` |
 | `max_file_size` | Met: by the end offset of every write and truncation | `internal/vfs/write.go` | `TestMaxFileSize` |
 | `min_free_space` | Met, **fixed**: checked when a file is opened for writing, on the filesystem of its directory and of the opened file, and again while the uploads there write: after each MiB they write together, at once for a growth of a MiB or more (against the limit plus the growth), before every write once a check found too little (it was checked only at open, on the mount's root) | `internal/vfs/space.go`, `internal/vfs/write.go` | `TestMinFreeSpace`, `TestMinFreeSpaceWhileWriting`, `TestMinFreeSpaceShared`, `TestMinFreeSpaceSparse`, `TestMinFreeSpaceGrowth`, `TestMinFreeSpaceHugeOffset`, `TestMinFreeSpaceConcurrent`, `TestMinFreeSpaceLowChecksEveryWrite`, `TestMinFreeSpaceRecovers`, `TestMinFreeSpaceLargeGrowthsInTurn`, `TestMinFreeSpaceUnknownKeepsLastCheck`, `TestMinFreeSpaceTruncateAfterRefusal`, `TestMinFreeSpaceTruncOpenCountsFromZero`, `TestMinFreeSpaceOldCheckKeepsCount`, `TestMinFreeSpaceCutsAtRefusal`, `TestMinFreeSpaceCutAfterTruncate`, `TestMinFreeSpaceResumeCut`, `TestMinFreeSpaceChecksOpenedFile`, `TestMinFreeSpaceBindMountedFile` (Linux, as root in a mount namespace) |
 | Atomic uploads | Met | `internal/vfs/publish.go` | `TestAtomicUpload`, `TestAtomicUploadAborted`, `TestAtomicResumeRefused` |
 | Janitor | Met, **fixed**: it removed the temporary file of an upload still open after 24 hours without a write | `internal/vfs/publish.go` | `TestCleanTemp`, `TestCleanTempKeepsOpenUploads` |
-| Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the GUI); `TestFuzzMatrices` checks that both workflows list every target |
-| Isolation suite on Windows | Not met (M3b); Windows builds are not released | `.goreleaser.yaml` | |
+| Fuzzing of parsers and `resolve()` | Met: 11 targets, 10 minutes each nightly (`fuzz.yml`) and 60 seconds each in CI (`fuzz-smoke`) | `.github/workflows/fuzz.yml` | `FuzzResolve`, `FuzzResolveInRoot`, `FuzzConflictName`, `FuzzParseConfig`, `FuzzAtmozSpec`, `FuzzAuthorizedKeys`, `FuzzCertificate`, `FuzzProxyHeader`, `FuzzHostKeyProof`, `FuzzRequestServer`, `FuzzFolderName` (the desktop app); `TestFuzzMatrices` checks that both workflows list every target |
+| Isolation suite on Windows | Not met; Windows builds are not released | `.goreleaser.yaml` | |
 | systemd sandbox (§9.4) | Met: the shipped unit has every directive of §9.4 | `packaging/systemd/gosftpd.service` | `TestPackagingAgrees`, `test/systemd/lint.sh`, `test/systemd/run.sh` |
 | `serve` refuses uid 0 without `--allow-root` | Met | `internal/cli/serve.go` | `TestCheckRoot`, `TestServeRefusesRoot` (uid 0 injected, so it runs as any user) |
 | Scorecard, actions pinned by SHA | Met: 8.0 on 2026-12-14; every `uses:` is pinned by commit | `.github/workflows/scorecard.yml` | |
@@ -100,7 +100,7 @@ file named.
 | Landlock on Linux | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md)): applied after start-up, ABI 2 or newer; `required` fails without it; `off` is logged | `internal/sandbox` | `TestLandlockServe`, `TestApply`, `TestProbeUnderSeccomp`, `TestStartOff`, `test/systemd/run.sh` |
 | Host certificates | Met: checked as OpenSSH checks them, offered only while valid | `internal/hostkey/cert.go` | `TestParseCertificate`, `TestHostCertificate` |
 | Key rotation | Met (ADR 0008): crash-safe steps; a retired key is no longer served | `internal/hostkey/rotate.go` | `TestRotation`, `TestRotationCrash`, `TestServeHostKeyRotation` |
-| Signed releases, SBOM, provenance | Met: `checksums.txt` and, since v0.6.0, `digests.txt` signed with cosign; an SBOM per archive and for the image; SLSA provenance in `*.intoto.jsonl`; the image signed and attested; all verified before and after publishing | `.goreleaser.yaml`, `.github/workflows/release.yml` | `.github/workflows/verify-release.yml` |
+| Signed releases, SBOM, provenance | Met: `checksums.txt` and, since v0.6.0, `digests.txt` signed with cosign; an SBOM for each archive, for the desktop app's packages and `.dmg`, and for the image; SLSA provenance in `*.intoto.jsonl`; the image signed and attested; all verified before and after publishing | `.goreleaser.yaml`, `.github/workflows/release.yml` | `.github/workflows/verify-release.yml` |
 | PROXY protocol only from `trusted_proxies` | Met ([ADR 0011](../adr/0011-proxy-systemd-landlock.md), [configuration.md](../configuration.md#behind-a-load-balancer)): a header from any other peer ends the connection; a trusted peer must send one | `internal/server/proxy.go` | `TestProxyHeaderFromUntrustedPeer`, `TestProxyAdmission`, `TestReadProxyHeader`, `TestProxyHandshakeDeadline`, `FuzzProxyHeader` |
 | `fs.protected_hardlinks=1`, `fs.protected_symlinks=1` recommended | Met, **fixed** in the documents: [hardening.md](hardening.md#filesystem) and [security.md](../security.md#limits-of-the-protection) | | |
 
@@ -129,7 +129,7 @@ Fixed with this assessment:
    running keys when the new one cannot be loaded (now: restart); the
    `fs.protected_hardlinks` recommendation was missing.
 
-Fixed since, in M6:
+Fixed since:
 
 1. **`min_free_space` did not stop an upload already open** (medium). One
    user could fill the filesystem; with the audit log on it and
@@ -150,8 +150,9 @@ Fixed since, in M6:
    leave just before the timeout or end it with a PROXY protocol header.
    The wait for a password hashing slot is the server's time: a source
    waiting behind others' hashes holds its slots longer, but pays a
-   failure for each password. Many addresses still can, one round each: rate-limit new
-   connections in the firewall ([hardening.md](hardening.md#checklist)).
+   failure for each password. Many addresses still can, as each is banned
+   only after ten such failures: rate-limit new connections in the firewall
+   ([hardening.md](hardening.md#checklist)).
 5. **Bans counted only an IPv6 /64** (low to medium): a client with a /48
    moved to another /64 and was never banned. The /48 is now banned too,
    after 4 × `after_failures` failures from at least four of its /64s,
@@ -180,9 +181,9 @@ Fixed since, in M6:
    users now continue only their own unfinished uploads
    ([ADR 0015](../adr/0015-resume-own-uploads.md)); `resume =
    "append-only"` keeps the old behaviour for mounts that need it.
-9. **A panic in an SFTP session ended the process** (medium, backlog item
-   16): only a connection's own goroutine recovered, and the packaged unit
-   did not restart a server that had crashed. A panic now ends only its
+9. **A panic in an SFTP session ended the process** (medium): only a
+   connection's own goroutine recovered, and the packaged unit did not
+   restart a server that had crashed. A panic now ends only its
    session or connection, and the unit restarts gosftpd after a crash that
    nothing can recover from ([ADR 0016](../adr/0016-contain-panics.md)).
 
@@ -196,7 +197,7 @@ Kept as they are, and documented:
    and [configuration.md](../configuration.md) say so, with the command
    that removes them.
 
-Beyond §7.2, M6 asks for an OpenSSF Scorecard of at least 7 (8.0 now; its
-Signed-Releases check is at 6 until two more releases with provenance), the
-OpenSSF Best Practices badge and GitHub's immutable releases, both for the
-owner to set up, and, if possible, an external review.
+Beyond §7.2, the roadmap asks before v1.0 for an OpenSSF Scorecard of at
+least 7 (8.0 now; its Signed-Releases check is at 6 until two more releases
+with provenance), the OpenSSF Best Practices badge and GitHub's immutable
+releases, both for the owner to set up, and, if possible, an external review.

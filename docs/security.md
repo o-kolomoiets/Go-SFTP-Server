@@ -17,7 +17,7 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
   reveals nothing), and an unknown user takes as long to refuse as a wrong
   password or a certificate of a known user (its CA signature is verified
   either way). Only the audit log says more
-  ([`auth.failure`](audit-log.md#events)): the name tried, and a `reason`
+  ([`auth.failure`](audit-log.md#refused-logins)): the name tried, and a `reason`
   when the key or the password was right but the login was refused, as for a
   disabled account.
   Identity flows only through the SSH library's permissions, never through
@@ -93,6 +93,10 @@ another handle sent right after an OPEN or CLOSE waits for its answer.
 directory in parallel, by listing it, which could crash the server too:
 gosftpd lists a directory for one request at a time.
 
+From v0.6.0, a bug that makes gosftpd panic while it serves a client ends
+that client's session or connection, not the server
+([Internal errors](operations.md#internal-errors)).
+
 ## Confinement
 
 Each mount is opened as an `os.Root` at start. Every operation resolves the
@@ -120,7 +124,7 @@ unavailable.
 - A resumed upload can only append: the bytes the file had stay as they
   were, except under the policy `overwrite` for a user with the `overwrite`
   permission, who may write anywhere in it.
-- Users can resume only their own unfinished uploads
+- Other users can resume only their own unfinished uploads
   ([`resume = "own"`](configuration.md#resuming-uploads)), not append to
   somebody else's file. With `resume = "append-only"`, whoever may upload
   to a mount can append to every file in it, under every policy.
@@ -131,11 +135,12 @@ unavailable.
   file and takes its name only when the client closes it; an aborted one
   leaves nothing.
 - `max_file_size` (no limit unless you set it) bounds every write by its end
-  offset, so sparse writes far past the end are refused; `min_free_space` (1 GiB by default) refuses to
-  open files for writing on a nearly full filesystem, and refuses further
-  writes of the uploads open there once it is (checked after each MiB the
-  uploads on a filesystem write, at once for a write that grows a file by a
-  MiB or more, then before every write while it is low).
+  offset, so sparse writes far past the end are refused.
+- `min_free_space` (1 GiB by default) refuses to open files for writing on a
+  nearly full filesystem, and refuses further writes of the uploads open
+  there once it is (checked after each MiB the uploads on a filesystem write,
+  at once for a write that grows a file by a MiB or more, then before every
+  write while it is low).
 
 ## Limits of the protection
 
@@ -451,8 +456,9 @@ commands, so everything above applies to what it shares. What the app adds
   to run as root. If a bug in gosftpd let a client out of a shared folder,
   [Landlock](#landlock) would still keep it from that person's other files on
   Linux; on macOS, which has nothing like it here, they would be open to it.
-- While it shares, gosftpd listens on port 2022 on every network the computer
-  is on. The app opens no port of its own and links no network library of Qt.
+- While it shares, gosftpd listens on every network the computer is on, on
+  port 2022 unless the person chose another. The app opens no port of its own
+  and links no network library of Qt.
 - Passwords go to gosftpd through a pipe, never as an argument, and only
   their argon2id hash is stored. A generated one has 100 random bits; one that
   is typed can be as weak as the person makes it.

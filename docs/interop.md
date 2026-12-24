@@ -85,8 +85,7 @@ WinSCP uploads files larger than 100 KiB to a temporary `NAME.filepart` and
 renames it; the `upload` permission covers that. If you prefer direct
 uploads, disable "Transfer to temporary filename" in the transfer settings.
 
-WinSCP is not tested automatically yet (planned with the Windows track).
-Before a release, check it by hand: gosftpd on Linux, WinSCP 6.x on Windows
+Before a release, check WinSCP by hand: gosftpd on Linux, WinSCP 6.x on Windows
 with default settings, SFTP protocol, a user with the `upload` preset on
 mount `inbox` and one with `full` on mount `files`.
 

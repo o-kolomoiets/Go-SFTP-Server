@@ -28,8 +28,10 @@
 
 ## Try it in one minute
 
-With Go and an SSH key (`ssh-keygen -t ed25519` makes one), as yourself, not
-root:
+With an SSH key (`ssh-keygen -t ed25519` makes one), as yourself, not root. The
+first two lines need Go; without it, put `gosftpd` from a
+[release archive](#install) in your `PATH` instead, one binary of 10 to 12 MB
+for Linux, macOS or FreeBSD:
 
 ```sh
 go install github.com/o-kolomoiets/go-sftp-server/cmd/gosftpd@latest   # v0.5.0, needs Go 1.26.9+
@@ -49,9 +51,10 @@ No config file: your key gets full access to `./inbox`, under any user name,
 on port 2022 of every interface (add `--listen 127.0.0.1:2022` to keep it on
 this machine). On first start gosftpd creates an ed25519 host key and prints
 its fingerprint, which `sftp` shows too when it first connects: if the two
-match, you have reached your own server. No Go toolchain? Take a
-[release archive](#install): one binary of 10 to 12 MB for Linux, macOS or
-FreeBSD. There are deb, rpm and Arch packages and a Docker image too.
+match, you have reached your own server. The
+[Quickstart](docs/quickstart.md) goes on from here to a partner who may only
+upload. There are [deb, rpm and Arch packages and a Docker image](#install)
+too.
 
 No terminal at all? The
 [desktop app](#from-your-desktop-without-a-terminal), `gosftpd-gui`, shares
@@ -175,8 +178,9 @@ What it is for:
   them to a network and an end date. If someone sends `payroll-october.xlsx`
   twice, the second one lands as `payroll-october (1).xlsx`.
 - **Devices and scripts that push files.** Give each one a folder of its own:
-  `{user}` in a folder's path stands for the login name. Password login
-  (argon2id) is there, off by default, for senders that can't use keys. With
+  `{user}` in a folder's path stands for the login name.
+  [Password login](docs/configuration.md#password-logins) (argon2id) is there,
+  off by default, for senders that can't use keys. With
   `atomic_uploads = true` a file takes its name only when the client closes it;
   until then it is a hidden `.gosftpd-*.part` file in the same folder, so have
   the watching job skip dot-files.
@@ -217,7 +221,8 @@ the v0.5.0 release, except where it says v0.6.0. A client can't:
   clients can read but not change. Each new version of a file removes that
   file's versions older than 30 days and, if the uploader may delete or
   overwrite, all but the newest 10.
-- **Rewrite bytes that already arrived.** Resuming works (OpenSSH `reput`,
+- **Rewrite bytes that already arrived.**
+  [Resuming](docs/configuration.md#resuming-uploads) works (OpenSSH `reput`,
   paramiko append mode), but only by appending: existing data is immutable.
   From v0.6.0, people can resume only their own unfinished uploads, not
   append to someone else's file. (That needs a configuration file: with
@@ -439,8 +444,8 @@ for a new partner.
   the host, the port, their user name, the host key's fingerprint and a ready
   `sftp` command. Programs with a window, such as FileZilla, WinSCP and
   Cyberduck, ask for the same details ([not tested yet](#client-compatibility));
-- **see what happens:** who is connected, and who uploaded, downloaded or
-  changed which file, and when;
+- **see what happens:** who is connected, who uploaded, downloaded or
+  changed which file and when, and what was refused or failed;
 - **stop someone:** disabling a person ends their connections at once, and
   closing the window stops sharing.
 
@@ -479,6 +484,9 @@ The test connects with what the line says, here:
 sftp -i /tmp/gosftpd-ephemeral-2835406294/id_ed25519 -P 36263 test@127.0.0.1
 ```
 
+Here `sftp` asks whether you trust the host key. A script saves the line's
+`known_hosts` to a file and adds `-o UserKnownHostsFile=FILE`.
+
 The server runs until you stop it with Ctrl-C or `kill` (the line names its
 `pid`), then deletes the key and the data. Its log and audit log go to
 stderr, dropped here. A GitHub Actions job that uses it is in the
@@ -499,6 +507,12 @@ numbers are the release candidate v0.6.0-rc.2's:
   data race in pkg/sftp v1.13 that could crash a server (gosftpd works
   around it), a config parser panic and an off-by-one in the path length
   limit.
+- **Broken on purpose, every night.** A nightly run makes the server panic
+  at about 5200 places in its code, one at a time, while three users work
+  with it. Only the session, connection or reload that hits the panic may
+  end; everything else must go on, with nothing left behind. The about 190
+  statements where more can go wrong are
+  [listed, with the reasons](test/faults/accepted_test.go).
 - **Tested against real clients.** Every change runs OpenSSH `sftp` and `scp`
   (9.6p1 and 10.6p1), paramiko 5.0.0, rclone v1.75.0 and lftp 4.9.2 against a
   fresh build: escapes, overwrites, resume, permissions, `kill -9` in the
@@ -622,7 +636,7 @@ completions, and never start or restart it on their own
 ([docs/install.md](docs/install.md#packages)).
 
 **Docker:** `ghcr.io/o-kolomoiets/gosftpd` for linux/amd64
-and linux/arm64, about 5 MB compressed. In an empty directory, with your
+and linux/arm64, under 6 MB compressed. In an empty directory, with your
 public key in `~/.ssh/id_ed25519.pub`:
 
 ```sh
@@ -664,9 +678,9 @@ repository. The Linux archives carry a systemd unit with its user and
 directories;
 [docs/install.md](https://github.com/o-kolomoiets/go-sftp-server/blob/v0.5.0/docs/install.md)
 installs it as a service, with the binary in `/usr/bin`. Any other process
-supervisor works too: on SIGTERM gosftpd gives running transfers 30 seconds
-to finish, a second signal stops it at once, and SIGHUP applies a changed
-configuration without dropping connections.
+supervisor works too: on SIGTERM gosftpd gives connected clients 30 seconds
+to finish, a second signal does not wait for them, and SIGHUP applies a
+changed configuration without dropping connections.
 
 ## Released and on its way
 
@@ -722,10 +736,10 @@ These pages describe `main`. For the v0.5.0 release, read them
 - [Migrate from atmoz/sftp](docs/migrate-from-atmoz.md): its user specs, volumes and keys with gosftpd's image
 - [Configuration](docs/configuration.md): every key, with its default
 - [Security model](docs/security.md), [threat model](docs/security/threat-model.md), [hardening guide](docs/security/hardening.md) and [self-assessment](docs/security/self-assessment.md)
-- [Audit log](docs/audit-log.md): events, fields and the schema promise
+- [Audit log](docs/audit-log.md): who uploaded what, events, fields and the schema promise
 - [Client compatibility](docs/interop.md): what is tested, per client, and known quirks
 - [Metrics and health checks](docs/metrics.md) and [hooks](docs/hooks.md)
-- [Operations](docs/operations.md): reload, stop, log rotation, backups, upgrades, remounted disks
+- [Operations](docs/operations.md): reload, stop, failed logins, host keys, log rotation, backups, upgrades, disks
 - [Compatibility](docs/compatibility.md): what a version number promises, deprecation and support
 - [Benchmarks](docs/benchmarks.md): against OpenSSH's `internal-sftp`, and where the time goes
 - [Architecture](docs/architecture.md) and [development](docs/development.md): how the code is organized, built and tested

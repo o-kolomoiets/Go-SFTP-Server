@@ -57,8 +57,8 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    | syft | `syft-version:` in `release.yml` and `ci.yml` |
    | BuildKit | `image=moby/buildkit:VERSION@sha256:DIGEST` in the `driver-opts:` of `release.yml` and `ci.yml` |
    | SBOM scanner | `generator=docker.io/docker/buildkit-syft-scanner:VERSION@sha256:DIGEST` in the `flags` of `dockers_v2` in `.goreleaser.yaml`, and its copy in ADR 0012 |
-   | The GUI's Linux packages | `packaging/gui/build.sh` (ADR 0013): the build images `library/debian`, `library/fedora` and `rockylinux/rockylinux` by digest; `DEBIAN_SNAPSHOT` `20261119T000000Z` and `DEBIAN_QT` `6.4.2+dfsg-10` (Debian 12's Qt as of that snapshot); `FEDORA_RELEASE` `44` and its Qt, `FEDORA_QT` `6.10.2-2.fc44`; `ROCKY_RELEASE` `9.8` (Rocky 9.9 shipped in November 2026, but the vault, which keeps old releases, has no copy of it yet) and its toolchain: `EL9_GCC` `11.5.0-14.el9`, `EL9_BINUTILS` `2.35.2-72.el9`, `EL9_KERNEL_HEADERS` `5.14.0-687.10.1.el9_8.0.1`; `EPEL_QT` `6.10.3-1.el9` with the digests of its four rpms in `EPEL_QT_SHA256`; `NFPM` `v2.49.2` |
-   | The GUI's macOS app | `packaging/gui/macos/build.sh` (ADR 0013): Qt's prebuilt universal qtbase from Qt's online repository, `QT_VERSION` `6.12.1` and `QT_BUILD` `202611180803`, checked against Qt's SHA-1 (`QT_SHA1`) and pinned by `QT_SHA256`, and qtbase's source release of the same version, which the release attaches, pinned by `QT_SRC_SHA256`. Follow Qt's current minor, which may raise the minimum macOS (14.4 for 6.12), and Qt's security advisories by hand |
+   | The desktop app's Linux packages | `packaging/gui/build.sh` (ADR 0013): the build images `library/debian`, `library/fedora` and `rockylinux/rockylinux` by digest; `DEBIAN_SNAPSHOT` `20261119T000000Z` and `DEBIAN_QT` `6.4.2+dfsg-10` (Debian 12's Qt as of that snapshot); `FEDORA_RELEASE` `44` and its Qt, `FEDORA_QT` `6.10.2-2.fc44`; `ROCKY_RELEASE` `9.8` (Rocky 9.9 shipped in November 2026, but the vault, which keeps old releases, has no copy of it yet) and its toolchain: `EL9_GCC` `11.5.0-14.el9`, `EL9_BINUTILS` `2.35.2-72.el9`, `EL9_KERNEL_HEADERS` `5.14.0-687.10.1.el9_8.0.1`; `EPEL_QT` `6.10.3-1.el9` with the digests of its four rpms in `EPEL_QT_SHA256`; `NFPM` `v2.49.2` |
+   | The desktop app's `.dmg` | `packaging/gui/macos/build.sh` (ADR 0013): Qt's prebuilt universal qtbase from Qt's online repository, `QT_VERSION` `6.12.1` and `QT_BUILD` `202611180803`, checked against Qt's SHA-1 (`QT_SHA1`) and pinned by `QT_SHA256`, and qtbase's source release of the same version, which the release attaches, pinned by `QT_SRC_SHA256`. Follow Qt's current minor, which may raise the minimum macOS (14.4 for 6.12), and Qt's security advisories by hand |
 
    Update one in a pull request of its own, with `goreleaser-check` green,
    before the release rather than with it: a new GoReleaser or cosign
@@ -68,7 +68,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    `docker/buildkit-syft-scanner`). A test (`TestChecklistPins` in
    `test/release`) fails when a workflow, `.goreleaser.yaml`,
    `packaging/gui/build.sh` or `packaging/gui/macos/build.sh` pins
-   GoReleaser, cosign, syft, an image by digest, Qt or one of the GUI
+   GoReleaser, cosign, syft, an image by digest, Qt or one of the app
    packages' versions that this table does not name; it does not see the
    other versions the workflows set by hand. After a change to the pins of
    `packaging/gui/build.sh`, run `make gui-packages` and install the packages
@@ -85,9 +85,9 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    **Release** on the tag. Start one release at a time: wait until the
    Release run of the previous one has finished.
 7. Wait for the **Release** run on `vX.Y.Z` to go green (half an hour for
-   `v0.6.0-rc.2`). Its `generate` job builds the man pages, the completions
+   `v0.6.0-rc.3`). Its `generate` job builds the man pages, the completions
    and the license file without credentials. `gui-linux` and `gui-macos` build
-   the GUI's packages and its macOS app, also without credentials, and
+   the desktop app's packages and `.dmg`, also without credentials, and
    `gui-check` checks that each carries gosftpd as GoReleaser builds it. The
    `release` job builds and pushes the archives, packages and images, signs
    and attests them, signs `digests.txt` and adds it, its signature and the
@@ -118,9 +118,9 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
    - its notes, the CHANGELOG section of step 3;
    - its 34 assets: 6 archives (`linux`, `darwin` and `freebsd`, each
      `amd64` and `arm64`), 6 packages (`.deb`, `.rpm` and `.pkg.tar.zst`,
-     each for both), 6 SBOMs (`.sbom.json`), the GUI's 4 packages
+     each for both), 6 SBOMs (`.sbom.json`), the desktop app's 4 packages
      (`gosftpd-gui…`: a deb, an rpm for Fedora, an rpm for EL 9 and an Arch
-     package, all amd64) and its macOS app
+     package, all amd64) and its `.dmg`
      (`gosftpd-gui_X.Y.Z_macos_arm64.dmg`) with their 5 SBOMs, qtbase's
      source (`qtbase-everywhere-src-QT.tar.xz`), `checksums.txt`,
      `checksums.txt.sigstore.json`, `digests.txt`,
@@ -163,8 +163,8 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
       "$REPO/test/packages/container.sh" el9 rpm "release-$V" "$V"
       ```
 
-    - the GUI's four packages, each installed and started under Xvfb on a
-      fresh system of its kind, as the `gui-packages` CI job runs them
+    - the desktop app's four packages, each installed and started under Xvfb
+      on a fresh system of its kind, as the `gui-packages` CI job runs them
       (`gosftpd-gui --version` prints the tag):
 
       ```sh
@@ -198,7 +198,7 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
     - once, with a release candidate of v0.6.0, M5b's Definition of Done
       (ROADMAP.md, M5b) by hand: on a clean Linux desktop and on a clean
       Mac with Apple silicon and macOS 14.4 or later, as someone who never
-      used gosftpd, install the GUI from the rc's assets as
+      used gosftpd, install the app from the rc's assets as
       [docs/gui.md](gui.md#install) says, share a folder with one person
       and receive an upload from OpenSSH `sftp` on another computer, in
       under 5 minutes and without a terminal. On the Mac this includes
@@ -224,10 +224,11 @@ CHANGELOG. A pre-release is `X.Y.Z-alpha.N`, `-beta.N` or `-rc.N`.
     release archive, capture the banner, the partner-inbox `sftp`
     transcript and its audit event again, and record `docs/assets/demo.gif`
     again with `docs/assets/record-demo.py` and `agg`, as its docstring
-    says. When the GUI's screens changed, record `docs/assets/gui-demo.gif`
+    says. When the app's screens changed, record `docs/assets/gui-demo.gif`
     again with `docs/assets/record-gui-demo.py`, and take the screenshots
     of docs/gui.md again with `test/gui/e2e.py --screenshots`, as their
-    docstrings say.
+    docstrings say. For a stable version, take out what docs/gui.md says of
+    release candidates (`grep -n candidate docs/gui.md`).
 14. Update `TASKS.md` (and `ROADMAP.md` if the plan changed).
 
 ## When something goes wrong

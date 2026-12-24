@@ -1,14 +1,18 @@
 # Operations
 
-Everyday tasks for a gosftpd service: reload, stop and restart, rotate the
-logs, back up and restore, upgrade, deal with a disk mounted on a mount
-directory, and set the memory the garbage collector may use. The commands assume the layout of the packages and of the
-archive install ([install.md](install.md)): the unit `gosftpd.service`, the
-configuration in `/etc/gosftpd`, the host keys in `/var/lib/gosftpd`, the
-audit log in `/var/log/gosftpd` and the data in `/srv/sftp`. Under another
-supervisor, `kill -HUP` and `kill -TERM` to the gosftpd process do what
-`systemctl reload` and `systemctl stop` do; in Docker, `docker kill -s HUP`
-and `docker stop`.
+Everyday tasks for a gosftpd service: reload, stop and restart, find out why
+somebody cannot log in, change the host key, rotate the logs, back up and
+restore, upgrade; what to do about a disk mounted on a mount directory, a disk
+that does not answer and an internal error; and how to set the memory the
+garbage collector may use. Two more are on other pages: [adding and changing
+users](install.md#add-users), and [who uploaded what](audit-log.md#read-it).
+
+The commands assume the layout of the packages and of the archive install
+([install.md](install.md)): the unit `gosftpd.service`, the configuration in
+`/etc/gosftpd`, the host keys in `/var/lib/gosftpd`, the audit log in
+`/var/log/gosftpd` and the data in `/srv/sftp`. Under another supervisor, `kill
+-HUP` and `kill -TERM` to the gosftpd process do what `systemctl reload` and
+`systemctl stop` do; in Docker, `docker kill -s HUP` and `docker stop`.
 
 ## Reload
 
@@ -111,6 +115,11 @@ running configuration stays`, next to the audit event `server.reload`
 with `serve --ephemeral` a SIGHUP is logged ("SIGHUP ignored") and changes
 nothing. Atmoz mode reads its users, keys and directories once, at start,
 so a change takes a restart (`docker restart`).
+
+Docker takes the signal of a reload for a stop by hand, and may then leave the
+container down after a crash or a reboot, even with a restart policy.
+`--restart always --stop-signal SIGTERM` prevents that
+([install.md](install.md#restart-policy)).
 
 ## Stop, restart and interrupted uploads
 
@@ -237,37 +246,44 @@ After a crash or a failure, systemd restarts gosftpd, but not after exit
 status 2, a configuration or file system error
 ([install.md](install.md#stop-and-restart)).
 
-## Internal errors
+## Somebody cannot log in
 
-A line that begins with "internal error" in the operational log is a bug in gosftpd or
-in a library it uses. It ends as little as possible: usually one SFTP
-session, whose client sees "Connection closed" and can connect again, or one
-connection. Everybody else goes on, and the message says what ended:
+The audit log says who tried, from where, and often why not:
 
-```
-level=ERROR msg="internal error in an SFTP session, which ends now; the server goes on" conn_id=... remote_addr=... user=alice session_id=... op=fs.mkdir path=/inbox/new panic="assignment to entry in nil map" at="vfs.(*Session).Mkdir (session.go:430)" stack="..."
+```sh
+sudo grep -E '"event":"(auth.failure|auth.ban|conn.reject)"' /var/log/gosftpd/audit.jsonl | tail
 ```
 
-`stack` comes at most once a minute, so look for the first such line. An
-upload that was under way counts as interrupted, and its user can resume it.
-A rename, a removal or another change that failed this way may have been
-made all the same; the audit log has it with the result `error`.
+- **`auth.failure` with a `reason`:** the key or the password is right, but
+  the user is `disabled` or `expired`, for example, or may not log in from
+  that `address`. [audit-log.md](audit-log.md#refused-logins) has the others.
+- **`auth.failure` without one:** the name, the key or the password is wrong.
+- **`auth.ban`, then `conn.reject` with the reason `banned`:** the address is
+  locked out. After 10 failed logins within 10 minutes gosftpd refuses it for
+  30 minutes ([`[auth.ban]`](configuration.md#authban)); the client says only
+  `Connection closed` or `Connection reset`.
+- **Nothing:** the connection did not get as far as a login. Usually the
+  address, the port or a firewall is wrong; an old client may have no
+  algorithm in common with gosftpd, which the operational log shows with
+  `log.level = "debug"`.
 
-A reload can fail this way too, with the reason `internal` in the audit log.
-Nothing changed then if the log says "configuration reload failed; the
-running configuration stays". After "configuration reload failed half way"
-some of the new settings may be in use, others not: reload again, and restart
-gosftpd if that fails as well.
+A ban ends by itself. To let the address in sooner, add it to those that are
+never banned, and [reload](#reload):
 
-`gosftpd_panics_total` counts these errors, and there is an alert for them
-([metrics.md](metrics.md#queries-and-alerts)). Please report them with the
-stack, which has no file contents, passwords or keys:
-[SECURITY.md](../SECURITY.md) if a client can cause it at will, an issue
-otherwise.
+```toml
+[auth.ban]
+exempt = ["127.0.0.0/8", "::1/128", "192.0.2.2"]   # the first two are the default
+```
 
-An error that no program can recover from, such as running out of memory,
-ends gosftpd. The packaged unit starts it again after two seconds, and Docker
-does with a restart policy.
+Take it out again when the 30 minutes are over: before that, the ban would be
+back. A restart lifts every ban.
+
+## Change the host key
+
+`gosftpd hostkey rotate` does it in steps, so that OpenSSH clients learn the
+new key before the old one goes and nobody sees a warning.
+[Rotation](configuration.md#rotation) has the steps, what other clients do,
+and what is different when somebody else may have the old key.
 
 ## Log rotation
 
@@ -312,8 +328,9 @@ Back up, with owners and modes:
 | `/etc/systemd/system/gosftpd.service.d/`, `/etc/tmpfiles.d/gosftpd*.conf`, `/etc/logrotate.d/` | Your drop-ins, tmpfiles overrides and logrotate file. |
 | Exec hook programs | The scripts your `[[hooks]]` run, such as `/usr/local/bin/archive-upload`. |
 
-Bans and the stat redirects of `on_conflict = "rename"` live in memory; a
-restart clears them, and no backup holds them.
+Bans, the stat redirects of `on_conflict = "rename"` and the record of what
+each user uploaded in the last hour live in memory; a restart clears them, and
+no backup holds them.
 
 To restore, stop gosftpd, restore the files, then check them as the
 service user before you start it:
@@ -412,7 +429,7 @@ install ./gosftpd_X.Y.Z_linux_amd64.deb`, `sudo dnf install
 with the new binary, and restart:
 
 ```sh
-sudo -u gosftpd gosftpd config validate --check-fs
+sudo runuser -u gosftpd -- gosftpd config validate --check-fs
 sudo systemctl restart gosftpd
 ```
 
@@ -603,9 +620,11 @@ let such a disk hold up the rest:
   every mount. What a client has asked for is carried out when the disk
   answers, also if you have disabled the user meanwhile.
 - **A reload** waits 5 seconds for the disks of all mounts together. A
-  mount whose disk is silent then stays as it was, with its new settings,
-  and the log says "mounts.NAME.path: PATH does not answer; the mount stays
-  as it was". One that the reload adds or moves to such a disk is left out
+  mount whose disk is silent then keeps the directory it has open and takes
+  its new settings, and the log says "mounts.NAME.path: PATH does not answer;
+  the mount stays as it was". Under Landlock it gets more rights
+  (`read_only = false`, `create = true`) only once the disk answers. One that
+  the reload adds or moves to such a disk is left out
   ("mount unavailable"; it counts in `gosftpd_mounts_unavailable`).
   Everything else applies: a user you disable is out, also while the disk
   hangs. Until the disk answers, the checks that need to look at it (that no
@@ -618,12 +637,12 @@ let such a disk hold up the rest:
 - **A stop** waits `shutdown_timeout` as always, closes the connections, and
   waits until what they were doing has ended: a slow disk may still be
   storing an upload that has arrived. It does so for a minute at most, and
-  only while every disk answers, or one that does is storing uploads. The
-  connections that are left then have no `session.end` or `fs.upload` event,
-  and the log says "closed connections wait for a disk that does not answer;
-  stopping without them". The process ends all the same, unless the kernel
-  does not let it: a call in an uninterruptible wait (state `D` in `ps`)
-  keeps it, also after SIGKILL, until the disk answers.
+  not that long when a disk does not answer, unless another one is still
+  storing uploads. The connections that are left then have no `session.end`
+  or `fs.upload` event, and the log says "closed connections wait for a disk
+  that does not answer; stopping without them". The process ends all the
+  same, unless the kernel does not let it: a call in an uninterruptible wait
+  (state `D` in `ps`) keeps it, also after SIGKILL, until the disk answers.
 - **A start** and `config validate --check-fs` wait 30 seconds, then fail
   with "mounts.NAME.path: PATH does not answer: its disk hangs, or the
   server that has it is gone" and exit status 2. To start without the
@@ -650,6 +669,43 @@ directory below the disk. gosftpd serves that one, unless the mount has
 `require_mountpoint = true`; under Landlock it leaves the mount out until a
 restart. When the disk is mounted again, restart gosftpd.
 
+## Internal errors
+
+A line that begins with "internal error" in the operational log is a bug in
+gosftpd or in a library it uses. It ends as little as possible: usually one
+SFTP session, whose client sees "Connection closed" and can connect again, or
+one connection. Everybody else goes on, and the message says what ended:
+
+```
+level=ERROR msg="internal error in an SFTP session, which ends now; the server goes on" conn_id=... remote_addr=... user=alice session_id=... op=fs.mkdir path=/inbox/new panic="assignment to entry in nil map" at="vfs.(*Session).Mkdir (session.go:430)" stack="..."
+```
+
+`stack` comes at most once a minute, so look for the first such line. An
+upload that was under way counts as interrupted, and its user can resume it.
+A rename, a removal or another change that failed this way may have been
+made all the same; the audit log has it with the result `error`.
+
+A reload can fail this way too, with the reason `internal` in the audit log.
+Nothing changed then if the log says "configuration reload failed; the
+running configuration stays". After "configuration reload failed half way"
+some of the new settings may be in use, others not: reload again, and restart
+gosftpd if that fails as well.
+
+`gosftpd_panics_total` counts these errors, and there is an alert for them
+([metrics.md](metrics.md#queries-and-alerts)). Please report them with the
+stack, which has no file contents, passwords or keys:
+[SECURITY.md](../SECURITY.md) if a client can cause it at will, an issue
+otherwise.
+
+An error that no program can recover from, such as running out of memory,
+ends gosftpd. The packaged unit starts it again after two seconds, and Docker
+does with the right [restart policy](install.md#restart-policy). A unit of
+your own needs
+`Environment=GOTRACEBACK=crash` and `LimitCORE=1` for that: without the first
+a crash exits with 2, like a wrong configuration, after which
+`RestartPreventExitStatus=2` keeps gosftpd stopped; the second prevents a core
+dump, which would hold the host keys.
+
 ## Memory and the garbage collector
 
 gosftpd is a Go program: the memory it allocates is freed by a garbage
@@ -664,7 +720,7 @@ set to `always`, up to 4 MiB of it can); on Windows it is committed
 memory, which job and container limits count. The heap metrics
 (`go_memstats_heap_alloc_bytes`, `go_memstats_sys_bytes`) include it. On
 the benchmarks' machine a 1 GiB upload or download took 10–44% less CPU
-time, for 7–10 MiB more memory
+time, for 4–11 MiB more memory
 ([benchmarks.md](benchmarks.md#a-heap-ballast-2026-12-22)).
 
 To change it, set in gosftpd's environment:

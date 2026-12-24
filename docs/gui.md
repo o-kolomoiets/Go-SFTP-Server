@@ -49,6 +49,12 @@ Download the package of your system:
 | Rocky Linux, AlmaLinux or RHEL 9, with EPEL | `gosftpd-gui-VERSION-1.el9.x86_64.rpm` |
 | Arch Linux | `gosftpd-gui-VERSION-1-x86_64.pkg.tar.zst` |
 
+To check it before you install it, download `checksums.txt` from the same
+release into the same folder and run
+`sha256sum --check --ignore-missing checksums.txt` there: it prints the
+package's name and `OK`. [Verify a release](install.md#verify-a-release) says
+how to check also that `checksums.txt` is the project's.
+
 Then open a terminal, go to the folder with the file, such as with
 `cd ~/Downloads`, and run the command for your system. It also installs the
 Qt 6 libraries that the app uses.
@@ -93,12 +99,6 @@ sudo pacman -U ./gosftpd-gui-*-x86_64.pkg.tar.zst
 
 Now start **gosftpd** from the applications menu, or `gosftpd-gui` in a
 terminal. Run it as yourself: it refuses to run as root.
-
-To check a package before you install it, download `checksums.txt` from the
-same release into the same folder and run
-`sha256sum --check --ignore-missing checksums.txt`: it prints the package's
-name and `OK`. [Verify a release](install.md#verify-a-release) says how to
-check also that `checksums.txt` is the project's.
 
 ### macOS
 
@@ -161,20 +161,23 @@ files](#where-it-keeps-its-files) says which to delete.
    the window shows. It holds only letters from a to z, digits, spaces, dots,
    hyphens and underscores. When the folder's own name has others, or
    another folder has the same, the window asks for a name and suggests one:
-   `Ubergabe` for Übergabe.
+   `Ubergabe` for Übergabe. A folder inside another shared one, or around it,
+   cannot be shared as well.
 2. Under **People**, give the person a **Name** and say how they sign in.
    They type the name as their user name. The window says below it which
    names can be used, and suggests one when yours cannot: `ben.miller` for
    Ben Miller.
    - A **Password**: type one, or **Generate…** a strong one. The app shows a
      generated password only once, in a window of its own: **Copy password**,
-     then paste it into your message to them before you copy anything else.
-     The app does not refuse a weak password.
+     and send it before you copy anything else. Do not put it into the message
+     with the connection details: send it another way, such as by phone. The
+     app does not refuse a weak password.
    - Their **Public key**, one line such as `ssh-ed25519 AAAA… partner`,
      which they [make and send you](#a-key-instead-of-a-password). It is not
      a secret. Never accept a private key.
-3. Under **Server**, the **Port** is 2022 unless you change it, and **When
-   an upload has the name of an existing file** says what happens then:
+3. Under **Server**, the **Port** is 2022 unless you change it, which you can
+   while you do not share. **When an upload has the name of an existing file**
+   says what happens then:
    - keep both, the default: the new file gets another name;
    - refuse the upload;
    - replace the old file. The old file is gone as soon as the upload begins,
@@ -261,13 +264,15 @@ of it is there.) The person can go on in two ways:
   - replace the old file: the whole file takes the place of the piece. Not
     for people who may only upload, who cannot replace a file: they are
     refused until you delete the piece;
-  - replace it and keep a version: the same, and the piece goes to
+  - replace it and keep a version: the whole file takes the place of the
+    piece, also for people who may only upload, and the piece goes to
     `.versions`. When you had a file of that name, it is still there and
     there is no piece.
 
 In a terminal the **Command** does the same:
-`sftp -P 2022 partner@HOST`, then `put report.pdf`. OpenSSH's `sftp` comes
-with macOS, Windows 10 and later, and most Linux systems.
+`sftp -P 2022 partner@HOST`, then `put report.pdf`, or `reput report.pdf` to
+resume an upload that broke off. OpenSSH's `sftp` comes with macOS, Windows 10
+and later, and most Linux systems.
 
 ### A key instead of a password
 
@@ -326,8 +331,8 @@ Once you have shared a folder, the window lists each person with what they
 may do. Every change is saved at once, also while not sharing:
 
 - **Access…** sets, folder by folder: no access, read (download), upload
-  (add new files), read and write (download, upload and rename), or full
-  (also delete). What an upload over an existing file does is the choice
+  (add new files and folders), read and write (download, upload and rename),
+  or full (also delete). What an upload over an existing file does is the choice
   under **Server**.
 
   Someone who may only upload can neither read, change nor delete what is
@@ -360,8 +365,8 @@ the window says *not found* next to it within about ten seconds, and stops
 sharing it. The other folders stay shared. **Find…** shares it from its new
 place, and the people who may use it keep their access. When it comes back
 to its old place, the window shares it again by itself. When another folder
-takes its name and place, that one is shared from then on, and the window
-tells you.
+takes its name and place, that one is shared from then on; the window tells you
+only if you were sharing when it happened.
 
 Someone who was connected before keeps the folder that you moved until they
 disconnect: the window names them.
@@ -396,26 +401,30 @@ address they came from.
 
 - **An upload or download is listed once it ends,** not while it runs. The
   size of a resumed one is that of the rest.
+- **"Uploaded" and "Downloaded" do not always mean complete.** When the person
+  stops a transfer themselves, with Cancel or Ctrl+C, their program ends it as
+  if it were finished: compare the size.
 - It holds the latest 2,000 entries. When there are older ones, the window
   says so and names the file that has them all, the activity log.
 - **The filter** finds a person, a folder, a file or what happened, or
   several of them: `anna report` finds what anna did with files that have
   "report" in their name.
-- **Clear activity** hides everything so far, also what the filter leaves
-  out. The activity log keeps every entry.
+- **Clear activity** hides everything so far, also the warnings and what the
+  filter leaves out. The activity log keeps every entry.
 
-gosftpd's **Warnings** stand below, with the time and how often each came:
-the common ones in plain words, such as an address that is blocked after
-failed logins, others as gosftpd wrote them.
+gosftpd's latest ten **Warnings** stand below, with the time and how often
+each came: the common ones in plain words, such as an address that is blocked
+after failed logins, others as gosftpd wrote them.
 
 ## Stop sharing
 
 **Stop sharing** asks first when someone is connected, then waits up to 30
-seconds for them to finish. **Stop now** ends their connections at once,
-which cuts what they are uploading. Closing the window stops sharing too: it
-asks in the same way, and stays open while they finish. The app keeps the
-folders, the people and the host key: the next time you open it, **Start
-sharing** shares them again, and people's programs connect as before.
+seconds for them to finish. **Stop now** asks nothing: it ends their
+connections at once, which cuts what they are uploading. Closing the window
+stops sharing too: it asks as **Stop sharing** does, and stays open while they
+finish. The app keeps the folders, the people and the host key: the next time
+you open it, **Start sharing** shares them again, and people's programs connect
+as before.
 
 The app never leaves gosftpd running behind it: even when the app is
 killed or crashes, gosftpd stops by itself. One copy runs per user:
@@ -522,6 +531,11 @@ key, which people's programs will warn about.
   end"** after a change: it is saved, but nobody knows how much of it applies
   already. **Stop sharing**, then **Start sharing**, applies all of it.
   Please report this one too.
+- **"Refused to upload: they can add to the end of their own unfinished
+  uploads only"** under **Activity**, although the piece is theirs: they had
+  stopped that upload themselves, so it counts as finished once an hour has
+  passed or you stopped sharing in between. Delete the piece, and let them
+  send the whole file again.
 - **An error from gosftpd**: the window shows it as gosftpd wrote it, with
   gosftpd's full output below the message; the
   [operations guide](operations.md) and the
