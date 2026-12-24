@@ -471,6 +471,7 @@ func (s *Session) RemoveAt(vp string) (actual string, err error) {
 	if err != nil {
 		return "", err
 	}
+	s.givesUp(v, asked)
 	if !v.perm.Has(PermDelete) {
 		return "", ErrDenied
 	}
@@ -605,14 +606,11 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	if own {
 		s.refreshCreated(v, rel)
 	}
-	if h != nil {
-		return c, nil
-	}
 	fi, err := v.root.Lstat(rel)
 	if err == nil {
 		s.changed(v, before, fi, false)
 	}
-	if rel == named {
+	if h == nil && rel == named {
 		c.Where = Where{Mount: v.name(), HostPath: v.hostPath(rel), Info: fi}
 	}
 	return c, nil

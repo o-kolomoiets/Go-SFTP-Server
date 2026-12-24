@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,8 +21,21 @@ import (
 
 // sent is what a user sent to one name.
 type sent struct {
-	dir  string     // the name's directory
-	list []*sending // in the order in which it began or, once it has, ended
+	dir   string     // the name's directory
+	list  []*sending // in the order in which it began or, once it has, ended
+	looks []look     // what the user's sessions have seen, the latest last
+
+	// gave is the place in the order of the last request to remove the name,
+	// see givesUp; 0: there was none.
+	gave uint64
+}
+
+// look is what a session has seen of a name: places in the order in which
+// things happen, see tick; 0: it has not.
+type look struct {
+	session uint64
+	listed  uint64 // it listed the directory last
+	read    uint64 // it read the file of that name last
 }
 
 // sending is an upload or a move of a user to a name. It counts as long as its
@@ -39,9 +53,9 @@ type sending struct {
 	goesOn bool // it went on with an upload that had nothing left to send
 
 	// Places in the order of all that happens, see tick; 0: it has not.
-	began, over uint64 // over: it ended, or first failed
-	seen        uint64 // the session listed the directory last, or read the older file: it may know both
-	listed      uint64 // another connection of the user listed the directory last
+	began uint64
+	shown uint64 // clients see what became of it: before that, its file is a temporary one
+	over  uint64 // it ended, or first failed
 }
 
 // sessions numbers the sessions of the process.
@@ -81,6 +95,20 @@ func (n *sent) without(name string, f func(*sending) bool) bool {
 	return n.tells(name)
 }
 
+// look returns what n says of the session's looks. Beyond maxSendings it drops
+// the session that has not looked for the longest time.
+func (n *sent) look(session uint64) *look {
+	l := look{session: session}
+	if i := slices.IndexFunc(n.looks, func(l look) bool { return l.session == session }); i >= 0 {
+		l = n.looks[i]
+		n.looks = slices.Delete(n.looks, i, i+1)
+	} else if len(n.looks) >= maxSendings {
+		n.looks = slices.Delete(n.looks, 0, 1)
+	}
+	n.looks = append(n.looks, l)
+	return &n.looks[len(n.looks)-1]
+}
+
 // add adds e, and drops the oldest entry beyond maxSendings that no upload
 // holds.
 func (n *sent) add(e *sending) {
@@ -102,6 +130,9 @@ func (t *Table) ends(n *sent, e *sending, failed bool) {
 		return
 	}
 	e.failed, e.ended, e.over = failed, t.now(), t.tick()
+	if e.shown == 0 {
+		e.shown = e.over
+	}
 	n.drop(e)
 	n.list = append(n.list, e)
 }
@@ -125,24 +156,37 @@ func (e *sending) lasts(now time.Time, mine bool) bool {
 	return mine || e.open != nil || !now.After(e.ended.Add(OwnTTL))
 }
 
-// known reports whether the client may know both files, and means what it says
-// when it moves one. A listing on another connection counts only once the
-// client that sent the file has had time to rename it: a program that
-// transfers files in the background shows the directory meanwhile.
-func (e *sending) known(now time.Time) bool {
-	return e.seen != 0 || e.listed != 0 && e.open == nil && now.After(e.ended.Add(RedirectTTL))
+// known reports whether the client of a session may know that what e sent is
+// there beside the file that has the name, and means what it says when it moves
+// one. A listing on another connection counts only once the client that sent
+// the file has had time to rename it: a program that transfers files in the
+// background shows the directory meanwhile.
+func (n *sent) known(e *sending, session uint64, now time.Time) bool {
+	return e.shown != 0 && slices.ContainsFunc(n.looks, func(l look) bool {
+		if l.session == session {
+			return max(l.listed, l.read) > e.shown
+		}
+		return l.listed > e.shown && e.open == nil && now.After(e.ended.Add(RedirectTTL))
+	})
 }
 
-// cleansUp reports whether a client that removes the name can be cleaning up
-// after e: the upload failed, or its session gives it up, as rclone does
-// without closing it before 1.76. Once the client may know both files, it
-// means what it says; what it saw before the failure does not count.
-func (e *sending) cleansUp(now time.Time, mine bool) bool {
-	if e.failed {
-		return e.seen <= e.over && e.listed <= e.over && e.lasts(now, mine)
+// cleansUp reports whether the client of a session can be cleaning up after e
+// when it removes the name: the upload failed, or its session gives it up, as
+// rclone does without closing it before 1.76. Once the client may know both
+// files, it means what it says; what it saw before the failure does not count.
+func (n *sent) cleansUp(e *sending, session uint64, now time.Time) bool {
+	mine := e.session == session
+	if !e.failed {
+		return mine && e.open != nil && !n.known(e, session, now)
 	}
-	return mine && e.open != nil && e.seen == 0
+	return e.lasts(now, mine) && !slices.ContainsFunc(n.looks, func(l look) bool {
+		return l.listed > e.over || l.read > e.over && (l.session == e.session || l.session == session)
+	})
 }
+
+// gaveUp reports whether the user has given e up: asked to remove the name
+// since e began.
+func (n *sent) gaveUp(e *sending) bool { return e.began < n.gave }
 
 // idle reports whether e went on with a file, and nothing was sent: that is
 // not what the client removes.
@@ -166,7 +210,8 @@ func (e *sending) at(v *view, rel string) bool {
 func (e *sending) there(v *view) bool { return e.final != "" && e.at(v, e.final) }
 
 // note adds e to what the user sent to asked. One that has ended and got the
-// name matters only after another that did not.
+// name matters only once there is another that did not: until then, only the
+// record of the user's files says which session sent it.
 func (s *Session) note(v *view, asked string, e sending) {
 	t := s.t
 	t.umu.Lock()
@@ -183,13 +228,21 @@ func (s *Session) note(v *view, asked string, e sending) {
 	if st == nil {
 		return
 	}
-	e.session, e.began, e.ended = s.id, t.tick(), t.now()
-	if e.open == nil {
-		e.over = e.began
-	}
+	now := t.now()
 	if n == nil {
-		makeRoom(&st.sent, maxSent, e.ended, sentUntil)
+		makeRoom(&st.sent, maxSent, now, sentUntil)
 		n = &sent{dir: filepath.Dir(asked)}
+		if o, ok := st.owned.get(k); ok && o.session != 0 && !now.After(o.until) {
+			at := t.tick()
+			n.add(&sending{session: o.session, final: asked, file: o.id.fi, ended: o.until.Add(-OwnTTL), began: at, shown: at, over: at})
+		}
+	}
+	e.session, e.began, e.ended = s.id, t.tick(), now
+	if e.final != "" {
+		e.shown = e.began
+	}
+	if e.open == nil {
+		e.shown, e.over = e.began, e.began
 	}
 	n.add(&e)
 	st.sent.set(k, n)
@@ -355,7 +408,30 @@ func (s *Session) usedUp(v *view, asked string) {
 
 // nameless reports whether e is an upload to a temporary file that still runs:
 // no request can be about that.
-func (e *sending) nameless() bool { return e.final == "" && e.over == 0 }
+func (e *sending) nameless() bool { return e.shown == 0 }
+
+// givesUp notes that the client asks to remove the name, whether it may or
+// not: a program that finds its upload wrong does that before it sends the
+// file again. What was sent there may look well, for a program whose source
+// ended too early closes its upload like any other, and it may stay, for the
+// client may not delete it, or deletes the older file instead.
+func (s *Session) givesUp(v *view, asked string) {
+	t := s.t
+	t.umu.Lock()
+	defer t.umu.Unlock()
+	st := t.lookup(s.user)
+	if st == nil {
+		return
+	}
+	k := userKey{v.m.dir, asked}
+	if n, _ := st.sent.get(k); n != nil {
+		n.gave = t.tick()
+	}
+	if e, ok := st.owned.get(k); ok {
+		e.session = 0
+		st.owned.replace(k, e)
+	}
+}
 
 // hasRemoved notes that the client has removed the file at rel, which it meant
 // by asked. If that was what is left of an upload, the upload has failed, and
@@ -404,18 +480,8 @@ func (s *Session) movedDir(v *view, rel string) {
 // listed notes that the client lists the directory dir.
 func (s *Session) listed(v *view, dir string) {
 	s.eachSent(func(k userKey, n *sent) {
-		if k.dir != v.m.dir || n.dir != dir {
-			return
-		}
-		now := s.t.tick()
-		for _, e := range n.list {
-			switch {
-			case e.nameless(): // temporary files are hidden
-			case e.session == s.id:
-				e.seen = now
-			default:
-				e.listed = now
-			}
+		if k.dir == v.m.dir && n.dir == dir {
+			n.look(s.id).listed = s.t.tick()
 		}
 	})
 }
@@ -433,17 +499,13 @@ func (s *Session) hasRead(v *view, rel string) {
 	k := userKey{v.m.dir, rel}
 	st.redirects.delete(k)
 	if n, _ := st.sent.get(k); n != nil {
-		for _, e := range n.list {
-			if e.session == s.id && !e.nameless() {
-				e.seen = t.tick()
-			}
-		}
+		n.look(s.id).read = t.tick()
 	}
 	t.tidy(s.user)
 }
 
-// sentTo returns what the user sent to rel, in the order of sent.
-func (s *Session) sentTo(v *view, rel string) []sending {
+// sentTo returns a copy of what the user sent to rel, or nil.
+func (s *Session) sentTo(v *view, rel string) *sent {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
@@ -455,62 +517,108 @@ func (s *Session) sentTo(v *view, rel string) []sending {
 	if n == nil {
 		return nil
 	}
-	list := make([]sending, len(n.list))
+	c := &sent{dir: n.dir, list: make([]*sending, len(n.list)), looks: slices.Clone(n.looks), gave: n.gave}
 	for i, e := range n.list {
-		list[i] = *e
+		e := *e
+		c.list[i] = &e
 	}
-	return list
+	return c
 }
 
-// latest returns the last of sent for which f holds, or nil.
-func latest(sent []sending, f func(*sending) bool) *sending {
-	for i := range slices.Backward(sent) {
-		if f(&sent[i]) {
-			return &sent[i]
+// latest returns the last of what was sent for which f holds, or nil.
+func (n *sent) latest(f func(*sending) bool) *sending {
+	for _, e := range slices.Backward(n.list) {
+		if f(e) {
+			return e
 		}
 	}
 	return nil
 }
 
+// whole reports whether e is all that its client has to send, as far as the
+// session can know: it ended well, and nobody has begun to go on with the file.
+// An upload of the session itself may still run.
+func (s *Session) whole(v *view, e *sending) bool {
+	mine := e.session == s.id
+	switch {
+	case e.failed, !e.lasts(s.t.now(), mine), !e.there(v):
+		return false
+	case e.open != nil:
+		return mine
+	}
+	return e.goesOn || !s.unfinishedAt(v, e.final)
+}
+
+// meant returns which of what the user sent to rel the session means by that
+// name, or nil: the last that it sent itself or, once that has failed, was
+// given up or is gone, what was sent again since. own reports that it has sent
+// something. For a session that has not, the name stands for the user's last
+// upload to it as long as for STAT: rclone uploads on one connection and moves
+// on another.
+func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
+	now := s.t.now()
+	if e = n.latest(func(e *sending) bool { return e.session == s.id && !e.nameless() }); e != nil {
+		var since uint64
+		if e.failed || e.final != rel && !e.there(v) && !e.at(v, rel) {
+			since = e.over
+		}
+		if n.gaveUp(e) && (since == 0 || since > n.gave) {
+			since = n.gave
+		}
+		if since != 0 {
+			if again := n.latest(func(e *sending) bool { return e.began > since && s.whole(v, e) }); again != nil {
+				return again, true
+			}
+		}
+		if e.lasts(now, true) {
+			return e, true
+		}
+	}
+	e = n.latest(func(e *sending) bool { return e.final == rel || e.open == nil && !e.failed })
+	if e == nil || now.After(e.ended.Add(RedirectTTL)) {
+		return nil, false
+	}
+	return e, false
+}
+
 // moves returns the file that the client means by rel when it moves it. After
-// an upload of the session to rel that went to another name that is the
-// upload, not the file whose name was taken: WinSCP and many scripts upload
-// under a temporary name and rename it, and would give the final name to the
-// older file. If the upload is gone, so is what the client means. A client
-// that may know both files means the one it names.
+// an upload to rel that went to another name that is the upload, see meant, not
+// the file whose name was taken: WinSCP and many scripts upload under a
+// temporary name and rename it, and would give the final name to the older
+// file. If the upload is gone, so is what the client means. A client that may
+// know both files means the one it names, if there is one.
 //
 // A file that is known not to be whole is never meant when the user has sent
-// a whole one since, whichever of the user's sessions did (rclone uploads on
-// one connection and moves on another), and whoever has listed the directory.
+// a whole one since, whichever of the user's sessions did, and whoever has
+// listed the directory.
 func (s *Session) moves(v *view, rel string) (string, error) {
-	sent := s.sentTo(v, rel)
-	if len(sent) == 0 {
+	n := s.sentTo(v, rel)
+	if n == nil {
 		return rel, nil
 	}
-	now := s.t.now()
-	whole := func(e *sending) bool {
-		mine := e.session == s.id // the user's other sessions may still be writing theirs
-		return !e.failed && (mine || e.open == nil) && e.lasts(now, mine) && e.there(v)
-	}
-	mine := latest(sent, func(e *sending) bool { return e.session == s.id && !e.nameless() })
-	if mine != nil && mine.final != rel && mine.lasts(now, true) && !mine.known(now) {
-		again := latest(sent, func(e *sending) bool { return mine.over != 0 && e.began > mine.over && whole(e) })
-		switch {
-		case mine.failed && again != nil:
-			return again.final, nil // the client was told, and has sent it again on another connection
-		case mine.there(v):
-			return mine.final, nil
-		case mine.at(v, rel), again != nil && again.final == rel:
-			return rel, nil // a program gave it the name, or the user has sent it again
+	if e, own := s.meant(v, n, rel); e != nil && e.final != rel {
+		_, err := v.root.Lstat(rel)
+		free := own && errors.Is(err, fs.ErrNotExist)
+		switch known := n.known(e, s.id, s.t.now()); {
+		case (!known || free) && e.there(v):
+			return e.final, nil
+		case !known && e.at(v, rel):
+			return rel, nil // a program gave it the name
+		case !known:
+			return "", v.isAnother(rel)
 		}
-		return "", v.isAnother(rel)
 	}
-	if s.openWriter(s.virtual(v, rel)) != nil || !s.unfinishedAt(v, rel) {
+	if h := s.openWriter(s.virtual(v, rel)); h != nil {
+		if e := n.of(h); e == nil || !n.gaveUp(e) {
+			return rel, nil // it is still sending it
+		}
+	}
+	if !s.unfinishedAt(v, rel) {
 		return rel, nil
 	}
-	piece := latest(sent, func(e *sending) bool { return e.final == rel })
-	since := latest(sent, func(e *sending) bool {
-		return (piece == nil || e.over == 0 || e.over > piece.began) && whole(e)
+	piece := n.latest(func(e *sending) bool { return e.final == rel })
+	since := n.latest(func(e *sending) bool {
+		return (piece == nil || e.over == 0 || e.over > piece.began) && s.whole(v, e)
 	})
 	if since != nil {
 		return since.final, nil
@@ -524,17 +632,20 @@ func (s *Session) moves(v *view, rel string) (string, error) {
 // left of the upload, which may be nothing. If not the session's own, it can be
 // the user's last one: rclone cleans up on any connection.
 func (s *Session) removes(v *view, rel string) (string, error) {
-	sent := s.sentTo(v, rel)
+	n := s.sentTo(v, rel)
+	if n == nil {
+		return rel, nil
+	}
 	now := s.t.now()
-	mine := latest(sent, func(e *sending) bool { return e.session == s.id && !e.idle() })
-	last := latest(sent, func(e *sending) bool {
+	mine := n.latest(func(e *sending) bool { return e.session == s.id && !e.idle() })
+	last := n.latest(func(e *sending) bool {
 		return !e.idle() && (e.over != 0 || e.final == rel) && (e.session == s.id || !e.failed || !e.alone)
 	})
-	again := latest(sent, func(e *sending) bool { return e.final == rel && e.open == nil && !e.failed })
+	again := n.latest(func(e *sending) bool { return e.final == rel && e.open == nil && !e.failed })
 	nothing := false
 	for _, e := range []*sending{mine, last} {
 		switch {
-		case e == nil || !e.cleansUp(now, e.session == s.id):
+		case e == nil || !n.cleansUp(e, s.id, now):
 		case e.final == rel, again != nil && e.over != 0 && again.began > e.over: // sent again since, it got the name
 			return rel, nil
 		case e.there(v):

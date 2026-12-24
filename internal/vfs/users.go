@@ -48,6 +48,9 @@ type ownEntry struct {
 	// broken: the file is not what the client sent up to its size, whatever
 	// its name: nobody may continue it.
 	broken bool
+	// session is the one that uploaded or moved the file to its name, and
+	// means it by that, see Session.note; 0: the user has given it up since.
+	session uint64
 }
 
 // redirect points STAT, LSTAT and SETSTAT of a requested path at the name
@@ -124,7 +127,7 @@ func redirUntil(r redirect) (time.Time, bool) { return r.until, r.open != nil }
 // own records that the session's user created the file fi at rel;
 // arrived records that its upload was closed with result ok.
 func (s *Session) own(v *view, rel string, fi os.FileInfo, arrived bool) {
-	s.record(v, rel, ownEntry{id: identify(fi), arrived: arrived}, nil)
+	s.record(v, rel, ownEntry{id: identify(fi), arrived: arrived, session: s.id}, nil)
 }
 
 // record sets the entry of the user's file at rel, for OwnTTL from now; h is
@@ -284,9 +287,9 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	}
 	if cur, err := v.root.Lstat(to); err == nil && os.SameFile(e.id.fi, cur) {
 		broken := e.broken || !keep && s.uploading(v, cur)
-		e = ownEntry{arrived: e.arrived, unfinished: e.unfinished, passed: e.passed}
+		e = ownEntry{arrived: e.arrived, unfinished: e.unfinished, passed: e.passed, session: e.session}
 		if !keep {
-			e = ownEntry{}
+			e = ownEntry{session: s.id}
 		}
 		e.id, e.broken = identify(cur), broken
 		s.record(v, to, e, nil)
@@ -321,7 +324,7 @@ func (s *Session) closedCreated(h *WriteHandle, st os.FileInfo, ok bool) {
 		return
 	}
 	if cur, err := h.v.root.Lstat(h.rel); err == nil && os.SameFile(cur, st) {
-		s.record(h.v, h.rel, ownEntry{id: identify(cur), arrived: ok, unfinished: !ok}, h)
+		s.record(h.v, h.rel, ownEntry{id: identify(cur), arrived: ok, unfinished: !ok, session: s.id}, h)
 	}
 }
 
