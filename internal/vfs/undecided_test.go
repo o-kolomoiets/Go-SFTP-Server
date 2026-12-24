@@ -285,6 +285,36 @@ func TestTruncationDecides(t *testing.T) {
 	}
 }
 
+// A client that sets the size of a file that is there, and sends nothing,
+// wants that file changed: it gets no new one of zeros instead, and is told.
+func TestTruncationAlone(t *testing.T) {
+	t.Parallel()
+	for _, atomic := range []bool{false, true} {
+		for _, size := range []int64{4, 12} {
+			for _, aborted := range []bool{false, true} {
+				dir := t.TempDir()
+				mustWrite(t, filepath.Join(dir, "a.txt"), "original")
+				opts := DefaultMountOptions()
+				opts.AtomicUploads = atomic
+				s := as(t, inbox(t, dir, opts), "alice", "upload")
+				h, err := s.OpenWrite("/a.txt", winscpResume)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Setstat("/a.txt", Attrs{Size: size, HasSize: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Close(aborted); !errors.Is(err, ErrImmutable) {
+					t.Errorf("atomic %v, size %d, aborted %v: close: %v", atomic, size, aborted, err)
+				}
+				if got := contents(t, dir); len(got) != 1 || got["a.txt"] != "original" {
+					t.Errorf("atomic %v, size %d, aborted %v: files %q", atomic, size, aborted, got)
+				}
+			}
+		}
+	}
+}
+
 // Many programs send an empty file to say that something is done. It is an
 // upload also when an empty file has the name already: scp opens that without
 // TRUNC and only sets the size, which it has.

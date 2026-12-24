@@ -4,8 +4,8 @@ package vfs
 
 import "time"
 
-// recorded holds one kind of a user's entries (owned files, redirects,
-// uploads that went elsewhere): a map, and a list of the entries in the order
+// recorded holds one kind of a user's entries (owned files, redirects, what
+// was sent to a name): a map, and a list of the entries in the order
 // they were last set, oldest first. An entry expires a fixed time after it was
 // last set, so the list is also in the order the entries expire, apart from
 // entries an open upload holds, which do not expire. Making room therefore
@@ -68,6 +68,17 @@ func (r *recorded[K, V]) delete(k K) {
 	if e := r.m[k]; e != nil {
 		r.unlink(e)
 		delete(r.m, k)
+	}
+}
+
+// deleteFunc deletes the entries for which f holds.
+func (r *recorded[K, V]) deleteFunc(f func(K, V) bool) {
+	for e := r.head; e != nil; {
+		next := e.next
+		if f(e.k, e.v) {
+			r.delete(e.k)
+		}
+		e = next
 	}
 }
 

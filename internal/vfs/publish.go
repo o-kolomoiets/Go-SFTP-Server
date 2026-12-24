@@ -95,14 +95,25 @@ func (s *Session) tempHandle(v *view, target string) (*WriteHandle, error) {
 
 // closeTemp finishes an upload written to a temporary file: it publishes
 // the file under its target name, or removes it if the upload was aborted,
-// is incomplete (a write was refused, ErrTooLarge or ErrNoSpace, or
-// failed) or cannot be published.
+// is incomplete (a write was refused, ErrTooLarge, ErrNoSpace or ErrPastEnd,
+// or failed) or cannot be published.
 func (h *WriteHandle) closeTemp(aborted bool) error {
 	s, v := h.s, h.v
-	refused := !aborted && h.refused.Load()
-	noSpace := !aborted && h.noSpace.Load()
-	failed := !aborted && h.failed.Load()
-	aborted = aborted || refused || noSpace || failed
+	published := false
+	defer func() { s.uploadEnds(h, published, !published) }()
+	var why error // the upload is incomplete because of it
+	switch {
+	case aborted:
+	case h.refused.Load():
+		why = ErrTooLarge
+	case h.noSpace.Load():
+		why = ErrNoSpace
+	case h.behind.Load():
+		why = h.startErr
+	case h.failed.Load():
+		why = errWriteFailed
+	}
+	aborted = aborted || why != nil
 	s.t.release(h)
 	tmp := h.rel
 	var err error
@@ -121,18 +132,9 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	if aborted || err != nil {
 		_ = removeEntry(v.root, tmp, false)
 		s.unregister(h, true)
-		s.sentNothing(v, h.target)
-		switch {
-		case err != nil:
-		case refused:
-			err = ErrTooLarge
-		case noSpace:
-			err = ErrNoSpace
-		case failed:
-			err = errWriteFailed
-		}
-		return err
+		return cmp.Or(err, why)
 	}
+	published = true
 	s.moveCreated(v, tmp, h.rel, true, false)
 	// The handle proves the upload created the file, even if its entry
 	// was evicted while the upload was open.
@@ -143,7 +145,11 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	h.info = info
 	if h.rel != h.target {
 		s.passOver(v, h.target) // it may have come while the upload ran
-		s.wentElsewhere(v, h.target, h.rel, info, nil)
+	}
+	if h.rel != h.target && v.opts().StatRedirect {
+		s.setRedirect(v, h.target, redirect{final: h.rel})
+	} else {
+		s.clearRedirect(v, h.target)
 	}
 	h.virtual = s.virtual(v, h.rel)
 	s.unregister(h, false)

@@ -30,6 +30,9 @@ const (
 // APPEND, CREAT and TRUNC.
 const writeFlags = 0x02 | 0x04 | 0x08 | 0x10
 
+// attrSize is the flag of attributes that have a size.
+const attrSize = 0x01
+
 // maxPacket is pkg/sftp's limit; longer packets are passed on unread for
 // pkg/sftp to refuse.
 const maxPacket = 256 * 1024
@@ -66,20 +69,22 @@ var errGateClosed = errors.New("sftp connection closed")
 // Gate wraps the connection of a pkg/sftp request server. pkg/sftp v1.13
 // carries out READs and WRITEs in parallel with each other and with all that
 // comes after them, except that a CLOSE waits for what came before it. That is
-// too much in three cases:
+// too much in four cases:
 //
 //   - A READ or WRITE sent after the CLOSE of its handle uses the upload or
 //     directory while it is closed, and an atomic upload is published then.
 //   - The first WRITE to a handle can decide which file the upload goes to, by
 //     its offset (vfs.WriteHandle), and which file FSTAT and FSETSTAT are about.
+//   - An FSETSTAT that sets the size of an upload would cut off what a WRITE
+//     sent after it has written already.
 //   - A READ from an upload's handle is carried out as a WRITE of zeros, also
 //     when the client opened the file for reading and writing.
 //
-// The gate keeps OPEN, OPENDIR, CLOSE and the first WRITE apart from every
-// request that uses a handle: an OPEN or first WRITE passes once every earlier
-// request is answered, and a request with a handle once the latest of those
-// four is answered. A READ from an upload fails, as one from a file that is
-// only open for writing. The answer to its OPEN has the handle of an upload,
+// The gate keeps OPEN, OPENDIR, CLOSE, the first WRITE and that FSETSTAT apart
+// from every request that uses a handle: any but the CLOSE passes once every
+// earlier request is answered, and a request with a handle once the latest of
+// those five is answered. A READ from an upload fails, as one from a file that
+// is only open for writing. The answer to its OPEN has the handle of an upload,
 // and with one OPEN at a time the gate knows which answer that is.
 // pkg/sftp answers in request order, so the gate counts requests and
 // answers instead of trusting the ids clients choose. It waits only for
@@ -87,7 +92,8 @@ var errGateClosed = errors.New("sftp connection closed")
 // pkg/sftp forgets a handle before it answers its CLOSE, so a request sent
 // after the CLOSE fails. Clients learn handles from the answer to their
 // OPEN and do not use them after their CLOSE, so apart from the first WRITE
-// they wait only when they use another handle right after an OPEN or CLOSE.
+// and a change of the size they wait only when they use another handle right
+// after an OPEN or CLOSE.
 //
 // The gate also answers limits@openssh.com, which pkg/sftp does not know,
 // so that OpenSSH's sftp writes in larger requests (ADR 0004): it adds the
@@ -103,7 +109,7 @@ type Gate struct {
 	sent     uint64          // requests passed to the server
 	answered uint64          // answers that the server began to write; one with a handle to note counts once that is noted
 	written  uint64          // answers written
-	barrier  uint64          // number of the latest OPEN, OPENDIR, CLOSE or first WRITE (1-based)
+	barrier  uint64          // number of the latest request that others wait for, see admit (1-based)
 	opening  uint64          // number of the latest OPEN of an upload
 	uploads  map[string]bool // the handles of the open uploads, and whether a WRITE has come
 	limits   []uint64        // numbers of the limits@openssh.com requests not yet answered
@@ -206,9 +212,9 @@ func text(p []byte) (s, rest []byte) {
 	return p[:n], p[n:]
 }
 
-// admit holds an OPEN or OPENDIR, and the first WRITE to an upload, until
-// every earlier request is answered, and another request with a handle until
-// the latest of those, or CLOSE, is.
+// admit holds an OPEN or OPENDIR, and the first WRITE to an upload and a change
+// of its size, until every earlier request is answered, and another request
+// with a handle until the latest of those, or CLOSE, is.
 func (g *Gate) admit(p []byte) error {
 	typ := p[4]
 	name, rest := text(p)
@@ -255,6 +261,9 @@ func (g *Gate) uses(typ byte, handle, rest []byte) (alone bool) {
 		}
 	case typ == typeWrite && !begun && len(rest) >= 8+4 && binary.BigEndian.Uint32(rest[8:]) > 0: // offset and length
 		g.uploads[string(handle)] = true
+		g.wait(g.sent)
+		return true
+	case typ == typeFsetstat && len(rest) >= 4 && binary.BigEndian.Uint32(rest)&attrSize != 0:
 		g.wait(g.sent)
 		return true
 	}

@@ -49,6 +49,7 @@ var statusMap = []struct {
 	msg    string
 	result string
 }{
+	{vfs.ErrAnotherFile, sftp.ErrSSHFxNoSuchFile, "what was sent to this name is gone; the file that has it now is another one", "not_found"}, // before fs.ErrNotExist
 	{fs.ErrNotExist, sftp.ErrSSHFxNoSuchFile, "no such file", "not_found"},
 	{vfs.ErrDenied, sftp.ErrSSHFxPermissionDenied, "permission denied", "denied"},
 	{fs.ErrPermission, sftp.ErrSSHFxPermissionDenied, "permission denied", "denied"},

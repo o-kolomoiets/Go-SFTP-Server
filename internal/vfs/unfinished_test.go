@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1863,6 +1865,138 @@ func TestUploadsBrokenOffAndResumed(t *testing.T) {
 	}
 }
 
+// While an upload is opened to continue a piece, the user sends the file again
+// on another connection: the piece is continued by nobody from then on, or by
+// that upload alone, and never loses the note that says so. This is for the
+// race detector, too.
+func TestResumeWhileSentAgain(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	a, b := as(t, tbl, "alice", "upload"), as(t, tbl, "alice", "upload")
+	for i := range 200 {
+		name := strconv.Itoa(i)
+		piece(t, a, name, "piece")
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Go(func() {
+			<-start
+			if h, err := a.OpenWrite(name, []OpenFlags{reput, writeOff}[i%2]); err == nil {
+				_ = h.Close(true)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			h, err := b.OpenWrite(name, put)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := h.WriteAt([]byte("again"), 0); err != nil {
+				t.Error(err)
+			}
+			if err := h.Close(false); err != nil {
+				t.Error(err)
+			}
+		})
+		close(start)
+		wg.Wait()
+		if got := markOf(t, filepath.Join(dir, name)); !got.noResume {
+			t.Fatalf("round %d: the piece is marked as %q", i, got)
+		}
+	}
+}
+
+// A client asks for the size of the file that it goes on with, and the file is
+// gone when it opens it. What it sends has the gap of all that was there, so it
+// is refused, and nothing is left of it. An upload that says nothing of the kind
+// begins wherever it likes, as on sshfs.
+func TestResumeWhatIsGone(t *testing.T) {
+	t.Parallel()
+	asks := func(name string) step {
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			if fi, err := s.Stat(name); err != nil || fi.Size() != 6 {
+				t.Fatalf("Stat = %v, %v", fi, err)
+			}
+		}
+	}
+	goes := func(t *testing.T, s *Session) { // another program takes it
+		t.Helper()
+		if err := s.views[0].root.Remove("x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tt := range map[string]struct {
+		steps []step
+		fl    OpenFlags
+		off   int64
+		want  error
+	}{
+		"WinSCP":                     {[]step{asks("/x"), goes}, winscpResume, 6, ErrPastEnd},
+		"OpenSSH":                    {[]step{asks("/x"), goes}, reput, 6, ErrPastEnd},
+		"OpenSSH, not asked":         {[]step{goes}, reput, 6, ErrPastEnd},
+		"from the beginning":         {[]step{asks("/x"), goes}, winscpResume, 0, nil},
+		"OpenSSH from the beginning": {[]step{asks("/x"), goes}, reput, 0, nil},
+		"somewhere else":             {[]step{asks("/x"), goes}, winscpResume, 9, nil},
+		"not asked":                  {[]step{goes}, winscpResume, 6, nil},
+		"asked for another":          {[]step{asks("/x"), asks("/other"), goes}, winscpResume, 6, nil},
+		"cut on purpose":             {[]step{asks("/x"), goes}, put, 6, nil},
+		"removed itself": {[]step{asks("/x"), func(t *testing.T, s *Session) {
+			t.Helper()
+			if err := s.Remove("/x"); err != nil {
+				t.Fatal(err)
+			}
+		}}, winscpResume, 6, nil},
+		"moved itself": {[]step{asks("/x"), func(t *testing.T, s *Session) {
+			t.Helper()
+			if _, err := s.Move("/x", "/y", false); err != nil {
+				t.Fatal(err)
+			}
+		}}, winscpResume, 6, nil},
+	} {
+		for _, atomic := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, atomic=%v", name, atomic), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				mustWrite(t, filepath.Join(dir, "x"), "123456")
+				mustWrite(t, filepath.Join(dir, "other"), "123456")
+				opts := DefaultMountOptions()
+				opts.AtomicUploads = atomic
+				s := as(t, inbox(t, dir, opts), "alice", "full")
+				for _, step := range tt.steps {
+					step(t, s)
+				}
+				h, err := s.OpenWrite("/x", tt.fl)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, data := range []string{"789", "0"} {
+					if _, err := h.WriteAt([]byte(data), tt.off+int64(3*i)); !errors.Is(err, tt.want) {
+						t.Errorf("write %d: %v, want %v", i, err, tt.want)
+					}
+				}
+				err = h.Close(false)
+				if h.Refused() != (tt.want != nil) || atomic && !errors.Is(err, tt.want) || !atomic && err != nil {
+					t.Errorf("close: %v, refused %v", err, h.Refused())
+				}
+				want := strings.Repeat("\x00", int(tt.off)) + "7890"
+				if got, there := contents(t, dir)["x"]; there != (tt.want == nil) || there && got != want {
+					t.Errorf("x is there: %v, %q, want %q", there, got, want)
+				}
+				// It means nothing for what the client does next.
+				if tt.want != nil {
+					mustWrite(t, filepath.Join(dir, "x"), "it is back")
+					if actual, err := s.RemoveAt("/x"); err != nil || actual != "" {
+						t.Errorf("RemoveAt = %q, %v", actual, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // needGaps skips a test where the file system does not find gaps in files.
 func needGaps(t *testing.T) {
 	t.Helper()
@@ -2345,7 +2479,8 @@ func TestMarkBeforeSecondWrite(t *testing.T) {
 }
 
 // A resume that begins behind the end of the file comes from a client that
-// has another size in mind, and would leave a gap.
+// has another size in mind, and would leave a gap. A write of nothing does not
+// say where it begins.
 func TestResumeBehindTheEnd(t *testing.T) {
 	t.Parallel()
 	for _, fl := range []OpenFlags{reput, writeOff} {
@@ -2356,6 +2491,9 @@ func TestResumeBehindTheEnd(t *testing.T) {
 		h, err := s.OpenWrite("a.bin", fl)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if n, err := h.WriteAt(nil, 4); n != 0 || err != nil {
+			t.Errorf("%+v: an empty write: %d, %v", fl, n, err)
 		}
 		for _, off := range []int64{5, 4} {
 			if n, err := h.WriteAt([]byte("5678"), off); n != 0 || !errors.Is(err, ErrPastEnd) {

@@ -155,6 +155,52 @@ func TestGateOrdersFirstWrites(t *testing.T) {
 	}
 }
 
+// An FSETSTAT that sets the size of an upload passes alone, too: carried out
+// next to the WRITEs that a client sends after it, it would cut off what they
+// wrote. One that sets only times waits for nobody, and so does one for a file
+// that is no upload.
+func TestGateOrdersSizes(t *testing.T) {
+	t.Parallel()
+	status, handle := pkt(fxpStatus, uint32(0), uint32(0), "", ""), pkt(fxpHandle, uint32(0), "1")
+	open := pkt(fxpOpen, uint32(1), "a", uint32(2|8|16), uint32(0))
+	first := pkt(fxpWrite, uint32(2), "1", uint64(0), "a")
+	second := pkt(fxpWrite, uint32(3), "1", uint64(1), "b")
+	size := pkt(fxpFsetstat, uint32(4), "1", uint32(attrSize), uint64(2))
+	third := pkt(fxpWrite, uint32(5), "1", uint64(2), "c")
+	times := pkt(fxpFsetstat, uint32(6), "1", uint32(attrAcmodtime), uint32(1), uint32(1))
+	fourth := pkt(fxpWrite, uint32(7), "1", uint64(3), "d")
+	unknown := pkt(fxpFsetstat, uint32(8), "2", uint32(attrSize), uint64(2))
+	short := pkt(fxpFsetstat, uint32(9), "1", uint16(0))
+	g := NewGate(rwc{bytes.NewReader(seq(open, first, second, size, third, times, fourth, unknown, short)), io.Discard})
+	answer := func(ps ...[]byte) {
+		t.Helper()
+		for _, p := range ps {
+			if _, err := g.Write(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	next := func(p []byte) <-chan []byte { return readPackets(g, len(p)) }
+
+	passed(t, next(open), open, "OPEN")
+	answer(handle)
+	passed(t, next(first), first, "the first WRITE")
+	answer(status)
+	passed(t, next(second), second, "the second WRITE")
+	got := next(size)
+	held(t, got, "FSETSTAT of a size before the WRITE is answered")
+	answer(status)
+	passed(t, got, size, "FSETSTAT of a size")
+	got = next(third)
+	held(t, got, "a WRITE before that FSETSTAT is answered")
+	answer(status)
+	passed(t, got, third, "a WRITE")
+	passed(t, next(times), times, "FSETSTAT of times")
+	passed(t, next(fourth), fourth, "a WRITE after that")
+	passed(t, next(unknown), unknown, "FSETSTAT of what is no upload")
+	passed(t, next(short), short, "a short FSETSTAT")
+}
+
 // pkg/sftp carries out a READ from the handle of an upload as a WRITE of
 // zeros. The gate has it refused, also when the client could only guess the
 // handle, and whichever parts the answers are written in; other READs pass.

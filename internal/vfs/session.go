@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -66,6 +67,16 @@ type Session struct {
 
 	mu      sync.Mutex
 	writers map[string][]*WriteHandle // open uploads by final virtual path
+
+	lastSize atomic.Pointer[toldSize] // see openNew
+}
+
+// toldSize is what the client was told last of a file with data that it did
+// not remove or move itself since.
+type toldSize struct {
+	v    *view
+	rel  string
+	size int64
 }
 
 // Session starts a session for user with the given grants; the caller must
@@ -308,7 +319,8 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	case !v.perm.Has(PermList):
 		return nil, ErrDenied
 	}
-	rel, h := s.told(v, rel)
+	asked := rel
+	rel, h := s.told(v, asked)
 	if h != nil && h.target != "" {
 		// This session's upload through a temporary file (FSTAT on its
 		// handle arrives as a STAT of the name): report the upload.
@@ -321,6 +333,9 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 		fi, err = v.root.Lstat(rel)
 	} else {
 		fi, err = v.root.Stat(rel)
+	}
+	if err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+		s.lastSize.Store(&toldSize{v: v, rel: asked, size: fi.Size()})
 	}
 	return fi, osError(err)
 }
@@ -378,7 +393,6 @@ func (s *Session) OpenRead(vp string) (*os.File, error) {
 	case !v.perm.Has(PermRead):
 		return nil, ErrDenied
 	}
-	s.hasRead(v, rel)
 	// Check the type first, so that a FIFO or device is not even opened;
 	// O_NONBLOCK and the check after opening cover a swap in between.
 	if fi, err := v.root.Stat(rel); err != nil {
@@ -397,6 +411,7 @@ func (s *Session) OpenRead(vp string) (*os.File, error) {
 		_ = f.Close()
 		return nil, err
 	}
+	s.hasRead(v, rel)
 	return f, nil
 }
 
@@ -439,7 +454,7 @@ func (s *Session) Mkdir(vp string) error {
 	if err := v.root.Mkdir(rel, v.opts().dirPerm()); err != nil {
 		return osError(err)
 	}
-	s.wentThere(v, rel)
+	s.wentThere(v, rel, sending{final: rel})
 	return nil
 }
 
@@ -474,7 +489,8 @@ func (s *Session) RemoveAt(vp string) (actual string, err error) {
 		return "", osError(err)
 	}
 	s.forget(v, rel)
-	s.wentThere(v, asked)
+	s.lastSize.Store(nil)
+	s.hasRemoved(v, asked, rel)
 	if rel != asked {
 		actual = s.virtual(v, rel)
 	}
@@ -588,12 +604,12 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 	if h != nil {
 		return c, nil
 	}
-	s.touched(v, rel)
+	fi, err := v.root.Lstat(rel)
+	if err == nil {
+		s.changed(v, rel, fi, false)
+	}
 	if rel == named {
-		c.Where = Where{Mount: v.name(), HostPath: v.hostPath(rel)}
-		if fi, err := v.root.Lstat(rel); err == nil {
-			c.Where.Info = fi
-		}
+		c.Where = Where{Mount: v.name(), HostPath: v.hostPath(rel), Info: fi}
 	}
 	return c, nil
 }
@@ -656,9 +672,19 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 			s.endMark(sv, rel, fi)
 		}
 		s.moveCreated(sv, srel, rel, own, false)
-		s.movedAway(sv, srel)
-		s.wentThere(sv, asked)
-		s.wentThere(sv, drel)
+		s.lastSize.Store(nil)
+		s.movedAway(sv, asked, srel)
+		if fi.IsDir() {
+			s.movedDir(sv, srel)
+			s.movedDir(sv, rel)
+		}
+		if rel == drel {
+			s.wentThere(sv, drel, sending{final: drel, file: fi})
+		} else {
+			// rclone checks the size of the target after a move and deletes
+			// "a failed copy" at the requested name: that would be the original.
+			s.wentElsewhere(sv, drel, rel, sending{final: rel, file: fi})
+		}
 		where := Where{Mount: sv.name(), HostPath: sv.hostPath(rel), Info: fi} // a rename keeps the inode
 		m := Moved{Final: s.virtual(sv, rel), Conflict: conflict, Uploaded: uploaded, Where: where}
 		if srel != asked {
@@ -705,13 +731,7 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 			return Moved{}, err
 		}
 		s.passOver(sv, drel)
-		m, _ := done(final, ConflictRenamed)
-		// rclone checks the size of the target after a move and deletes
-		// "a failed copy" at the requested name: that would be the original.
-		if cur, err := sv.root.Lstat(final); err == nil {
-			s.wentElsewhere(sv, drel, final, cur, nil)
-		}
-		return m, nil
+		return done(final, ConflictRenamed)
 	}
 	return Moved{}, fmt.Errorf("unknown conflict policy %q", sv.opts().OnConflict)
 }

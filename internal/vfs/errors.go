@@ -34,6 +34,9 @@ var (
 	ErrNotDir      = errors.New("not a directory")
 	ErrNotEmpty    = errors.New("directory not empty")
 	ErrInvalidPath = errors.New("invalid path")
+	// ErrAnotherFile: the client means a file that it sent and that went to
+	// another name, and is gone. It is also an fs.ErrNotExist.
+	ErrAnotherFile error = anotherFileError{}
 
 	// ErrHomeNotDir: a user's home is not a real directory (for example a
 	// symlink planted in its place); the home mount is unavailable.
@@ -51,6 +54,14 @@ var (
 	// and an atomic one is not published.
 	errWriteFailed = errors.New("a write of the upload failed")
 )
+
+type anotherFileError struct{}
+
+func (anotherFileError) Error() string {
+	return "what was sent to this name is gone; the file that has it now is another one"
+}
+
+func (anotherFileError) Is(target error) bool { return target == fs.ErrNotExist }
 
 // osError classifies an error from os.Root into one of the VFS errors.
 func osError(err error) error {

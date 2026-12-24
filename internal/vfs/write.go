@@ -69,7 +69,8 @@ type WriteHandle struct {
 	excl      bool   // the client opened with EXCL: publishing never replaces or renames
 	version   string // where publishing moved the replaced file
 	key       string // the session's writers map key: the virtual path at open
-	requested string // the opened name, if OpenWrite redirected it to this upload
+	requested string // the opened name, which rel can differ from; see start
+	alone     bool   // the first write began the upload: see sending
 	written   atomic.Int64
 	refused   atomic.Bool  // a write or truncation past max_file_size
 	noSpace   atomic.Bool  // a write refused for min_free_space
@@ -86,9 +87,11 @@ type WriteHandle struct {
 	passed    atomic.Bool // the user uploaded to the file's name again: see passOver
 	broken    atomic.Bool // the file is not what the client sent up to its size: see endWhole
 	startMax  int64       // with startErr: where the first write may begin at most
+	startGone int64       // with startErr, if not 0: only where it may not, the size of a file that is gone
 	startErr  error       // why it may not begin further on; nil: it may, see checkStart
 	begun     atomic.Bool // with startErr: the first write has come
 	behind    atomic.Bool // it began too far on, and nothing of this upload gets into the file
+	refusal   sync.Once   // for the first request that was refused or failed: see fails
 	closed    atomic.Bool // Close has come to closing the file: see claim
 	gone      atomic.Bool // the file was removed, and a new one has its inode number: see claim
 	closeOnce sync.Once
@@ -146,10 +149,10 @@ func (h *WriteHandle) StartOffset() (offset int64, ok bool) {
 // behind them, but not those in front, which may have been sent before. The
 // first write can decide which file the upload goes to, see undecided.
 func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil // says nothing, not even where the client begins
+	}
 	if h.und != nil {
-		if len(p) == 0 {
-			return 0, nil // decides nothing
-		}
 		u, err := h.begin(off)
 		if err != nil {
 			return 0, err
@@ -165,7 +168,21 @@ func (h *WriteHandle) WriteAt(p []byte, off int64) (int, error) {
 	}()
 	n, err := h.writeAt(p, off, &noted)
 	noted = true
+	h.fails(err)
 	return n, err
+}
+
+// fails is told of the error that a request of the upload ends with.
+func (h *WriteHandle) fails(err error) {
+	if err != nil && !h.untouched() && (h.Refused() || h.Failed()) {
+		h.refusal.Do(func() { h.s.uploadFails(h) }) // no answer is sent before that
+	}
+}
+
+// untouched reports whether the upload opened a file to go on with it, and has
+// left it as it was, or was refused because that is gone.
+func (h *WriteHandle) untouched() bool {
+	return (h.inPlace || h.behind.Load()) && h.written.Load() == 0 && !h.changed.Load()
 }
 
 func (h *WriteHandle) writeAt(p []byte, off int64, noted *bool) (int, error) {
@@ -222,7 +239,7 @@ func (h *WriteHandle) write(p []byte, off int64, noted *bool) (int, error) {
 // truncate sets the file size; a resumed upload may not cut existing data
 // (OpenSSH truncates to the old size after an interrupted reput, which is
 // allowed).
-func (h *WriteHandle) truncate(size int64) error {
+func (h *WriteHandle) truncate(size int64) (err error) {
 	if h.und != nil {
 		u, err := h.resizing(size)
 		if u == nil {
@@ -230,6 +247,7 @@ func (h *WriteHandle) truncate(size int64) error {
 		}
 		h = u
 	}
+	defer func() { h.fails(err) }()
 	if err := h.checkSize(size); err != nil {
 		return err
 	}
@@ -396,14 +414,7 @@ func (s *Session) resumed(v *view, h *WriteHandle, own bool) (*WriteHandle, fs.F
 	}
 	h.openSize.Store(fi.Size())
 	h.there.opened(fi.Size())
-	h.opened, h.marked = markOn(h.f)
-	h.last = h.opened
-	if h.marked || own && !h.truncOpen {
-		// The first write makes the mark wrong, or a long resume lost by a
-		// crash. The one in front of it may be about to land.
-		h.markDue.Store(0)
-		h.gapThen = -1
-	}
+	h.readMark()
 	if own {
 		h.id = h.ino // read only by this session
 	}
@@ -446,8 +457,9 @@ func (h *WriteHandle) Located() Where {
 	return Where{Mount: h.v.name(), HostPath: h.v.hostPath(h.rel), Info: h.info}
 }
 
-// Close finishes the upload. When aborted (the connection broke) and no byte
-// was written to a file this upload created, the empty file is removed.
+// Close finishes the upload. When aborted (the connection broke), or refused
+// for where it began, and no byte was written to a file this upload created,
+// the empty file is removed.
 func (h *WriteHandle) Close(aborted bool) error {
 	if h.und != nil {
 		return h.closeUndecided(aborted)
@@ -469,13 +481,13 @@ func (h *WriteHandle) Close(aborted bool) error {
 			// The stat redirect that OpenWrite set for this upload lasts
 			// RedirectTTL from its end, also of an interrupted one, which a
 			// resume continues.
-			h.s.closedElsewhere(h, finished && h.closeErr == nil, removed)
+			h.s.uploadEnds(h, finished && h.closeErr == nil, removed)
 		}()
 		finished = !aborted && !h.Refused() && !h.Failed()
 		if !finished {
 			h.endWhole()
 		}
-		removed = aborted && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
+		removed = (aborted || h.behind.Load()) && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
 		// and the file's mark stay as they were.
 		wrote := h.written.Load() > 0 || h.changed.Load()
@@ -570,12 +582,16 @@ func (s *Session) start(v *view, requested string, h *WriteHandle) (*WriteHandle
 	h.virtual = s.virtual(v, name)
 	h.key = h.virtual
 	s.register(h)
-	if name == requested {
-		s.wentThere(v, requested)
-		return h, nil
-	}
 	h.requested = requested
-	s.wentElsewhere(v, requested, name, h.ino, h)
+	e := sending{final: name, file: h.ino, open: h, alone: h.alone}
+	if h.target != "" {
+		e.final = ""
+	}
+	if name == requested {
+		s.wentThere(v, requested, e)
+	} else {
+		s.wentElsewhere(v, requested, name, e)
+	}
 	return h, nil
 }
 
@@ -590,19 +606,7 @@ func (s *Session) openWrite(v *view, rel string, fl OpenFlags) (*WriteHandle, er
 		if !v.perm.Has(PermWrite) {
 			return nil, ErrDenied
 		}
-		if opts.AtomicUploads {
-			h, err := s.tempHandle(v, rel)
-			if err == nil {
-				h.excl = fl.Excl
-			}
-			return h, err
-		}
-		f, err := v.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, opts.filePerm())
-		if err != nil {
-			// Lost a race, or rel is a dangling symlink: do not follow it.
-			return nil, osError(err)
-		}
-		return s.reservedHandle(v, rel, f, ConflictNone)
+		return s.openNew(v, rel, fl)
 	case err != nil:
 		return nil, osError(err)
 	case fi.IsDir():
@@ -618,6 +622,39 @@ func (s *Session) openWrite(v *view, rel string, fl OpenFlags) (*WriteHandle, er
 	}
 
 	return s.openConflict(v, rel, fl)
+}
+
+// openNew opens an upload to rel, where there is no file. The client may be
+// about to go on with one that is gone since it asked for the size: with APPEND
+// it says so, and without TRUNC its first write does, if it begins at that size
+// (programs on sshfs create files and write anywhere). It would leave a gap in
+// place of what is gone, see checkStart.
+func (s *Session) openNew(v *view, rel string, fl OpenFlags) (*WriteHandle, error) {
+	opts := v.opts()
+	var h *WriteHandle
+	var err error
+	if opts.AtomicUploads {
+		h, err = s.tempHandle(v, rel)
+	} else {
+		var f *os.File
+		if f, err = v.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, opts.filePerm()); err != nil {
+			// Lost a race, or rel is a dangling symlink: do not follow it.
+			return nil, osError(err)
+		}
+		h, err = s.reservedHandle(v, rel, f, ConflictNone)
+	}
+	if err != nil {
+		return nil, err
+	}
+	h.excl = opts.AtomicUploads && fl.Excl
+	switch last := s.lastSize.Load(); {
+	case fl.Trunc:
+	case fl.Append:
+		h.startErr = ErrPastEnd
+	case last != nil && last.v == v && last.rel == rel:
+		h.startGone, h.startErr = last.size, ErrPastEnd
+	}
+	return h, nil
 }
 
 // mayReplace returns why the policy refuses every upload over the existing

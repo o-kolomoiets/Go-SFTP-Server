@@ -156,13 +156,17 @@ func (h *WriteHandle) decide(off int64) (*WriteHandle, error) {
 		}
 	}
 	if err == nil {
+		// Programs that open a file this way do not clean up on another
+		// connection. What comes there is a user who removes the older file
+		// to make room.
+		u.alone = true
 		u, err = s.start(v, d.requested, u)
 	}
 	d.err = err
 	if err != nil {
 		if off == 0 {
 			// Its OPEN was not refused, so the client may clean up.
-			s.sentNothing(v, d.requested)
+			s.note(v, d.requested, sending{failed: true, alone: true})
 		}
 		return nil, err
 	}
@@ -205,6 +209,13 @@ func (h *WriteHandle) closeUndecided(aborted bool) error {
 	d.closed = true
 	defer h.s.removeWriter(h)
 	if u := d.upload.Load(); u != nil {
+		if fi, err := u.f.Stat(); d.sized && d.err == nil && err == nil && fi.Size() > 0 {
+			// The client has set the size of the file, and sent nothing.
+			d.err = ErrImmutable
+			if u.reserved {
+				_ = u.truncate(0) // Close removes it
+			}
+		}
 		return cmp.Or(d.err, u.Close(aborted || d.err != nil))
 	}
 	if d.err == nil && !aborted && h.rel != d.requested {

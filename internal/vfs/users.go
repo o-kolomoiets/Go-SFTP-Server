@@ -20,12 +20,11 @@ import (
 //     continue the file under resume = "own" (ADR 0015); an unfinished
 //     upload is marked on disk for longer, see unfinished.go.
 //   - redirects: stat_redirect, see Session.Stat.
-//   - elsewhere: what each session sent to a name that was taken, see
-//     elsewhere.go.
+//   - sent: what the user sent to a name that was taken, see sent.go.
 type userState struct {
 	owned     recorded[userKey, ownEntry]
 	redirects recorded[userKey, redirect]
-	elsewhere recorded[elsewhereKey, elsewhere]
+	sent      recorded[userKey, *sent]
 }
 
 // userKey names a path in a mount directory (shared by the table
@@ -71,6 +70,8 @@ const (
 
 	maxRedirects  = 1024 // per user
 	maxOwned      = 4096 // per user
+	maxSent       = 4096 // names per user
+	maxSendings   = 16   // per name
 	maxUserStates = 8192 // users with recorded state
 )
 
@@ -90,7 +91,7 @@ func (t *Table) state(user string) *userState {
 	st := &userState{
 		owned:     newRecorded[userKey, ownEntry](),
 		redirects: newRecorded[userKey, redirect](),
-		elsewhere: newRecorded[elsewhereKey, elsewhere](),
+		sent:      newRecorded[userKey, *sent](),
 	}
 	t.users[user] = st
 	return st
@@ -101,7 +102,7 @@ func (t *Table) lookup(user string) *userState { return t.users[user] }
 
 // tidy drops the user's state once it holds nothing; t.umu must be held.
 func (t *Table) tidy(user string) {
-	if st := t.users[user]; st != nil && st.owned.len() == 0 && st.redirects.len() == 0 && st.elsewhere.len() == 0 {
+	if st := t.users[user]; st != nil && st.owned.len() == 0 && st.redirects.len() == 0 && st.sent.len() == 0 {
 		delete(t.users, user)
 	}
 }
@@ -112,7 +113,7 @@ func (t *Table) sweep() {
 	for user, st := range t.users {
 		deleteExpired(&st.owned, now, ownUntil)
 		deleteExpired(&st.redirects, now, redirUntil)
-		deleteExpired(&st.elsewhere, now, elsewhereUntil)
+		deleteExpired(&st.sent, now, sentUntil)
 		t.tidy(user)
 	}
 }

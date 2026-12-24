@@ -51,10 +51,13 @@ func reads(name string) step {
 	}
 }
 
-// wantFiles compares the files below dir with want, by their contents.
+// wantFiles compares the files below dir with want, by their contents. It
+// leaves out temporary files: an upload may still run.
 func wantFiles(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
-	if got := contents(t, dir); !maps.Equal(got, want) {
+	got := contents(t, dir)
+	maps.DeleteFunc(got, func(name, _ string) bool { return isTempName(filepath.Base(name)) })
+	if !maps.Equal(got, want) {
 		t.Errorf("files %q, want %q", got, want)
 	}
 }
@@ -170,37 +173,51 @@ func TestMeantFile(t *testing.T) {
 }
 
 // After an upload that failed, a client removes what it left by the name it
-// asked for. The older file of that name stays, also when nothing is left of
-// the upload, and when another connection removes, as with rclone.
+// asked for, some without closing the upload first. The older file of that name
+// stays, also when nothing is left of the upload, when the client removes twice,
+// and when another connection removes, as with rclone.
 func TestCleanUpAfterFailure(t *testing.T) {
 	t.Parallel()
 	const old = "older"
 	type failure struct {
 		policy ConflictPolicy
 		atomic bool
-		fail   func(t *testing.T, s *Session)
+		fail   step
 		left   string // the copy that the upload left
+		alone  bool   // no other connection cleans up after it
 	}
-	tooLarge := func(t *testing.T, s *Session) {
-		t.Helper()
-		h, err := s.OpenWrite("/x", put)
-		if err != nil {
-			t.Fatal(err)
+	tooLarge := func(fl OpenFlags, closes bool) step {
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			h, err := s.OpenWrite("/x", fl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte("more than 8 bytes"), 0); !errors.Is(err, ErrTooLarge) {
+				t.Fatalf("write = %v", err)
+			}
+			if closes {
+				_ = h.Close(false)
+			} else {
+				t.Cleanup(func() { _ = h.Close(true) })
+			}
 		}
-		if _, err := h.WriteAt([]byte("more than 8 bytes"), 0); !errors.Is(err, ErrTooLarge) {
-			t.Fatalf("write = %v", err)
-		}
-		_ = h.Close(false)
 	}
 	for name, f := range map[string]failure{
-		"in place":           {ConflictRename, false, tooLarge, "x (1)"},
-		"atomic":             {ConflictRename, true, tooLarge, ""},
-		"atomic, overwrite":  {ConflictOverwrite, true, tooLarge, ""},
-		"version":            {ConflictVersion, false, tooLarge, ""},
-		"an I/O error":       {ConflictRename, false, failsMidway, "x (1)"},
-		"a broken session":   {ConflictRename, false, func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "part") }, "x (1)"},
-		"before any byte":    {ConflictRename, false, func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "") }, ""},
-		"by the first write": {ConflictReject, false, refusedFirst, ""},
+		"in place":                {ConflictRename, false, tooLarge(put, true), "x (1)", false},
+		"in place, not closed":    {ConflictRename, false, tooLarge(put, false), "x (1)", false},
+		"atomic":                  {ConflictRename, true, tooLarge(put, true), "", false},
+		"atomic, not closed":      {ConflictRename, true, tooLarge(put, false), "", false},
+		"atomic, overwrite":       {ConflictOverwrite, true, tooLarge(put, true), "", false},
+		"version":                 {ConflictVersion, false, tooLarge(put, true), "", false},
+		"an I/O error":            {ConflictRename, false, failsMidway, "x (1)", false},
+		"a broken session":        {ConflictRename, false, breaksOff, "x (1)", false},
+		"before any byte":         {ConflictRename, false, func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "") }, "", false},
+		"by the first write":      {ConflictReject, false, refusedFirst, "", true},
+		"by scp's first write":    {ConflictRename, false, tooLarge(winscpResume, true), "x (1)", true},
+		"by scp's, not closed":    {ConflictRename, false, tooLarge(winscpResume, false), "x (1)", true},
+		"by scp's, not in place":  {ConflictRename, true, tooLarge(winscpResume, true), "", true},
+		"by scp's, over the file": {ConflictVersion, false, tooLarge(winscpResume, true), "", true},
 	} {
 		for who, tt := range map[string]struct {
 			steps []step // of the session that removes
@@ -231,8 +248,8 @@ func TestCleanUpAfterFailure(t *testing.T) {
 				if tt.other {
 					s = other
 				}
-				for _, f := range tt.steps {
-					f(t, s)
+				for _, step := range tt.steps {
+					step(t, s)
 				}
 				actual, err := s.RemoveAt("/x")
 				switch {
@@ -240,7 +257,7 @@ func TestCleanUpAfterFailure(t *testing.T) {
 					if !errors.Is(err, ErrIsDir) {
 						t.Errorf("RemoveAt = %q, %v", actual, err)
 					}
-				case tt.older:
+				case tt.older, tt.other && f.alone:
 					if err != nil || actual != "" {
 						t.Errorf("RemoveAt = %q, %v", actual, err)
 					}
@@ -248,14 +265,78 @@ func TestCleanUpAfterFailure(t *testing.T) {
 						t.Errorf("the file that the client named is still there: %v", err)
 					}
 				default:
-					if f.left == "" && !errors.Is(err, fs.ErrNotExist) || f.left != "" && (err != nil || actual != "/"+f.left) {
+					if f.left == "" && !errors.Is(err, ErrAnotherFile) || f.left != "" && (err != nil || actual != "/"+f.left) {
 						t.Errorf("RemoveAt = %q, %v", actual, err)
 					}
+					if actual, err := s.RemoveAt("/x"); !errors.Is(err, ErrAnotherFile) || !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("the second RemoveAt = %q, %v", actual, err)
+					}
 					wantFiles(t, dir, map[string]string{"x": old})
+					listNames(t, s, "/") // now the client knows which file it is
+					if actual, err := s.RemoveAt("/x"); err != nil || actual != "" {
+						t.Errorf("RemoveAt after a listing = %q, %v", actual, err)
+					}
 				}
 			})
 		}
 	}
+}
+
+// A client that gives an upload up may remove it without closing it, though
+// nothing of it was refused, as rclone before 1.76 does. That goes for its own
+// connection only; and what it is sending under the very name comes before what
+// another connection failed to send there.
+func TestCleanUpWhileOpen(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		atomic, free bool // free: no older file has the name
+		other        step // what another connection does before
+		byOther      bool // the other one removes
+		want         map[string]string
+		err          error
+	}{
+		"its copy":                    {want: map[string]string{"x": "older"}},
+		"a temporary file":            {atomic: true, want: map[string]string{"x": "older"}, err: ErrAnotherFile},
+		"by another connection":       {byOther: true, want: map[string]string{"x (1)": "sent"}},
+		"it has the name":             {free: true, want: map[string]string{}},
+		"it has the name, one failed": {free: true, other: breaksOff, want: map[string]string{"x (1)": "a piece"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			opts := DefaultMountOptions()
+			opts.AtomicUploads = tt.atomic
+			tbl := inbox(t, dir, opts)
+			s, other := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
+			if !tt.free {
+				mustWrite(t, filepath.Join(dir, "x"), "older")
+			}
+			h, err := s.OpenWrite("/x", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Close(true) })
+			if _, err := h.WriteAt([]byte("sent"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if tt.other != nil {
+				tt.other(t, other)
+			}
+			if tt.byOther {
+				s = other
+			}
+			if _, err := s.RemoveAt("/x"); !errors.Is(err, tt.err) {
+				t.Errorf("RemoveAt: %v, want %v", err, tt.err)
+			}
+			wantFiles(t, dir, tt.want)
+		})
+	}
+}
+
+// breaksOff has the connection of an upload to x break.
+func breaksOff(t *testing.T, s *Session) {
+	t.Helper()
+	piece(t, s, "/x", "a piece")
 }
 
 // failsMidway has the disk fail an upload to x after 3 bytes.
@@ -273,7 +354,7 @@ func failing(t *testing.T, s *Session, vp string) {
 	if err := failWrite(t, h, "broken", 0, 3); err == nil {
 		t.Fatal("the write did not fail")
 	}
-	if err := h.Close(false); err != nil {
+	if err := h.Close(false); err != nil && !errors.Is(err, errWriteFailed) {
 		t.Fatal(err)
 	}
 }
@@ -423,8 +504,6 @@ func TestMeantOnlyIfWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	breaksOff := func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "a piece") }
-	fails := func(t *testing.T, s *Session) { t.Helper(); failing(t, s, "/x") }
 	runs := func(t *testing.T, s *Session) {
 		t.Helper()
 		h := killed(t, s, "/x", "on its way")
@@ -435,11 +514,11 @@ func TestMeantOnlyIfWhole(t *testing.T) {
 		otherFirst  bool
 		actual      string // what the session of the upload mine moves: "" is x itself
 	}{
-		"sent again":                {fails, whole, false, "/x (2)"},
-		"failed again":              {fails, fails, false, "/x (1)"},
-		"broke off again":           {fails, breaksOff, false, "/x (1)"},
-		"is being sent again":       {fails, runs, false, "/x (1)"},
-		"was sent before":           {fails, whole, true, "/x (2)"},
+		"sent again":                {failsMidway, whole, false, "/x (2)"},
+		"failed again":              {failsMidway, failsMidway, false, "/x (1)"},
+		"broke off again":           {failsMidway, breaksOff, false, "/x (1)"},
+		"is being sent again":       {failsMidway, runs, false, "/x (1)"},
+		"was sent before":           {failsMidway, whole, true, "/x (2)"},
 		"a third one, whole":        {nil, whole, false, "/x (1)"},
 		"a third one, broken off":   {nil, breaksOff, false, ""},
 		"a third one, on its way":   {nil, runs, false, ""},
@@ -567,7 +646,7 @@ func TestMeantAfterFailedRename(t *testing.T) {
 // inode: the client does not get the older file instead, nor the other one.
 func TestMeantFileGone(t *testing.T) {
 	t.Parallel()
-	for _, another := range []string{"", "bob's", "a program's"} {
+	for _, another := range []string{"", "bob's", "a program's", "written over"} {
 		dir := t.TempDir()
 		mustWrite(t, filepath.Join(dir, "x"), "older")
 		tbl := inbox(t, dir, DefaultMountOptions())
@@ -576,16 +655,22 @@ func TestMeantFileGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		sent := filepath.Join(dir, "x (1)")
-		if another == "a program's" { // in its place at once, with the same times
-			fi, err := os.Stat(sent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, filepath.Join(dir, "tmp"), another)
-			if err := cmp.Or(os.Chtimes(filepath.Join(dir, "tmp"), fi.ModTime(), fi.ModTime()), os.Rename(filepath.Join(dir, "tmp"), sent)); err != nil {
-				t.Fatal(err)
-			}
-		} else if err := os.Remove(sent); err != nil { // a program on the host
+		fi, err := os.Stat(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch another {
+		case "a program's": // in its place at once, with the same times
+			tmp := filepath.Join(dir, "tmp")
+			mustWrite(t, tmp, another)
+			err = cmp.Or(os.Chtimes(tmp, fi.ModTime(), fi.ModTime()), os.Rename(tmp, sent))
+		case "written over": // which also keeps the inode
+			mustWrite(t, sent, another)
+			err = os.Chtimes(sent, fi.ModTime(), fi.ModTime())
+		default:
+			err = os.Remove(sent) // a program on the host
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		want := map[string]string{"x": "older"}
@@ -597,7 +682,7 @@ func TestMeantFileGone(t *testing.T) {
 		if another != "" {
 			want["x (1)"] = another
 		}
-		if _, err := s.Move("/x", "/y", true); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := s.Move("/x", "/y", true); !errors.Is(err, ErrAnotherFile) || !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("rename: %v", err)
 		}
 		wantFiles(t, dir, want)
@@ -649,6 +734,238 @@ func TestMeantLatestUpload(t *testing.T) {
 	if m, err := s.Move("/x", "/w", true); err != nil || m.Actual != "" {
 		t.Errorf("after an upload that got the name: %+v, %v", m, err)
 	}
+}
+
+// The user's latest upload or move to a name counts, on whichever connection:
+// one that got the name ends what the earlier ones left, and one that did not
+// is not hidden by them.
+func TestMeantLatestOfAll(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	type on struct {
+		conn int
+		do   step
+	}
+	const c0, c1, c2 = 0, 1, 2 // connections of the user
+	sends := func(data string) step {
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			if _, err := upload(t, s, "/x", put, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	running := func(t *testing.T, s *Session) {
+		t.Helper()
+		h := killed(t, s, "/x", "on its way")
+		t.Cleanup(func() { _ = h.Close(true) })
+	}
+	gone := func(names ...string) step { // another program takes them
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			for _, name := range names {
+				if err := s.views[0].root.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	moves := func(src, dst string) step {
+		return func(t *testing.T, s *Session) {
+			t.Helper()
+			if err := s.views[0].root.Rename(src, dst); err != nil { // another program
+				t.Fatal(err)
+			}
+		}
+	}
+	atomic := func(o *MountOptions) { o.AtomicUploads = true }
+	for name, tt := range map[string]struct {
+		opts   func(*MountOptions)
+		steps  []on
+		remove bool // else rename to y
+		by     int
+		want   map[string]string // "x" is "older" at first
+	}{
+		"sent again after a piece, removed": {
+			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c1,
+			map[string]string{"x (1)": "a piece"},
+		},
+		"sent again after a piece, removed by a third": {
+			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c2,
+			map[string]string{"x (1)": "a piece"},
+		},
+		"sent again after nothing was left, removed": {
+			atomic, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, sends("again")}}, true, c1,
+			map[string]string{},
+		},
+		"sent again after a failure, renamed by the first": {
+			nil, []on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}}, false, c0,
+			map[string]string{"x (1)": "", "y": "again"},
+		},
+		"sent again after nothing was left, renamed by the first": {
+			atomic, []on{{c0, failsMidway}, {c0, gone("x")}, {c1, sends("again")}}, false, c0,
+			map[string]string{"y": "again"},
+		},
+		"sent again after both were taken": {
+			nil, []on{{c0, sends("first")}, {c0, gone("x", "x (1)")}, {c1, sends("again")}}, false, c0,
+			map[string]string{"y": "again"},
+		},
+		"moved there after a piece, removed": {
+			nil, []on{{c0, breaksOff}, {c0, gone("x")}, {c1, func(t *testing.T, s *Session) {
+				t.Helper()
+				if _, err := upload(t, s, "/t", put, "again"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Move("/t", "/x", false); err != nil {
+					t.Fatal(err)
+				}
+			}}}, true, c1, map[string]string{"x (1)": "a piece"},
+		},
+		"the older one went elsewhere, the newer broke off": {
+			nil, []on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, breaksOff}}, false, c2,
+			map[string]string{"x (1)": "monday's", "y": "a piece"},
+		},
+		"the older one went elsewhere, the newer runs": {
+			nil, []on{{c0, sends("monday's")}, {c0, gone("x")}, {c1, running}}, false, c2,
+			map[string]string{"x (1)": "monday's", "y": "on its way"},
+		},
+		"it broke off again after a whole one": {
+			nil, []on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, breaksOff}}, false, c1,
+			map[string]string{"x": "a piece", "x (2)": "a piece", "y": "whole"},
+		},
+		"it is being sent again after a whole one": {
+			nil, []on{{c0, gone("x")}, {c0, breaksOff}, {c0, sends("whole")}, {c0, running}}, false, c1,
+			map[string]string{"x": "a piece", "x (2)": "on its way", "y": "whole"},
+		},
+		"another failed, removed by one that sent before": {
+			nil, []on{{c0, sends("whole")}, {c1, failsMidway}}, true, c0,
+			map[string]string{"x": "older", "x (1)": "whole"},
+		},
+		"a program gave it the name": {
+			nil, []on{{c0, sends("sent")}, {c0, moves("x (1)", "x")}}, false, c0,
+			map[string]string{"y": "sent"},
+		},
+		"the older one could not be read": {
+			nil, []on{{c0, sends("sent")}, {c0, moves("x", "z")}, {c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				if f, err := s.OpenRead("/x"); err == nil {
+					f.Close()
+					t.Fatal("it was read")
+				}
+			}}, {c0, moves("z", "x")}}, false, c0,
+			map[string]string{"x": "older", "y": "sent"},
+		},
+		"continued on another connection": {
+			func(o *MountOptions) { o.Resume = ResumeAppendOnly },
+			[]on{{c0, sends("sent")}, {c1, func(t *testing.T, s *Session) {
+				t.Helper()
+				h, err := s.OpenWrite("/x (1)", reput)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.WriteAt([]byte(", more"), 4); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Close(false); err != nil {
+					t.Fatal(err)
+				}
+			}}}, false, c0, map[string]string{"x": "older", "y": "sent, more"},
+		},
+		"another broke off before it sent more": {
+			func(o *MountOptions) { o.Resume = ResumeAppendOnly },
+			[]on{{c0, sends("sent")}, {c1, func(t *testing.T, s *Session) {
+				t.Helper()
+				h, err := s.OpenWrite("/x", reput)
+				if err != nil || h.Path() != "/x (1)" {
+					t.Fatalf("%v, %v", h, err)
+				}
+				if err := h.Close(true); err != nil {
+					t.Fatal(err)
+				}
+			}}}, true, c1, map[string]string{"x (1)": "sent"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "x"), "older")
+			opts := DefaultMountOptions()
+			if tt.opts != nil {
+				tt.opts(&opts)
+			}
+			tbl := inbox(t, dir, opts)
+			conn := []*Session{as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")}
+			for _, step := range tt.steps {
+				step.do(t, conn[step.conn])
+			}
+			var err error
+			if tt.remove {
+				_, err = conn[tt.by].RemoveAt("/x")
+			} else {
+				_, err = conn[tt.by].Move("/x", "/y", false)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			wantFiles(t, dir, tt.want)
+		})
+	}
+}
+
+// An atomic upload that gets its name is what the client is told of from then
+// on, though an earlier one went elsewhere.
+func TestAtomicGotTheName(t *testing.T) {
+	t.Parallel()
+	opts := DefaultMountOptions()
+	opts.AtomicUploads = true
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "x"), "older")
+	s := as(t, inbox(t, dir, opts), "alice", "full")
+	if h, err := upload(t, s, "/x", put, "first"); err != nil || h.Path() != "/x (1)" {
+		t.Fatalf("upload = %v, %v", h, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "x")); err != nil { // another program
+		t.Fatal(err)
+	}
+	if h, err := upload(t, s, "/x", put, "the second"); err != nil || h.Path() != "/x" {
+		t.Fatalf("upload = %v, %v", h, err)
+	}
+	if fi, err := s.Stat("/x"); err != nil || fi.Size() != int64(len("the second")) {
+		t.Errorf("Stat = %v, %v", fi, err)
+	}
+	if m, err := s.Move("/x", "/y", false); err != nil || m.Actual != "" {
+		t.Errorf("Move = %+v, %v", m, err)
+	}
+	wantFiles(t, dir, map[string]string{"x (1)": "first", "y": "the second"})
+}
+
+// Once a directory has another name, the names in it mean the files that are
+// there now, and those of the directory that has its old name.
+func TestMeantAfterDirectoryMoved(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "live", "x"), "older")
+	mustWrite(t, filepath.Join(dir, "new", "x"), "new")
+	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+	for _, name := range []string{"/live/x", "/new/x"} {
+		if h, err := upload(t, s, name, put, "sent"); err != nil || h.Path() != name+" (1)" {
+			t.Fatalf("upload = %v, %v", h, err)
+		}
+	}
+	for _, r := range [][2]string{{"/live", "/old"}, {"/new", "/live"}} {
+		if _, err := s.Move(r[0], r[1], false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fi, err := s.Stat("/live/x"); err != nil || fi.Size() != int64(len("new")) {
+		t.Errorf("Stat = %v, %v", fi, err)
+	}
+	for _, name := range []string{"/live/x", "/old/x"} {
+		if m, err := s.Move(name, name+"2", false); err != nil || m.Actual != "" {
+			t.Errorf("Move of %s = %+v, %v", name, m, err)
+		}
+	}
+	wantFiles(t, dir, map[string]string{"live/x2": "new", "live/x (1)": "sent", "old/x2": "older", "old/x (1)": "sent"})
 }
 
 // Another connection of the user moves the upload by its own name. The name
@@ -861,31 +1178,43 @@ func TestMeantAfterTimes(t *testing.T) {
 	}
 }
 
-// What is remembered is bounded for a user, not for each of their sessions.
-func TestElsewhereBounded(t *testing.T) {
+// What is remembered is bounded: names for a user, and uploads for a name.
+func TestSentBounded(t *testing.T) {
 	t.Parallel()
 	tbl, _ := permFixture(t, DefaultMountOptions())
 	a, b := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
 	v := a.views[0]
-	note := func(s *Session, i int) { s.wentElsewhere(v, strconv.Itoa(i), fmt.Sprintf("%d (1)", i), nil, nil) }
-	for i := range maxRedirects/2 + 5 {
-		note(a, i)
-		note(b, i)
+	note := func(s *Session, name string, n int) {
+		s.note(v, name, sending{final: fmt.Sprintf("%s (%d)", name, n)})
 	}
-	if n := tbl.users["alice"].elsewhere.len(); n != maxRedirects {
-		t.Errorf("%d entries, want %d", n, maxRedirects)
+	for i := range maxSent + 5 {
+		note(a, strconv.Itoa(i), 1)
+		note(b, strconv.Itoa(i), 2)
 	}
-	if sent, _ := a.sent(v, "4"); len(sent) != 0 {
-		t.Error("the oldest entries were kept")
+	if n := tbl.users["alice"].sent.len(); n != maxSent {
+		t.Errorf("%d names, want %d", n, maxSent)
 	}
-	if sent, _ := a.sent(v, "5"); len(sent) != 2 || !sent[0].mine || sent[1].mine || sent[0].final != "5 (1)" {
-		t.Errorf("an entry was lost: %+v", sent)
+	if sent := a.sentTo(v, "4"); sent != nil {
+		t.Errorf("the oldest names were kept: %+v", sent)
 	}
-	// With too many users, all that is old goes.
+	if sent := a.sentTo(v, "5"); len(sent) != 2 || sent[0].session != a.id || sent[1].session != b.id || sent[1].final != "5 (2)" {
+		t.Errorf("a name was lost: %+v", sent)
+	}
+	// Of one name, the oldest goes that no upload holds.
+	open := &WriteHandle{}
+	a.note(v, "x", sending{final: "x (0)", open: open})
+	for i := range maxSendings + 5 {
+		note(a, "x", i+1)
+	}
+	sent := a.sentTo(v, "x")
+	if len(sent) != maxSendings || sent[0].open != open || sent[1].final != "x (7)" || sent[maxSendings-1].final != fmt.Sprintf("x (%d)", maxSendings+5) {
+		t.Errorf("%d uploads of one name: %+v", len(sent), sent)
+	}
+	// With too many users, all that is old goes, but nothing that is open.
 	tbl.now = func() time.Time { return time.Now().Add(OwnTTL + time.Minute) }
 	tbl.umu.Lock()
 	defer tbl.umu.Unlock()
-	if tbl.sweep(); len(tbl.users) != 0 {
+	if tbl.sweep(); len(tbl.users) != 1 || tbl.users["alice"].sent.len() != 1 {
 		t.Errorf("%d users have state after the entries expired", len(tbl.users))
 	}
 }

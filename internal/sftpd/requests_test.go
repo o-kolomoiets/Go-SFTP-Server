@@ -25,7 +25,6 @@ import (
 
 // The attribute flags of SFTP v3.
 const (
-	attrSize        = 0x1
 	attrPermissions = 0x4
 	attrAcmodtime   = 0x8
 

@@ -114,6 +114,22 @@ func markOn(f *os.File) (m mark, marked bool) {
 	return parseMark(value), true
 }
 
+// readMark notes the mark of the file that the upload goes on with. Other
+// sessions know of the upload already, and may make it one that nobody
+// continues, see passOver.
+func (h *WriteHandle) readMark() {
+	h.marking.Lock()
+	defer h.marking.Unlock()
+	h.opened, h.marked = markOn(h.f)
+	h.last = h.opened
+	if h.marked || h.owned && !h.truncOpen {
+		// The first write makes the mark wrong, or a long resume lost by a
+		// crash. The one in front of it may be about to land.
+		h.markDue.Store(0)
+		h.gapThen = -1
+	}
+}
+
 // wrote counts n bytes that the upload wrote, 0 for a truncation, and sets
 // or ends the mark when that is due.
 func (h *WriteHandle) wrote(n int) {
@@ -419,7 +435,7 @@ func (h *WriteHandle) checkStart(off int64) error {
 	if h.startErr == nil {
 		return nil
 	}
-	if !h.begun.Swap(true) && off > h.startMax {
+	if !h.begun.Swap(true) && off > h.startMax && (h.startGone == 0 || off == h.startGone) {
 		h.behind.Store(true)
 	}
 	if h.behind.Load() {
