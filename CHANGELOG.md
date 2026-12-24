@@ -323,6 +323,17 @@ Most of these were found by the check against the security checklist
   signs `checksums.txt`: `digests.txt.sigstore.json`. The verification in
   [docs/install.md](docs/install.md#verify-a-release) checks it before it
   uses the digest.
+- Six vulnerabilities became known after v0.5.0 in code that it calls:
+  GO-2026-7077 in `pkg/sftp`, and GO-2026-6859, GO-2026-7038, GO-2026-7049,
+  GO-2026-7051 and GO-2026-7052 in Go's standard library. This release is
+  built with the fixed versions. As far as we can tell, none can be used
+  against v0.5.0. A client that is logged in can crash other servers built on
+  `pkg/sftp` with GO-2026-7077; gosftpd, since v0.3.0, holds a request that
+  uses a handle back until the OPEN before it is answered. The others need a
+  reverse proxy, a limited request body, JSON from a stranger, a host name
+  from a stranger, or unencrypted requests through a proxy, none of which
+  gosftpd has. From now on the code of the latest release is scanned each
+  week (`vuln.yml`).
 
 ### Upgrading
 

@@ -250,7 +250,8 @@ exchange (`kex-strict-s-v00@openssh.com`) protects against Terrapin
   provenance attestations, and the image by its digest, which is what you
   then run
   ([install.md](../install.md#verify-a-release)).
-- CI runs `govulncheck` on every change; run it against your binary too
+- CI runs `govulncheck` on every change, and each week on the code of the
+  latest release; run it against your binary too
   (`govulncheck -mode=binary "$(command -v gosftpd)"`). On a release
   binary, which is stripped, it always reports GO-2026-5932
   (`golang.org/x/crypto/openpgp`, no fix) as affecting the code, although
