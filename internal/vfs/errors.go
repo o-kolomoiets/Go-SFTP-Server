@@ -20,7 +20,10 @@ var (
 	ErrNotOwnUpload   = errors.New("only your own unfinished uploads can be resumed")
 	// ErrCutBack: a crash left a gap near the end of the unfinished upload,
 	// which has been cut off; the client has to ask for the size again.
-	ErrCutBack     = errors.New("the end of this unfinished upload was damaged and is cut off now; resume it again")
+	ErrCutBack = errors.New("the end of this unfinished upload was damaged and is cut off now; resume it again")
+	// ErrPastEnd: the client goes on behind the end of the file, which would
+	// leave a gap; it has to ask for the size again.
+	ErrPastEnd     = errors.New("the file ends before the place where this upload goes on; resume it again")
 	ErrImmutable   = errors.New("existing data is immutable")
 	ErrBusy        = errors.New("file is being written by another upload")
 	ErrTooLarge    = errors.New("file too large (max_file_size)")

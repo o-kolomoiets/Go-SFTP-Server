@@ -105,7 +105,7 @@ type writer struct {
 
 	aborted atomic.Bool
 	broken  atomic.Bool // a write panicked, or came after a panic: see lose
-	denied  atomic.Bool // a write was refused (append-only guard, max_file_size, min_free_space)
+	denied  atomic.Bool // a write was refused (append-only guard, max_file_size, the conflict policy, …)
 	once    sync.Once
 }
 
@@ -125,12 +125,12 @@ func (w *writer) WriteAt(p []byte, off int64) (n int, err error) {
 	n, err = w.wh.WriteAt(p, off)
 	w.h.metrics.Transferred(true, n)
 	if err != nil {
-		if (errors.Is(err, vfs.ErrImmutable) || errors.Is(err, vfs.ErrTooLarge) || errors.Is(err, vfs.ErrNoSpace)) && !w.denied.Swap(true) {
-			_, st := w.h.refuse("fs.upload", w.wh.Path(), err) // one fs.denied per upload
+		result, st := toStatus(err)
+		if result == "denied" && !w.denied.Swap(true) {
+			_, st = w.h.refuse("fs.upload", w.wh.Path(), err) // one fs.denied per upload
 			return n, st
 		}
 		w.h.log.Debug("write failed", "path", w.wh.Path(), "err", err)
-		_, st := toStatus(err)
 		return n, st
 	}
 	return n, nil
@@ -176,8 +176,13 @@ func (w *writer) Close() (err error) {
 	return err
 }
 
-// closed audits, counts and reports the upload that has ended with err.
+// closed audits, counts and reports the upload that has ended with err. One of
+// an existing file that the client has sent nothing for was none: the file is
+// as it was.
 func (w *writer) closed(result string, err error) {
+	if w.wh.Idle() {
+		return
+	}
 	d := time.Since(w.start)
 	attrs := uploadAttrs(w.requested, w.wh.Path(), w.wh.Conflict(), w.flags, w.wh.Written())
 	if off, ok := w.wh.StartOffset(); ok {

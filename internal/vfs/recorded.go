@@ -4,32 +4,32 @@ package vfs
 
 import "time"
 
-// recorded holds one kind of a user's entries (owned files, redirects): a
-// map, and a list of the entries in the order they were last set, oldest
-// first. An entry expires a fixed time after it was last set, so the list
-// is also in the order the entries expire, apart from entries an open
-// upload holds, which do not expire. Making room therefore takes the
-// oldest entries from the front of the list instead of scanning the map:
-// with thousands of entries, a scan for every new file cost W2 (10 000
+// recorded holds one kind of a user's entries (owned files, redirects,
+// uploads that went elsewhere): a map, and a list of the entries in the order
+// they were last set, oldest first. An entry expires a fixed time after it was
+// last set, so the list is also in the order the entries expire, apart from
+// entries an open upload holds, which do not expire. Making room therefore
+// takes the oldest entries from the front of the list instead of scanning the
+// map: with thousands of entries, a scan for every new file cost W2 (10 000
 // small uploads) 12% of its CPU time (docs/benchmarks.md).
-type recorded[V any] struct {
-	m          map[userKey]*recordEntry[V]
-	head, tail *recordEntry[V] // the oldest and the newest
+type recorded[K comparable, V any] struct {
+	m          map[K]*recordEntry[K, V]
+	head, tail *recordEntry[K, V] // the oldest and the newest
 }
 
-type recordEntry[V any] struct {
-	k          userKey
+type recordEntry[K comparable, V any] struct {
+	k          K
 	v          V
-	prev, next *recordEntry[V]
+	prev, next *recordEntry[K, V]
 }
 
-func newRecorded[V any]() recorded[V] {
-	return recorded[V]{m: map[userKey]*recordEntry[V]{}}
+func newRecorded[K comparable, V any]() recorded[K, V] {
+	return recorded[K, V]{m: map[K]*recordEntry[K, V]{}}
 }
 
-func (r *recorded[V]) len() int { return len(r.m) }
+func (r *recorded[K, V]) len() int { return len(r.m) }
 
-func (r *recorded[V]) get(k userKey) (V, bool) {
+func (r *recorded[K, V]) get(k K) (V, bool) {
 	if e := r.m[k]; e != nil {
 		return e.v, true
 	}
@@ -38,10 +38,10 @@ func (r *recorded[V]) get(k userKey) (V, bool) {
 }
 
 // set sets the entry of k and makes it the newest.
-func (r *recorded[V]) set(k userKey, v V) {
+func (r *recorded[K, V]) set(k K, v V) {
 	e := r.m[k]
 	if e == nil {
-		e = &recordEntry[V]{k: k}
+		e = &recordEntry[K, V]{k: k}
 		r.m[k] = e
 	} else {
 		r.unlink(e)
@@ -58,20 +58,20 @@ func (r *recorded[V]) set(k userKey, v V) {
 
 // replace changes the value of k's entry in its place, if there is one: for
 // a change that leaves the entry's expiry as it is.
-func (r *recorded[V]) replace(k userKey, v V) {
+func (r *recorded[K, V]) replace(k K, v V) {
 	if e := r.m[k]; e != nil {
 		e.v = v
 	}
 }
 
-func (r *recorded[V]) delete(k userKey) {
+func (r *recorded[K, V]) delete(k K) {
 	if e := r.m[k]; e != nil {
 		r.unlink(e)
 		delete(r.m, k)
 	}
 }
 
-func (r *recorded[V]) unlink(e *recordEntry[V]) {
+func (r *recorded[K, V]) unlink(e *recordEntry[K, V]) {
 	if e.prev != nil {
 		e.prev.next = e.next
 	} else {
@@ -96,7 +96,7 @@ func (r *recorded[V]) unlink(e *recordEntry[V]) {
 // come first, and the first entry not held that has not expired is the one
 // that expires soonest: the walk ends there, passing over held entries
 // only.
-func makeRoom[V any](r *recorded[V], limit int, now time.Time, until func(V) (time.Time, bool)) {
+func makeRoom[K comparable, V any](r *recorded[K, V], limit int, now time.Time, until func(V) (time.Time, bool)) {
 	if r.len() < limit {
 		return
 	}
@@ -117,7 +117,7 @@ func makeRoom[V any](r *recorded[V], limit int, now time.Time, until func(V) (ti
 }
 
 // deleteExpired removes the entries not held that expired before now.
-func deleteExpired[V any](r *recorded[V], now time.Time, until func(V) (time.Time, bool)) {
+func deleteExpired[K comparable, V any](r *recorded[K, V], now time.Time, until func(V) (time.Time, bool)) {
 	for e := r.head; e != nil; {
 		next := e.next
 		switch u, held := until(e.v); {

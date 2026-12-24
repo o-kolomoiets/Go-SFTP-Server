@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -429,6 +430,39 @@ func TestUnknownKeyRejected(t *testing.T) {
 			t.Fatal("no auth.failure event")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The audit log names who a client wanted to be, also when it has nothing to
+// offer that the server takes.
+func TestFailureNamesUser(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		auth     []ssh.AuthMethod
+		attempts float64
+	}{
+		"a password, where only keys are taken": {[]ssh.AuthMethod{ssh.Password("x")}, 0},
+		"an unknown key":                        {[]ssh.AuthMethod{ssh.PublicKeys(signer(t))}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := start(t, vfs.ConflictRename, false)
+			conn, err := ssh.Dial("tcp", e.addr, &ssh.ClientConfig{
+				User: "carol", Auth: tt.auth, HostKeyCallback: ssh.FixedHostKey(e.hostKey), Timeout: 10 * time.Second,
+			})
+			if err == nil {
+				conn.Close()
+				t.Fatal("signed in")
+			}
+			var failures []map[string]any
+			waitFor(t, func() bool {
+				failures = slices.DeleteFunc(auditLines(t, e.auditLog.String()), func(m map[string]any) bool { return m["event"] != "auth.failure" })
+				return len(failures) > 0
+			})
+			if f := failures[0]; f["user"] != "carol" || f["attempts"] != tt.attempts {
+				t.Errorf("auth.failure %v, want carol after %v attempts", f, tt.attempts)
+			}
+		})
 	}
 }
 

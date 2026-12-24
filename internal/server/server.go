@@ -853,7 +853,9 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 		ca.al.Event("conn.accept", slog.String("client_version", v))
 	}
 	cfg.AuthLogCallback = func(md ssh.ConnMetadata, method string, err error) {
-		ca.user.same(md.User()) //nolint:forbidigo // the first request, often "none", fixes the name asked for
+		name := md.User()  //nolint:forbidigo // the name asked for, also by a client that has nothing else to offer
+		ca.user.same(name) // the first request, often "none", fixes it
+		ca.attemptedUser.Store(name)
 		if method == "none" {
 			return
 		}
@@ -862,7 +864,6 @@ func (ca *connAuth) config(sn *snapshot) *ssh.ServerConfig {
 			return
 		}
 		ca.failures.Add(1)
-		ca.attemptedUser.Store(md.User()) //nolint:forbidigo // the name a failed attempt asked for
 		// Wrong passwords were counted by the callback, each at once. Other
 		// failures, including passwords sent while the method is off,
 		// count once per connection.

@@ -449,9 +449,12 @@ func useFiles(conn *ssh.Client, dir string) error {
 		return err
 	}
 	defer c.Close()
-	const create = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	put := func(name, data string) error {
-		f, err := c.OpenFile(name, create)
+	const (
+		noTrunc = os.O_WRONLY | os.O_CREATE // as WinSCP and scp open files
+		create  = noTrunc | os.O_TRUNC
+	)
+	putAs := func(flags int, name, data string) error {
+		f, err := c.OpenFile(name, flags)
 		if err != nil {
 			return err
 		}
@@ -459,6 +462,7 @@ func useFiles(conn *ssh.Client, dir string) error {
 		_, writeErr := f.Write([]byte(data))
 		return errors.Join(statErr, writeErr, f.Close())
 	}
+	put := func(name, data string) error { return putAs(create, name, data) }
 	get := func(name, want string) error {
 		f, err := c.Open(name)
 		if err != nil {
@@ -518,6 +522,13 @@ func useFiles(conn *ssh.Client, dir string) error {
 			s.refused("posix-rename "+d, over)
 		} else {
 			s.ok("posix-rename "+d, over)
+		}
+		if first := putAs(noTrunc, d+"/b", "four"); mount == "reject" {
+			s.refused("upload without truncation "+d, first)
+		} else {
+			s.ok("upload without truncation "+d, first)
+			s.ok("times "+d, c.Chtimes(d+"/b", time.Now(), time.Now()))
+			s.ok("rename the upload "+d, c.Rename(d+"/b", d+"/c"))
 		}
 		s.ok("statvfs "+d, only(c.StatVFS(d)))
 		s.refused("symlink "+d, c.Symlink("a", d+"/l"))

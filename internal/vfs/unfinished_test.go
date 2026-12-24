@@ -275,6 +275,7 @@ func TestResumeOwnOlderFile(t *testing.T) {
 		if policy == ConflictRename {
 			resumes(t, s, "a (1).txt", "the copy by its own name", nil)
 		}
+		listNames(t, s, "/") // both files: now a.txt means the older one
 		if _, err := s.Move("a.txt", "b.txt", true); err != nil {
 			t.Fatal(err)
 		}
@@ -332,8 +333,13 @@ func TestResumeOwnOlderPiece(t *testing.T) {
 				now = now.Add(RedirectTTL + time.Second)
 				resumes(t, s, "a.bin", what, ErrNotOwnUpload)
 				resumes(t, as(t, inbox(t, dir, opts), tt.user, "upload"), "a.bin", what+", after a restart", ErrNotOwnUpload)
-				if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+				if got := markOf(t, filepath.Join(dir, "a.bin")); got.user != "" && !got.noResume {
 					t.Errorf("%s: marked as %+v", what, got)
+				}
+				if byTemp { // the name means the whole file first
+					if m, err := s.Move("a.bin", "c.bin", true); err != nil || m.Actual != "/a (1).bin" {
+						t.Errorf("%s: renaming the whole file: %+v, %v", what, m, err)
+					}
 				}
 				// It is still the user's own to rename, and goes on under its new name.
 				if _, err := s.Move("a.bin", "b.bin", true); err != nil {
@@ -369,7 +375,7 @@ func TestResumeOwnTakenMeanwhile(t *testing.T) {
 	if h.Path() == "/a.bin" {
 		t.Fatal("the upload took the name of the piece")
 	}
-	if got := markOf(t, filepath.Join(dir, "a.bin")); got != (mark{}) {
+	if got := markOf(t, filepath.Join(dir, "a.bin")); got.user != "" && !got.noResume {
 		t.Errorf("the piece is still marked as %+v", got)
 	}
 }
@@ -900,7 +906,7 @@ func TestUnfinishedMark(t *testing.T) {
 
 // Bytes that are missing when a mark is due may be about to land. When they
 // are missing still at the next one, the client writes here and there, and
-// the file has no mark until they are there.
+// nobody may continue the file until they are there.
 func TestMarkWhileBytesAreMissing(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
@@ -925,14 +931,14 @@ func TestMarkWhileBytesAreMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []struct {
-		off    int64
-		marked bool
-	}{{4, true}, {8, false}, {16, false}, {0, true}, {20, false}, {12, true}} {
+		off  int64
+		kept bool
+	}{{0, true}, {8, true}, {12, false}, {20, false}, {4, true}, {24, false}, {16, true}} {
 		h.markDue.Store(0)
 		if _, err := h.WriteAt([]byte("1234"), w.off); err != nil {
 			t.Fatal(err)
 		}
-		if got := markOf(t, path); got.running() != w.marked {
+		if got := markOf(t, path); !got.running() || got.noResume == w.kept {
 			t.Errorf("after the write at %d: marked as %q", w.off, got)
 		}
 	}
@@ -941,11 +947,11 @@ func TestMarkWhileBytesAreMissing(t *testing.T) {
 	}
 }
 
-// gosftpd may be killed before the mark is due again, so it goes at once when
-// nobody could continue what a crash leaves: more lies above the first gap
-// than can have overtaken the missing write, or bytes that the client sent
-// again were lost.
-func TestMarkGoesAtOnce(t *testing.T) {
+// gosftpd may be killed before the mark is due again, so it says at once that
+// nobody may continue what a crash leaves: more lies above the first gap than
+// can have overtaken the missing write, or bytes that the client sent again
+// were lost.
+func TestMarkEndsResumeAtOnce(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
 	for _, tt := range []struct {
@@ -996,13 +1002,13 @@ func TestMarkGoesAtOnce(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "a.bin")
 		h := killed(t, as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload"), "a.bin", "1234")
-		if !markOf(t, path).running() {
-			t.Fatalf("marked as %q", markOf(t, path))
+		if got := markOf(t, path); !got.running() || got.noResume {
+			t.Fatalf("marked as %q", got)
 		}
 		if err := tt.do(h); err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
-		if got := markOf(t, path); got.running() != tt.kept {
+		if got := markOf(t, path); !got.running() || got.noResume == tt.kept {
 			t.Errorf("after %s: marked as %q", tt.name, got)
 		}
 		h.gapThen = -1 // the gap is new
@@ -1010,14 +1016,14 @@ func TestMarkGoesAtOnce(t *testing.T) {
 		if _, err := h.WriteAt([]byte("1"), 0); err != nil { // the mark is due again
 			t.Fatal(err)
 		}
-		if got := markOf(t, path); got.running() != tt.kept {
+		if got := markOf(t, path); !got.running() || got.noResume == tt.kept {
 			t.Errorf("some time after %s: marked as %q", tt.name, got)
 		}
 		h.markDue.Store(0)
 		if err := h.truncate(2); err != nil { // the client gives up what is not right
 			t.Fatal(err)
 		}
-		if got := markOf(t, path); !got.running() {
+		if got := markOf(t, path); !got.running() || got.noResume {
 			t.Errorf("after %s, and a truncation: marked as %q", tt.name, got)
 		}
 	}
@@ -1061,6 +1067,7 @@ func TestMarkValue(t *testing.T) {
 	for _, value := range []string{
 		"", " ", "alice", "x alice", "-1 alice", "5x alice", "2026-12-23 alice",
 		"2026-12-23T08:00:00Z alice", "2026-12-23T08:00:00Z+x alice", "2026-12-23T08:00:00Z+-1 alice", "x+5 alice",
+		"5;x alice", "5; alice", "2026-12-23T08:00:00Z+5;x alice",
 	} {
 		if got := parseMark(value); got != (mark{}) {
 			t.Errorf("%q is read as %+v", value, got)
@@ -1405,6 +1412,7 @@ func TestUploadEndsWhereBytesAreMissing(t *testing.T) {
 				case "write":
 					_, err = h.WriteAt([]byte(st.data), st.off)
 				case "land":
+					h.begun.Store(true)
 					_, err = h.write([]byte(st.data), st.off, new(bool))
 				case "fail", "part":
 					landed := 0
@@ -1433,7 +1441,7 @@ func TestUploadEndsWhereBytesAreMissing(t *testing.T) {
 			}
 			wantMark, want := mark{user: "alice", size: int64(len(tt.want))}, error(nil)
 			if tt.broken {
-				wantMark, want = mark{}, ErrNotOwnUpload
+				wantMark.noResume, want = true, ErrNotOwnUpload
 			}
 			if got := markOf(t, path); marks && got != wantMark {
 				t.Errorf("marked as %q, want %q", got, wantMark)
@@ -1498,6 +1506,7 @@ func failWrite(t *testing.T, h *WriteHandle, data string, off int64, landed int)
 	defer ro.Close()
 	h.f = ro
 	defer func() { h.f = f }()
+	h.begun.Store(true)
 	_, err = h.write([]byte(data), off, new(bool))
 	return err
 }
@@ -1611,7 +1620,7 @@ func TestUploadKeepsWhatIsFarAbove(t *testing.T) {
 		if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != size {
 			t.Errorf("%s: the file: %v, %v, want %d bytes", tt.name, fi, err, size)
 		}
-		if got := markOf(t, filepath.Join(dir, "a.bin")); tt.kept && got != (mark{}) {
+		if got := markOf(t, filepath.Join(dir, "a.bin")); got.user != "" && got.noResume != tt.kept {
 			t.Errorf("%s: marked as %+v", tt.name, got)
 		}
 		if _, err := s.Rename("a.bin", "b.bin", false); err != nil {
@@ -1802,17 +1811,21 @@ func TestUploadsBrokenOffAndResumed(t *testing.T) {
 			t.Cleanup(func() { _ = h.f.Close() })
 			sent := have
 			for end = "well"; sent < int64(len(src)) && end == "well"; {
-				began := sent > 0 || fl == reput
-				if began {
-					h.markDue.Store(0) // not before: an upload that has just begun is sent again
+				if r.IntN(2) == 0 {
+					h.markDue.Store(0) // it has run for a while
+				}
+				alone := 0 // the first write of an upload is
+				if sent == have {
+					alone = 1
 				}
 				var window []part
 				for ; len(window) < 8 && sent < int64(len(src)); sent = window[len(window)-1].to {
 					window = append(window, part{sent, min(sent+size, int64(len(src)))})
 				}
-				r.Shuffle(len(window), func(i, j int) { window[i], window[j] = window[j], window[i] })
-				if began && r.IntN(12) == 0 { // some of them do not run any more
-					window, end = window[:1+r.IntN(len(window))], "killed"
+				rest := window[alone:]
+				r.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+				if r.IntN(12) == 0 && len(window) > 1 { // some of them do not run any more
+					window, end = window[:2+r.IntN(len(window)-1)], "killed"
 				}
 				for _, w := range window {
 					if r.IntN(80) == 0 && end != "killed" {
@@ -2119,26 +2132,245 @@ func TestMarkAfterTheEnd(t *testing.T) {
 	}
 }
 
-// Who may replace files and writes here and there gets the file as the
-// crash left it.
-func TestPlainWriteAfterCrash(t *testing.T) {
+// Clients that open a file without APPEND can ask for its size only then, as
+// PuTTY and FileZilla do. So the OPEN cuts off what a crash damaged and goes
+// on: those resume in the right place. A client that asked before goes on
+// behind the end, and is refused until it opens the file again.
+func TestResumeWithoutAppendAfterCrash(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	needGaps(t)
+	const mib = 1 << 20
+	const cut, size = 2 * mib, 5 * mib
+	rest := bytes.Repeat([]byte("r"), 4096)
+	for _, way := range []struct {
+		name  string
+		perm  string
+		fl    OpenFlags
+		plain bool // the user may replace the file
+		older bool // the upload that crashed replaced a file that was not the user's
+	}{
+		{"an own piece", "upload", writeOff, false, false},
+		{"a file to replace", "readwrite", writeOff, true, false},
+		{"a file to replace, with CREAT", "readwrite", winscpResume, true, false},
+		{"a file to replace that was somebody else's", "readwrite", writeOff, true, true},
+	} {
+		opts := DefaultMountOptions()
+		if way.plain {
+			opts.OnConflict = ConflictOverwrite
+		}
+		crashed := func() (*Session, string) {
+			t.Helper()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "a.bin")
+			if way.older {
+				mustWrite(t, path, "of the host")
+			}
+			h, err := as(t, inbox(t, dir, opts), "alice", way.perm).OpenWrite("a.bin", put)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.f.Close() })
+			for _, p := range []part{{0, 3 * mib}, {4 * mib, size}} {
+				if _, err := h.WriteAt(bytes.Repeat([]byte("x"), int(p.to-p.from)), p.from); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return as(t, inbox(t, dir, opts), "alice", way.perm), path
+		}
+		open := func(s *Session) *WriteHandle {
+			t.Helper()
+			h, err := s.OpenWrite("a.bin", way.fl)
+			if err != nil {
+				t.Fatalf("%s: %v", way.name, err)
+			}
+			if fi, err := s.Stat("a.bin"); err != nil || fi.Size() != cut {
+				t.Fatalf("%s: the client is told %v, %v, want %d", way.name, fi, err, cut)
+			}
+			return h
+		}
+		left := mark{user: "alice", size: cut}
+		if way.older {
+			left = mark{}
+		}
+
+		s, path := crashed()
+		h := open(s)
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+		if got := markOf(t, path); got != left {
+			t.Errorf("%s, closed without a write: marked as %q", way.name, got)
+		}
+
+		s, path = crashed()
+		h = open(s)
+		if err := h.truncate(size); !errors.Is(err, ErrCutBack) {
+			t.Errorf("%s: a truncation that hides the cut: %v", way.name, err)
+		}
+		for i := range 2 {
+			if _, err := h.WriteAt(rest, int64(cut+i*len(rest))); err != nil {
+				t.Fatalf("%s, from the size it has now: %v", way.name, err)
+			}
+		}
+		if err := errors.Join(h.truncate(cut+int64(3*len(rest))), h.truncate(cut+int64(2*len(rest))), h.Close(false)); err != nil || h.Refused() {
+			t.Errorf("%s: %v, refused %v", way.name, err, h.Refused())
+		}
+		if got, want := readFile(t, path), strings.Repeat("x", cut)+strings.Repeat("r", 2*len(rest)); got != want {
+			t.Errorf("%s: %d bytes that are not those sent, want %d", way.name, len(got), len(want))
+		}
+		if got := markOf(t, path); got != (mark{}) {
+			t.Errorf("%s, resumed to the end: marked as %q", way.name, got)
+		}
+
+		s, path = crashed()
+		h = open(s)
+		for i, off := range []int64{size, cut, 0} {
+			if n, err := h.WriteAt(rest, off); n != 0 || !errors.Is(err, ErrCutBack) {
+				t.Errorf("%s, from the size it had: write %d: %d, %v, want ErrCutBack", way.name, i, n, err)
+			}
+		}
+		for _, n := range []int64{size, cut, 0} { // what clients do when a write failed
+			if err := h.truncate(n); !errors.Is(err, ErrCutBack) {
+				t.Errorf("%s, from the size it had: a truncation to %d: %v", way.name, n, err)
+			}
+		}
+		if err := h.Close(false); err != nil || !h.Refused() {
+			t.Errorf("%s: %v, refused %v", way.name, err, h.Refused())
+		}
+		if got := readFile(t, path); got != strings.Repeat("x", cut) {
+			t.Errorf("%s: a resume that was refused left %d bytes", way.name, len(got))
+		}
+		if got := markOf(t, path); got != left {
+			t.Errorf("%s, refused: marked as %q", way.name, got)
+		}
+		h = open(s)
+		if _, err := h.WriteAt(rest, cut); err != nil {
+			t.Errorf("%s, once more: %v", way.name, err)
+		}
+		if err := h.Close(false); err != nil {
+			t.Fatal(err)
+		}
+
+		if !way.plain {
+			continue
+		}
+		s, path = crashed()
+		h = open(s)
+		if _, err := h.WriteAt(rest, 0); err != nil {
+			t.Errorf("%s, from the beginning: %v", way.name, err)
+		}
+		if err := errors.Join(h.truncate(int64(len(rest))), h.Close(false)); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, path); got != string(rest) {
+			t.Errorf("%s, sent again: %d bytes", way.name, len(got))
+		}
+	}
+}
+
+// Nobody may continue a file by the mark of an upload that replaced it
+// without its being the user's own, and it is gone when that upload ends.
+func TestNobodysMark(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
 	dir := t.TempDir()
+	path := filepath.Join(dir, "a.bin")
 	opts := DefaultMountOptions()
 	opts.OnConflict = ConflictOverwrite
-	h := killed(t, as(t, inbox(t, dir, opts), "alice", "readwrite"), "a.bin", "start")
-	if _, err := h.WriteAt([]byte("end"), 2<<20); err != nil {
-		t.Fatal(err)
+	for _, fl := range []OpenFlags{put, writeOff, reput} {
+		for _, end := range []string{"well", "broken off", "killed"} {
+			mustWrite(t, path, "of the host")
+			h, err := as(t, inbox(t, dir, opts), "alice", "readwrite").OpenWrite("a.bin", fl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := h.openSize.Load()
+			for i := range int64(2) {
+				if _, err := h.WriteAt([]byte("more"), from+4*i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := markOf(t, path); !got.running() || got.user != "" || got.from != from {
+				t.Errorf("%+v, under way: marked as %q", fl, got)
+			}
+			if end == "killed" {
+				t.Cleanup(func() { _ = h.f.Close() })
+				resumes(t, as(t, inbox(t, dir, opts), "alice", "upload"), "a.bin", "without the permission to replace", ErrNotOwnUpload)
+				continue
+			}
+			if err := h.Close(end == "broken off"); err != nil {
+				t.Fatal(err)
+			}
+			if got := markOf(t, path); got != (mark{}) {
+				t.Errorf("%+v, ended %s: marked as %q", fl, end, got)
+			}
+		}
 	}
-	again, err := as(t, inbox(t, dir, opts), "alice", "readwrite").OpenWrite("a.bin", writeOff)
+}
+
+// Whenever writes run side by side the file has a mark, so that whoever goes
+// on after a crash looks for a gap. An upload of one write needs none.
+func TestMarkBeforeSecondWrite(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.bin")
+	h, err := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload").OpenWrite("a.bin", put)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := again.Close(false); err != nil {
+	t.Cleanup(func() { _ = h.f.Close() })
+	if _, err := h.WriteAt([]byte("1234"), 0); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "a.bin")); err != nil || fi.Size() != 2<<20+3 {
-		t.Errorf("the file: %v, %v", fi, err)
+	if got := markOf(t, path); got != (mark{}) {
+		t.Errorf("after the first write: marked as %q", got)
+	}
+	f, err := os.Open(path) // its mark can be changed, and nothing written
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	file := h.f
+	h.f = f
+	_, err = h.WriteAt([]byte("5678"), 4)
+	h.f = file
+	if err == nil {
+		t.Fatal("the second write succeeded")
+	}
+	if got := markOf(t, path); !got.running() || got.user != "alice" {
+		t.Errorf("when the second write is about to change the file: marked as %q", got)
+	}
+}
+
+// A resume that begins behind the end of the file comes from a client that
+// has another size in mind, and would leave a gap.
+func TestResumeBehindTheEnd(t *testing.T) {
+	t.Parallel()
+	for _, fl := range []OpenFlags{reput, writeOff} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.bin")
+		s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload")
+		piece(t, s, "a.bin", "1234")
+		h, err := s.OpenWrite("a.bin", fl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range []int64{5, 4} {
+			if n, err := h.WriteAt([]byte("5678"), off); n != 0 || !errors.Is(err, ErrPastEnd) {
+				t.Errorf("%+v: a write at %d: %d, %v, want ErrPastEnd", fl, off, n, err)
+			}
+		}
+		if err := h.truncate(12); !errors.Is(err, ErrPastEnd) {
+			t.Errorf("%+v: a truncation: %v, want ErrPastEnd", fl, err)
+		}
+		if err := h.Close(false); err != nil || !h.Refused() {
+			t.Errorf("%+v: %v, refused %v", fl, err, h.Refused())
+		}
+		if got := readFile(t, path); got != "1234" {
+			t.Errorf("%+v: the file is %q", fl, got)
+		}
+		resumes(t, s, "a.bin", "once more", nil)
 	}
 }

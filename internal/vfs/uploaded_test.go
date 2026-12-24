@@ -266,12 +266,10 @@ func partial(t *testing.T, s *Session, name string, aborted bool) {
 	}
 }
 
-// A partial .filepart, aborted or cancelled, then a retry or a WinSCP
-// resume. Where the conflict policy sends the retry to another file, the
-// client's rename moves the partial file and must not be marked. Where the
-// retry replaced the name with a complete file (version with TRUNC), or
-// nothing was left to conflict with (an aborted atomic upload), the rename
-// moves the complete file and is marked.
+// A partial .filepart, aborted or cancelled, then a retry from the start or a
+// WinSCP resume, then WinSCP's rename. Whatever the conflict policy did with
+// the retry, the rename takes the complete file, and is marked. Only an
+// atomic mount refuses to continue a file.
 func TestUploadedRetriedTempNames(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []ConflictPolicy{ConflictRename, ConflictVersion} {
@@ -287,20 +285,32 @@ func TestUploadedRetriedTempNames(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s atomic=%v: retry: %v", policy, atomic, err)
 					}
-					off := int64(0)
+					off, want := int64(0), "complete"
 					if retry == winscpResume && left {
-						off = 4 // WinSCP writes from the size it found
+						off, want = 4, "partcomplete" // WinSCP writes from the size it found
 					}
-					if _, err := h.WriteAt([]byte("complete"), off); err != nil {
+					_, err = h.WriteAt([]byte("complete"), off)
+					if atomic && off > 0 {
+						if !errors.Is(err, ErrResumeDisabled) {
+							t.Errorf("%s: resume of an atomic upload: %v", policy, err)
+						}
+						if err := h.Close(false); !errors.Is(err, ErrResumeDisabled) {
+							t.Errorf("%s: closing it: %v", policy, err)
+						}
+						if got := readFile(t, filepath.Join(inbox, "x.filepart")); got != "part" {
+							t.Errorf("%s: x.filepart = %q after it", policy, got)
+						}
+						continue
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 					if err := h.Close(false); err != nil {
 						t.Fatal(err)
 					}
-					want := !left || (policy == ConflictVersion && retry == put)
-					if got := move(t, s, "/x.filepart", "/x"); got != want {
-						t.Errorf("%s atomic=%v aborted=%v %+v: marked %v, want %v (x = %q)", policy, atomic, aborted, retry, got, want,
-							readFile(t, filepath.Join(inbox, "x")))
+					marked := move(t, s, "/x.filepart", "/x")
+					if got := readFile(t, filepath.Join(inbox, "x")); got != want || !marked {
+						t.Errorf("%s atomic=%v aborted=%v %+v: x = %q, want %q; marked %v", policy, atomic, aborted, retry, got, want, marked)
 					}
 				}
 			}
@@ -614,7 +624,7 @@ func TestUploadedClearedThroughRedirect(t *testing.T) {
 
 // Under overwrite with atomic uploads, a retry to a fixed temporary name
 // replaces the partial file: the rename moves the complete file and is
-// marked, unless the retry was a WinSCP resume (written from the old size).
+// marked, however the client opened it.
 func TestUploadedRetriedTempNameOverwriteAtomic(t *testing.T) {
 	t.Parallel()
 	for _, retry := range []OpenFlags{put, winscpResume} {
@@ -637,8 +647,8 @@ func TestUploadedRetriedTempNameOverwriteAtomic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := retry == put; m.Uploaded != want {
-			t.Errorf("%+v: marked %v, want %v", retry, m.Uploaded, want)
+		if !m.Uploaded {
+			t.Errorf("%+v: not marked", retry)
 		}
 	}
 }
@@ -653,29 +663,29 @@ func TestSetstatAtWhere(t *testing.T) {
 	if _, err := upload(t, s, "/t.txt", put, "t"); err != nil {
 		t.Fatal(err)
 	}
-	w, err := s.SetstatAt("/t.txt", times)
+	c, err := s.SetstatAt("/t.txt", times)
 	fi, _ := os.Lstat(filepath.Join(inbox, "t.txt"))
-	if err != nil || w.HostPath != filepath.Join(inbox, "t.txt") || w.Info == nil || !os.SameFile(w.Info, fi) || w.Mount != "inbox" {
-		t.Errorf("times on the named file: %+v, %v", w, err)
+	if w := c.Where; err != nil || w.HostPath != filepath.Join(inbox, "t.txt") || w.Info == nil || !os.SameFile(w.Info, fi) || w.Mount != "inbox" {
+		t.Errorf("times on the named file: %+v, %v", c, err)
 	}
 	if _, err := upload(t, s, "/a.txt", put, "mine"); err != nil { // to "a (1).txt", redirected
 		t.Fatal(err)
 	}
-	if w, err := s.SetstatAt("/a.txt", times); err != nil || w.HostPath != "" {
-		t.Errorf("times through a stat redirect: %+v, %v", w, err)
+	if c, err := s.SetstatAt("/a.txt", times); err != nil || c.Where.HostPath != "" || c.Actual != "/a (1).txt" {
+		t.Errorf("times through a stat redirect: %+v, %v", c, err)
 	}
 	h, err := s.OpenWrite("/open.txt", put)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w, err := s.SetstatAt("/open.txt", times); err != nil || w.HostPath != "" {
-		t.Errorf("times on an open upload: %+v, %v", w, err)
+	if c, err := s.SetstatAt("/open.txt", times); err != nil || c.Where.HostPath != "" || c.Actual != "" {
+		t.Errorf("times on an open upload: %+v, %v", c, err)
 	}
 	if err := h.Close(false); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := s.SetstatAt("/t.txt", Attrs{}); err != nil || w.HostPath != "" {
-		t.Errorf("no times: %+v, %v", w, err)
+	if c, err := s.SetstatAt("/t.txt", Attrs{}); err != nil || c.Where.HostPath != "" {
+		t.Errorf("no times: %+v, %v", c, err)
 	}
 	opts := DefaultMountOptions()
 	opts.SetstatMode = SetstatIgnore
@@ -683,8 +693,8 @@ func TestSetstatAtWhere(t *testing.T) {
 	if _, err := upload(t, s2, "/t.txt", put, "t"); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := s2.SetstatAt("/t.txt", times); err != nil || w.HostPath != "" {
-		t.Errorf("setstat_mode = ignore: %+v, %v", w, err)
+	if c, err := s2.SetstatAt("/t.txt", times); err != nil || c.Where.HostPath != "" {
+		t.Errorf("setstat_mode = ignore: %+v, %v", c, err)
 	}
 }
 

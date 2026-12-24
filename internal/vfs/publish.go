@@ -121,6 +121,7 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	if aborted || err != nil {
 		_ = removeEntry(v.root, tmp, false)
 		s.unregister(h, true)
+		s.sentNothing(v, h.target)
 		switch {
 		case err != nil:
 		case refused:
@@ -142,9 +143,7 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	h.info = info
 	if h.rel != h.target {
 		s.passOver(v, h.target) // it may have come while the upload ran
-		if v.opts().StatRedirect {
-			s.setRedirect(v, h.target, h.rel, nil)
-		}
+		s.wentElsewhere(v, h.target, h.rel, info, nil)
 	}
 	h.virtual = s.virtual(v, h.rel)
 	s.unregister(h, false)
@@ -357,10 +356,18 @@ func (t *Table) removeOrphanTemp(root *os.Root, dir string) bool {
 }
 
 // writingFile reports whether an open upload writes fi.
-func (t *Table) writingFile(fi os.FileInfo) bool {
+func (t *Table) writingFile(fi os.FileInfo) bool { return len(t.writersOf(fi)) > 0 }
+
+// writersOf returns the open uploads that write fi.
+func (t *Table) writersOf(fi os.FileInfo) (hs []*WriteHandle) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	return slices.ContainsFunc(t.writing, func(h *WriteHandle) bool { return os.SameFile(h.ino, fi) })
+	for _, h := range t.writing {
+		if os.SameFile(h.ino, fi) {
+			hs = append(hs, h)
+		}
+	}
+	return hs
 }
 
 // CleanTemp removes temporary upload files older than TempMaxAge from every

@@ -107,7 +107,8 @@ and `authorized_keys` files are. Hooks are reloadable (see Reload).
     TRUNC nor APPEND (ROADMAP §6.2 row 3: WinSCP's resume, OpenSSH scp in
     place) and that the conflict policy or `atomic_uploads` sent to a new
     file sets no flag: for WinSCP's resume that file starts with zero
-    bytes.
+    bytes. *(Since ADR 0017 it does: the first write tells a resume from a
+    whole file, and no file starts with zero bytes any more.)*
   - Hooks with `fs.upload` in `on` fire for a marked rename too. The
     `fs.upload` of the temporary name fires as well; `exclude` (or `glob`)
     leaves it out, so the hooks above fire once per temp-file upload for
@@ -202,7 +203,9 @@ shutdown log use user, mount and `final_path` or `path`.
   `GOSFTPD_FINAL_PATH` (uploads and renames), `GOSFTPD_TARGET_PATH`
   (renames), `GOSFTPD_HOST_PATH` and `GOSFTPD_CONN_ID`. Values are passed
   as they are; names can contain spaces, newlines, quotes, `*`, `$(...)`
-  and a leading `-`.
+  and a leading `-`. *(Since [ADR 0017](0017-what-a-client-means.md) also
+  `GOSFTPD_ACTUAL_PATH`, for renames and removals of a file that has another
+  name than the client thinks.)*
 - **`GOSFTPD_HOST_PATH`** is the host path of `final_path` for `fs.upload`
   and `fs.rename`, of `path` otherwise: the mount root's host path (for a
   home mount, the user's directory) joined with the relative name.
@@ -454,7 +457,7 @@ rotating a secret must reach connections that stay open for days.
   first bytes are zero. The retry's open cleared the earlier file's flag
   and the resume sets none, so these renames are not marked and no hook
   fires on the partial or corrupt file; vfs fixes the moves and WinSCP's
-  resume separately (TASKS).
+  resume separately. *(Fixed by ADR 0017.)*
 
 ### Code
 

@@ -46,7 +46,7 @@ func TestRecordedAsScan(t *testing.T) {
 	for seed := range uint64(20) {
 		rng := rand.New(rand.NewPCG(seed, 1))
 		const limit, keys = 16, 40
-		r := newRecorded[redirect]()
+		r := newRecorded[userKey, redirect]()
 		ref := map[userKey]redirect{}
 		now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		for step := range 3000 {
@@ -117,10 +117,10 @@ func cmpKey(a, b userKey) int {
 
 // checkRecorded checks that the list holds exactly the map's entries,
 // linked both ways.
-func checkRecorded[V any](t *testing.T, r *recorded[V]) {
+func checkRecorded[K comparable, V any](t *testing.T, r *recorded[K, V]) {
 	t.Helper()
 	n := 0
-	var prev *recordEntry[V]
+	var prev *recordEntry[K, V]
 	for e := r.head; e != nil; e = e.next {
 		if e.prev != prev || r.m[e.k] != e {
 			t.Fatalf("entry %v is linked wrong", e.k)
@@ -136,7 +136,7 @@ func checkRecorded[V any](t *testing.T, r *recorded[V]) {
 // BenchmarkOwnFull: a new file of a user whose record is full (W2 past
 // 4096 files) takes the oldest entry off the front, without a scan.
 func BenchmarkOwnFull(b *testing.B) {
-	r := newRecorded[ownEntry]()
+	r := newRecorded[userKey, ownEntry]()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i := range maxOwned {
 		now = now.Add(time.Millisecond)

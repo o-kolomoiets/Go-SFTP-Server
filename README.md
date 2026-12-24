@@ -443,7 +443,7 @@ for a new partner.
 - **start sharing**, press **Copy all** and send them the connection details:
   the host, the port, their user name, the host key's fingerprint and a ready
   `sftp` command. Programs with a window, such as FileZilla, WinSCP and
-  Cyberduck, ask for the same details ([not tested yet](#client-compatibility));
+  Cyberduck, ask for the same details;
 - **see what happens:** who is connected, who uploaded, downloaded or
   changed which file and when, and what was refused or failed;
 - **stop someone:** disabling a person ends their connections at once, and
@@ -587,14 +587,20 @@ protocols or cloud storage, SFTPGo is the better tool. If a cell is wrong,
 
 ## Client compatibility
 
-CI tests every change with OpenSSH `sftp` and `scp`, paramiko, rclone and
-lftp, directly and through HAProxy and nginx. Things to know:
+CI tests every change with OpenSSH `sftp` and `scp`, PuTTY's `psftp`,
+paramiko, rclone and lftp, directly and through HAProxy and nginx. FileZilla,
+WinSCP, Cyberduck's command line and sshfs were tried by hand on Linux before
+v0.6.0 (WinSCP under Wine). Things to know:
 
 - `scp` works over the SFTP protocol, the default since OpenSSH 9.0; legacy
   `scp -O` does not.
 - rclone needs `shell_type = none` (or `--sftp-shell-type none`).
-- **Not tested yet:** WinSCP, FileZilla, Cyberduck, PuTTY and device
-  firmware. If you use one of them, please try it and
+- WinSCP uploads files over 100 KB under a temporary name and deletes the old
+  file itself before it replaces it, so `on_conflict` does not see a conflict;
+  [one setting](docs/interop.md#winscp) changes that.
+- FileZilla's Quickconnect bar needs `sftp://` in front of the host.
+- **Not tried yet:** any client on Windows or macOS, and device firmware. If
+  you use one, please try it and
   [open an issue](https://github.com/o-kolomoiets/go-sftp-server/issues) with
   the result; there are step-by-step checklists for
   [WinSCP](docs/interop.md#winscp), [FileZilla](docs/interop.md#filezilla)
@@ -772,9 +778,9 @@ gosftpd is young and has no marketing, only this page. If it saved you an
 afternoon with `sshd_config`, or one more system account:
 
 - ⭐ **Star the repo.** It is how other admins find it.
-- 🧪 **Try your client.** WinSCP, FileZilla, Cyberduck and PuTTY are not
-  tested yet; [tell us](https://github.com/o-kolomoiets/go-sftp-server/issues)
-  what happened.
+- 🧪 **Try your client** on Windows or macOS, where nobody has yet, and
+  [tell us](https://github.com/o-kolomoiets/go-sftp-server/issues) what
+  happened.
 - 🖥️ **Try the desktop app** on your distribution or your Mac, while v0.6.0
   is a release candidate and what you find can still change it.
 - 💬 **Share your use case.** Partner inbox, device uploads, backup target:

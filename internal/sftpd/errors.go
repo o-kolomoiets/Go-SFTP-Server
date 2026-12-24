@@ -63,6 +63,7 @@ var statusMap = []struct {
 	{vfs.ErrResumeDisabled, sftp.ErrSSHFxFailure, "resume is disabled", "denied"},
 	{vfs.ErrNotOwnUpload, sftp.ErrSSHFxPermissionDenied, "only your own unfinished uploads can be resumed", "denied"},
 	{vfs.ErrCutBack, sftp.ErrSSHFxFailure, "the end of this unfinished upload was damaged and is cut off now; resume it again", "denied"},
+	{vfs.ErrPastEnd, sftp.ErrSSHFxFailure, "the file ends before the place where this upload goes on; resume it again", "denied"},
 	{vfs.ErrIsDir, sftp.ErrSSHFxFailure, "is a directory", "error"},
 	{vfs.ErrNotDir, sftp.ErrSSHFxFailure, "not a directory", "error"},
 	{vfs.ErrNotEmpty, sftp.ErrSSHFxFailure, "directory not empty", "error"},

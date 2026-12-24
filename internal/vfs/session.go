@@ -57,6 +57,7 @@ func (id fileID) matches(fi fs.FileInfo) bool {
 // Session is one client's view of the table. It is safe for concurrent use.
 type Session struct {
 	t       *Table
+	id      uint64 // see sessions
 	user    string
 	views   []*view          // sorted by visible name
 	byName  map[string]*view // by visible name
@@ -78,6 +79,7 @@ type Session struct {
 func (t *Table) Session(user string, grants []Grant) (*Session, []error) {
 	s := &Session{
 		t:       t,
+		id:      sessions.Add(1),
 		user:    user,
 		byName:  make(map[string]*view, len(grants)),
 		writers: make(map[string][]*WriteHandle),
@@ -289,10 +291,10 @@ func (s *Session) virtual(v *view, rel string) string {
 
 // Stat follows symlinks that stay inside the mount. It honours stat
 // redirects.
-func (s *Session) Stat(vp string) (fs.FileInfo, error) { return s.stat(s.redirected(vp), false) }
+func (s *Session) Stat(vp string) (fs.FileInfo, error) { return s.stat(vp, false) }
 
 // Lstat does not follow a final symlink. It honours stat redirects.
-func (s *Session) Lstat(vp string) (fs.FileInfo, error) { return s.stat(s.redirected(vp), true) }
+func (s *Session) Lstat(vp string) (fs.FileInfo, error) { return s.stat(vp, true) }
 
 func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	v, rel, err := s.resolve(vp)
@@ -306,7 +308,8 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	case !v.perm.Has(PermList):
 		return nil, ErrDenied
 	}
-	if h := s.openWriter(s.virtual(v, rel)); h != nil && h.target != "" {
+	rel, h := s.told(v, rel)
+	if h != nil && h.target != "" {
 		// This session's upload through a temporary file (FSTAT on its
 		// handle arrives as a STAT of the name): report the upload.
 		if fi, err := v.root.Lstat(h.rel); err == nil {
@@ -360,6 +363,7 @@ func (s *Session) ReadDir(vp string) (Lister, error) {
 		// Sync tools would try to delete what they do not have locally.
 		l.hide = v.opts().Versions.Dir
 	}
+	s.listed(v, rel)
 	return l, nil
 }
 
@@ -374,7 +378,7 @@ func (s *Session) OpenRead(vp string) (*os.File, error) {
 	case !v.perm.Has(PermRead):
 		return nil, ErrDenied
 	}
-	s.clearRedirect(v, rel)
+	s.hasRead(v, rel)
 	// Check the type first, so that a FIFO or device is not even opened;
 	// O_NONBLOCK and the check after opening cover a swap in between.
 	if fi, err := v.root.Stat(rel); err != nil {
@@ -432,31 +436,49 @@ func (s *Session) Mkdir(vp string) error {
 	if !v.perm.Has(PermMkdir) {
 		return ErrDenied
 	}
-	return osError(v.root.Mkdir(rel, v.opts().dirPerm()))
+	if err := v.root.Mkdir(rel, v.opts().dirPerm()); err != nil {
+		return osError(err)
+	}
+	s.wentThere(v, rel)
+	return nil
 }
 
-// Remove deletes a file (not a directory).
+// Remove deletes a file (not a directory), see RemoveAt.
 func (s *Session) Remove(vp string) error {
-	v, rel, err := s.writable(vp)
+	_, err := s.RemoveAt(vp)
+	return err
+}
+
+// RemoveAt is Remove that also returns the client path of the file, if that is
+// not vp: what is left of an upload to vp that failed, see removes.
+func (s *Session) RemoveAt(vp string) (actual string, err error) {
+	v, asked, err := s.writable(vp)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !v.perm.Has(PermDelete) {
-		return ErrDenied
+		return "", ErrDenied
+	}
+	rel, err := s.removes(v, asked)
+	if err != nil {
+		return "", err
 	}
 	fi, err := v.root.Lstat(rel)
 	if err != nil {
-		return osError(err)
+		return "", osError(err)
 	}
 	if fi.IsDir() {
-		return ErrIsDir
+		return "", ErrIsDir
 	}
 	if err := removeEntry(v.root, rel, false); err != nil {
-		return osError(err)
+		return "", osError(err)
 	}
 	s.forget(v, rel)
-	s.clearRedirect(v, rel)
-	return nil
+	s.wentThere(v, asked)
+	if rel != asked {
+		actual = s.virtual(v, rel)
+	}
+	return actual, nil
 }
 
 // Rmdir deletes an empty directory.
@@ -503,58 +525,77 @@ func (s *Session) Setstat(vp string, a Attrs) error {
 	return err
 }
 
-// SetstatAt is Setstat that also returns, for hooks, the file whose times
-// it set: only when it set them on the file vp names itself, not through a
-// stat redirect or on an upload's temporary file (ADR 0010). Otherwise the
-// Where is empty.
-func (s *Session) SetstatAt(vp string, a Attrs) (Where, error) {
-	v, rel, err := s.writable(s.redirected(vp))
+// Changed describes a completed SETSTAT.
+type Changed struct {
+	// Actual is the client path of the file, if it is not the one asked for:
+	// an upload to that went to another name.
+	Actual string
+	// Where is the file whose times were set, for hooks: only when that is the
+	// one the client named itself, not through a stat redirect or on an
+	// upload's temporary file (ADR 0010).
+	Where Where
+}
+
+// SetstatAt is Setstat that also returns what it changed.
+func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
+	v, named, err := s.writable(vp)
 	if err != nil {
-		return Where{}, err
+		return c, err
 	}
-	_, named, _ := s.resolve(vp)
-	h := s.openWriter(s.virtual(v, rel))
-	if h != nil && h.target != "" {
-		rel = h.rel // an upload through a temporary file: set its attributes
-	}
+	rel, h := s.told(v, named)
 	if a.HasSize {
 		if h == nil || a.Size < 0 {
-			return Where{}, ErrDenied
+			return c, ErrDenied
 		}
 		if err := h.truncate(a.Size); err != nil {
-			return Where{}, err
+			return c, err
 		}
 	}
+	if h != nil {
+		if h, err = h.settled(); h == nil {
+			// Refused, or not begun: what the client sends sets new times.
+			return c, err
+		}
+		rel = h.rel // an upload through a temporary file: set its attributes
+		if h.virtual != s.virtual(v, named) {
+			c.Actual = h.virtual
+		}
+	} else if rel != named {
+		c.Actual = s.virtual(v, rel)
+	}
 	if !a.HasTimes {
-		return Where{}, nil
+		return c, nil
 	}
 	switch v.opts().SetstatMode {
 	case SetstatIgnore:
-		return Where{}, nil
+		return c, nil
 	case SetstatDeny:
-		return Where{}, ErrDenied
+		return Changed{}, ErrDenied
 	case SetstatTimes:
 	}
 	// An uploader may set the times of its own uploads, while it may
 	// still upload: a reload may have taken the write permission away.
 	own := v.perm.Has(PermWrite) && s.isCreated(v, rel)
 	if !v.perm.Has(PermSetstat) && !own {
-		return Where{}, ErrDenied
+		return Changed{}, ErrDenied
 	}
 	if err := v.root.Chtimes(rel, a.Atime, a.Mtime); err != nil {
-		return Where{}, osError(err)
+		return Changed{}, osError(err)
 	}
 	if own {
 		s.refreshCreated(v, rel)
 	}
-	if rel != named || h != nil {
-		return Where{}, nil
+	if h != nil {
+		return c, nil
 	}
-	w := Where{Mount: v.name(), HostPath: v.hostPath(rel)}
-	if fi, err := v.root.Lstat(rel); err == nil {
-		w.Info = fi
+	s.touched(v, rel)
+	if rel == named {
+		c.Where = Where{Mount: v.name(), HostPath: v.hostPath(rel)}
+		if fi, err := v.root.Lstat(rel); err == nil {
+			c.Where.Info = fi
+		}
 	}
-	return w, nil
+	return c, nil
 }
 
 // Rename moves src to dst and returns the final client path; see Move.
@@ -566,6 +607,7 @@ func (s *Session) Rename(src, dst string, posix bool) (string, error) {
 // Moved describes a completed rename.
 type Moved struct {
 	Final    string // client path the source now has
+	Actual   string // client path of the source, if it is not the one asked for: an upload to that went to another name, see moves
 	Conflict string // ConflictNone, ConflictRenamed, ConflictOverwritten or ConflictVersioned
 	Version  string // client path the replaced target was moved to (versioned)
 	// Uploaded marks the rename that completes an upload: the first
@@ -596,8 +638,10 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 	if sv != dv {
 		return Moved{}, ErrUnsupported // across mounts
 	}
-	s.clearRedirect(sv, srel)
-	s.clearRedirect(dv, drel)
+	asked := srel
+	if srel, err = s.moves(sv, asked); err != nil {
+		return Moved{}, err
+	}
 	fi, err := sv.root.Lstat(srel)
 	if err != nil {
 		return Moved{}, osError(err)
@@ -608,9 +652,19 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 	}
 	uploaded := own && s.arrived(sv, srel, fi)
 	done := func(rel, conflict string) (Moved, error) {
+		if !uploaded {
+			s.endMark(sv, rel, fi)
+		}
 		s.moveCreated(sv, srel, rel, own, false)
+		s.movedAway(sv, srel)
+		s.wentThere(sv, asked)
+		s.wentThere(sv, drel)
 		where := Where{Mount: sv.name(), HostPath: sv.hostPath(rel), Info: fi} // a rename keeps the inode
-		return Moved{Final: s.virtual(sv, rel), Conflict: conflict, Uploaded: uploaded, Where: where}, nil
+		m := Moved{Final: s.virtual(sv, rel), Conflict: conflict, Uploaded: uploaded, Where: where}
+		if srel != asked {
+			m.Actual = s.virtual(sv, srel)
+		}
+		return m, nil
 	}
 
 	err = noClobberRename(sv.root, srel, drel)
@@ -651,12 +705,13 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 			return Moved{}, err
 		}
 		s.passOver(sv, drel)
+		m, _ := done(final, ConflictRenamed)
 		// rclone checks the size of the target after a move and deletes
 		// "a failed copy" at the requested name: that would be the original.
-		if sv.opts().StatRedirect {
-			s.setRedirect(sv, drel, final, nil)
+		if cur, err := sv.root.Lstat(final); err == nil {
+			s.wentElsewhere(sv, drel, final, cur, nil)
 		}
-		return done(final, ConflictRenamed)
+		return m, nil
 	}
 	return Moved{}, fmt.Errorf("unknown conflict policy %q", sv.opts().OnConflict)
 }

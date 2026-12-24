@@ -69,8 +69,8 @@ never host paths. Strings from clients are JSON-escaped.
 | `session.end` | session | `duration_ms`, `exit_status` |
 | `fs.upload` | transfer | `path` (requested), `final_path`, `conflict` (`none`, `renamed`, `overwritten`, `versioned`), `version_path` (where the replaced file was kept, with `versioned`), `open_flags`, `bytes`, `start_offset` (resumed uploads), `duration_ms`, `result` |
 | `fs.download` | transfer | `path`, `bytes`, `duration_ms`, `result` |
-| `fs.rename` | modify | `path`, `target_path`, `final_path`, `conflict` (posix-rename: `none`, `renamed`, `overwritten`, `versioned`), `version_path` (with `versioned`), `uploaded` (`true` for the first rename by its uploader, within an hour, of a file whose upload closed ok: the rename that completes a temp-file upload, or a plain upload renamed later; see [hooks.md](hooks.md#a-file-arrived)), `result` |
-| `fs.mkdir`, `fs.rmdir`, `fs.remove`, `fs.setstat` | modify | `path`, `result`. `fs.setstat` is `ok` also for a chmod or chown, which gosftpd accepts and ignores |
+| `fs.rename` | modify | `path`, `target_path`, `final_path`, `actual_path` (see below), `conflict` (posix-rename: `none`, `renamed`, `overwritten`, `versioned`), `version_path` (with `versioned`), `uploaded` (`true` for the first rename by its uploader, within an hour, of a file whose upload closed ok: the rename that completes a temp-file upload, or a plain upload renamed later; see [hooks.md](hooks.md#a-file-arrived)), `result` |
+| `fs.mkdir`, `fs.rmdir`, `fs.remove`, `fs.setstat` | modify | `path`, `result`; for `fs.remove` and `fs.setstat` also `actual_path` (see below). `fs.setstat` is `ok` also for a chmod or chown, which gosftpd accepts and ignores |
 | `fs.denied` | denied | `reason`, `result`, `op` (the refused operation as an event name, such as `fs.upload`; also `fs.symlink`, `fs.link`, `fs.readlink` and `fs.statvfs`) and `path`. For a mount missing from a session, `mount` instead, once at the start of the session, with `reason` `home_missing` (no directory, and `create` is off), `home_not_dir` (a file, a symlink, or a directory that gosftpd may not open) or `mount_unavailable` (the last reload left it out, or the user's directory cannot be created) |
 | `fs.list` | list (opt-in) | `path`, `result` |
 | `fs.stat` | stat (opt-in) | `path`, `result` |
@@ -80,10 +80,19 @@ with `flatten` a user with one mount sees `/report.pdf`, and the mount tells
 inboxes apart. Events on the virtual root of a session with several mounts
 (`fs.list /`) and on paths that name no mount have none.
 
+`actual_path` is there when the file that was renamed, removed or changed is
+not the one that has the name `path`. The client had uploaded to `path`, the
+name was taken, the upload went to `actual_path`, and the client meant what it
+had sent ([Temporary names](configuration.md#temporary-names); for
+`fs.setstat` the [stat redirect](configuration.md#upload-conflicts)). The file
+at `path` was not touched.
+
 `result` is `ok`, `denied`, `error` or `aborted` (the connection ended during
 the transfer; an empty file the upload created is removed). An upload with a
-refused write (the append-only guard, `max_file_size`, `min_free_space`) ends
-with `denied`, and so does an upload through a temporary file that the
+refused write (the append-only guard, `max_file_size`, `min_free_space`, or
+[the first write](configuration.md#resuming-uploads) of an upload that may
+not go on) ends with `denied`, after one `fs.denied` with the reason, and so
+does an upload through a temporary file that the
 conflict policy refuses when it is closed (see [Atomic
 uploads](configuration.md#atomic-uploads)); its temporary file is removed.
 

@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"errors"
 	"io/fs"
 	"math"
 	"os"
@@ -18,12 +19,19 @@ import (
 // unfinished, and whose it is, in an extended attribute: its mark. Clients
 // can neither read nor set extended attributes.
 //
-// An upload marks its file when it ends unfinished, and every markEvery
-// while it runs: a crash or a power cut leaves no time for it. A shorter
-// upload is soon sent again, and marking each would slow down small ones.
-// The mark goes when an upload of the user ends well, when another user
-// changes the file, and when the user uploads to the file's name again and
-// the bytes go to another file.
+// An upload marks its file when it ends unfinished, and while it runs, since a
+// crash or a power cut leaves no time for it: before its second write, after
+// which writes run side by side and can leave gaps, and then every markEvery.
+// An upload of a single write is soon sent again, and marking each would slow
+// down small ones. The mark goes when an upload of the user ends well, when
+// another user changes the file, and when the user renames the file, by which
+// a client says that it is whole. It stays, but gives nobody the right to
+// continue the file, when the user uploads to the file's name again and the
+// bytes go to another file, and when bytes are missing in the middle of it.
+//
+// An upload to a file that is not the user's own marks it while it runs, too,
+// but as nobody's: the next one has to know that there can be a gap, and
+// nobody gets the right to continue the file by it.
 //
 // Marking is best effort: on a file system without extended attributes only
 // the table's memory tells whose a file is.
@@ -42,34 +50,47 @@ const (
 // it is the user's piece no more. The attribute's value is "1048576 alice"
 // for an upload that ended with so many bytes in the file, and
 // "2026-12-23T08:00:00Z+1048576 alice" for one that was still running then
-// and found so many bytes in the file when it began.
+// and found so many bytes in the file when it began. There is no name after
+// the space when the file was not the user's own. ";no-resume" in front of the
+// space says that nobody may continue the file by the mark.
 type mark struct {
-	user string
-	size int64     // of the file when the upload ended; -1 while it runs
-	at   time.Time // the file's modification time when a running upload set the mark
-	from int64     // the size of the file that a running upload did not write
+	user     string    // "": nobody's
+	size     int64     // of the file when the upload ended; -1 while it runs
+	at       time.Time // the file's modification time when a running upload set the mark
+	from     int64     // the size of the file that a running upload did not write
+	noResume bool      // the user has sent the file again since, or bytes are missing in it
 }
 
-func (m mark) running() bool { return m.user != "" && m.size < 0 }
+const noResume = "no-resume"
+
+func (m mark) running() bool { return m.size < 0 }
 
 func (m mark) String() string {
+	state := strconv.FormatInt(m.size, 10)
 	if m.running() {
-		return m.at.UTC().Format(time.RFC3339) + "+" + strconv.FormatInt(m.from, 10) + " " + m.user
+		state = m.at.UTC().Format(time.RFC3339) + "+" + strconv.FormatInt(m.from, 10)
 	}
-	return strconv.FormatInt(m.size, 10) + " " + m.user
+	if m.noResume {
+		state += ";" + noResume
+	}
+	return state + " " + m.user
 }
 
 // parseMark returns the mark a value stands for, or the zero mark, which is
 // nobody's.
 func parseMark(value string) mark {
 	state, user, _ := strings.Cut(value, " ")
+	state, flag, flagged := strings.Cut(state, ";")
+	if flagged && flag != noResume {
+		return mark{}
+	}
 	if size, err := strconv.ParseInt(state, 10, 64); err == nil && size >= 0 {
-		return mark{user: user, size: size}
+		return mark{user: user, size: size, noResume: flagged}
 	}
 	when, start, _ := strings.Cut(state, "+")
 	at, err := time.Parse(time.RFC3339, when)
 	if from, err2 := strconv.ParseInt(start, 10, 64); err == nil && err2 == nil && from >= 0 {
-		return mark{user: user, size: -1, at: at, from: from}
+		return mark{user: user, size: -1, at: at, from: from, noResume: flagged}
 	}
 	return mark{}
 }
@@ -107,60 +128,73 @@ func (h *WriteHandle) wrote(n int) {
 	}
 	h.marking.Lock()
 	defer h.marking.Unlock()
-	switch {
-	case h.markDue.Load() == markNever: // the upload ended meanwhile
-	case !h.owned:
-		if h.unmark(); !h.marked {
-			h.markDue.Store(markNever)
-		}
-	default:
-		h.markRunning()
-	}
-}
-
-// markRunning marks the file of an upload that is still running; h.marking
-// is held. When its first gap is where it was the last time, no write is
-// about to fill it: the client writes here and there, see inOrder.
-func (h *WriteHandle) markRunning() {
 	size, whole, _ := h.there.ends()
 	gap := int64(-1)
 	if whole < size {
 		gap = whole
 	}
+	// When the first gap is where it was the last time, no write is about to
+	// fill it: the client writes here and there, see inOrder.
 	stuck := gap >= 0 && gap == h.gapThen
 	h.gapThen = gap
-	if stuck || !h.inOrder() {
-		h.unmark()
-	} else if fi, err := h.f.Stat(); err == nil {
-		h.mark(mark{user: h.s.user, size: -1, at: fi.ModTime(), from: h.openSize.Load()})
+	h.markRunning(stuck)
+}
+
+// markAhead marks the file before the second write of an upload changes it.
+// The first one runs alone (see the gate of sftpd), so whenever a crash
+// leaves a gap, the file has a mark that tells the next upload to look for it.
+func (h *WriteHandle) markAhead() {
+	if h.ahead.Load() || h.written.Load() == 0 {
+		return
+	}
+	h.marking.Lock()
+	defer h.marking.Unlock()
+	if !h.ahead.Load() {
+		h.markRunning(false)
 	}
 }
 
-// ended brings the mark of the user's own file up to date when the upload
-// ends: finished is whether the client closed it with nothing refused or
-// failed. That is all a server can know: a client that cancels an upload
-// closes it like one that has sent everything.
+// markRunning marks the file of an upload unless that has ended; h.marking
+// is held. Nobody may continue one with a gap that stays, so a file that is
+// not the user's own has no mark then.
+func (h *WriteHandle) markRunning(gapStays bool) {
+	if h.markDue.Load() == markNever {
+		return
+	}
+	h.ahead.Store(true)
+	stays := gapStays || !h.inOrder()
+	user := h.s.user
+	if !h.owned {
+		if user = ""; stays {
+			h.unmark()
+			return
+		}
+	}
+	if fi, err := h.f.Stat(); err == nil {
+		h.mark(mark{user: user, size: -1, at: fi.ModTime(), from: h.openSize.Load(), noResume: stays})
+	}
+}
+
+// ended brings the file's mark up to date when the upload ends: finished is
+// whether the client closed it with nothing refused or failed. That is all a
+// server can know: a client that cancels an upload closes it like one that
+// has sent everything. A file that is not the user's own keeps no mark.
 func (h *WriteHandle) ended(finished bool) {
 	h.markDue.Store(markNever)
 	h.marking.Lock() // a write may be setting the mark
 	defer h.marking.Unlock()
-	if finished || h.broken.Load() {
+	if finished || !h.owned {
 		h.unmark()
 	} else if fi, err := h.f.Stat(); err == nil {
-		h.mark(mark{user: h.s.user, size: fi.Size()})
+		h.mark(mark{user: h.s.user, size: fi.Size(), noResume: h.broken.Load()})
 	}
 }
 
 // mark marks the file; h.marking is held.
 func (h *WriteHandle) mark(m mark) {
-	if m.user == "" || h.passed.Load() {
-		return
-	}
+	m.noResume = m.noResume || h.passed.Load()
 	if setxattr(h.f, unfinishedAttr, m.String()) == nil {
-		h.marked = true
-	}
-	if h.passed.Load() { // meanwhile, see passOver
-		h.unmark()
+		h.marked, h.last = true, m
 	}
 }
 
@@ -182,17 +216,17 @@ func (h *WriteHandle) inOrder() bool {
 	return size-whole <= maxSpread && h.lost.Load() >= whole
 }
 
-// checkOrder takes the mark of an upload that is still running off a file
-// that is not inOrder any more: gosftpd may be killed before a write comes
-// to mark the file again.
+// checkOrder marks the file of an upload that is still running as one that
+// nobody may continue once it is not inOrder any more: gosftpd may be killed
+// before a write comes to mark the file again.
 func (h *WriteHandle) checkOrder() {
 	if h.inOrder() {
 		return
 	}
 	h.marking.Lock()
 	defer h.marking.Unlock()
-	if h.markDue.Load() != markNever {
-		h.unmark()
+	if h.marked && !h.last.noResume {
+		h.markRunning(true)
 	}
 }
 
@@ -200,33 +234,83 @@ func (h *WriteHandle) checkOrder() {
 // again, and that the bytes go to another file: a copy, or a temporary file.
 // A client that resumes by this name afterwards means the newer upload, so
 // what the user left here must not be continued: neither a piece nor, once
-// it has ended, an upload that still runs.
+// it has ended, an upload that still runs. The file stays known as one that
+// is not whole, see moves.
 func (s *Session) passOver(v *view, rel string) {
 	if f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0); err == nil {
 		defer f.Close()
 		if fi, err := f.Stat(); err == nil {
-			s.passOverOpen(fi) // before the mark goes: it sets none after that
-			if m, _ := markOn(f); m.user != "" && m.user == s.user {
+			s.passOverOpen(fi) // they mark the file themselves
+			if m, _ := markOn(f); m.user != "" && m.user == s.user && !m.noResume {
+				m.noResume = true
 				own := s.isCreated(v, rel)
-				if removexattr(f, unfinishedAttr) == nil && own {
+				if setxattr(f, unfinishedAttr, m.String()) == nil && own {
 					s.refreshCreated(v, rel) // else the changed file seems to be somebody else's
 				}
 			}
+			s.passOverOpen(fi) // one that has begun meanwhile
 		}
 	}
 	s.uploadedAgain(v, rel, true)
 }
 
-// passOverOpen is passOver for an upload of the user that has fi open.
+// passOverOpen is passOver for the uploads of the user that have fi open.
 func (s *Session) passOverOpen(fi os.FileInfo) {
-	t := s.t
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
-	for _, h := range t.writing {
-		if h.s.user == s.user && os.SameFile(h.ino, fi) {
-			h.passed.Store(true)
+	for _, h := range s.t.writersOf(fi) {
+		if h.s.user == s.user {
+			h.passOver()
 		}
 	}
+}
+
+func (h *WriteHandle) passOver() {
+	h.passed.Store(true)
+	h.marking.Lock()
+	defer h.marking.Unlock()
+	if h.marked && !h.last.noResume {
+		h.mark(h.last)
+	}
+}
+
+// endMark ends the user's mark on a file that the user has renamed to rel: a
+// client that sends files under a temporary name renames them once they are
+// whole, also when its connection broke right before it could say so. fi is
+// the file; one that an upload still writes keeps its mark.
+func (s *Session) endMark(v *view, rel string, fi fs.FileInfo) {
+	if !fi.Mode().IsRegular() || s.t.writingFile(fi) {
+		return
+	}
+	f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if m, _ := markOn(f); m.user != "" && m.user == s.user {
+		_ = removexattr(f, unfinishedAttr)
+	}
+}
+
+// unfinishedAt reports whether the file at rel is known not to be whole: an
+// upload is writing it, or one broke off or was refused, and nobody has
+// changed the file since.
+func (s *Session) unfinishedAt(v *view, rel string) bool {
+	fi, err := v.root.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if s.t.writingFile(fi) {
+		return true
+	}
+	if e, ok := s.entry(v, rel); ok && e.unfinished && e.id.matches(fi) {
+		return true
+	}
+	f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	m, marked := markOn(f)
+	return marked && m.fits(fi)
 }
 
 // maxSpread is more than a client that sends a file from its beginning to
@@ -247,7 +331,7 @@ const gapMargin = 1 << 20
 // Lose notes that the session did not carry out a write at off, so that
 // Close treats it like one that failed: the file ends in front of it, and its
 // user can resume it.
-func (h *WriteHandle) Lose(off int64) { h.lose(off) }
+func (h *WriteHandle) Lose(off int64) { h.now().lose(off) }
 
 // lose notes that the bytes from off on did not get into the file, though
 // the client sent them.
@@ -294,22 +378,62 @@ func (h *WriteHandle) endWhole() {
 	h.broken.Store(true)
 }
 
+// crashed reports whether gosftpd or the host stopped while an upload wrote
+// the file, which is as that left it: it can have a gap that the client did
+// not make.
+func (h *WriteHandle) crashed(now fs.FileInfo) bool {
+	return h.opened.running() && !h.opened.noResume && h.opened.fits(now)
+}
+
 // cutAtGap ends the piece of an upload that a crash or a power cut stopped
 // in front of a gap: nobody could do it then, as endWhole does. What the
-// file had when that upload began stays. It returns ErrCutBack if there was
-// a gap: the client asked for the file's size before, and has to ask again.
-func (h *WriteHandle) cutAtGap(size int64) error {
+// file had when that upload began stays. The client may have asked for the
+// file's size before, and would go on where the file ended: its first write
+// is refused then, see checkStart.
+func (h *WriteHandle) cutAtGap(size int64) (cut bool, err error) {
 	from := h.opened.from
 	gap, ok := firstGap(h.f, from, max(size-gapRange, from))
 	if !ok || gap >= size {
-		return nil
+		return false, nil
 	}
 	keep := max(gap-gapMargin, from)
 	if err := h.f.Truncate(keep); err != nil {
-		return osError(err)
+		return false, osError(err)
 	}
+	h.truncated(keep)
+	h.startMax, h.startErr = keep, ErrCutBack
 	h.marking.Lock()
 	defer h.marking.Unlock()
-	h.mark(mark{user: h.opened.user, size: keep})
-	return ErrCutBack
+	if h.opened.user == "" {
+		h.unmark()
+	} else {
+		h.mark(mark{user: h.opened.user, size: keep})
+	}
+	return true, nil
+}
+
+// checkStart refuses an upload that goes on behind the end of the file: its
+// client has another size in mind, and would leave a gap. The first write
+// says so, which the client sent first (see the gate of sftpd).
+func (h *WriteHandle) checkStart(off int64) error {
+	if h.startErr == nil {
+		return nil
+	}
+	if !h.begun.Swap(true) && off > h.startMax {
+		h.behind.Store(true)
+	}
+	if h.behind.Load() {
+		return h.startErr
+	}
+	return nil
+}
+
+// checkSize is checkStart for a truncation. One that comes before the first
+// write may make a file larger, but not one that was cut off: the client
+// would not learn of it.
+func (h *WriteHandle) checkSize(size int64) error {
+	if h.behind.Load() || errors.Is(h.startErr, ErrCutBack) && !h.begun.Load() && size > h.startMax {
+		return h.startErr
+	}
+	return nil
 }
