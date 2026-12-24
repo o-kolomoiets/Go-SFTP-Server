@@ -206,7 +206,7 @@ func stop(t *testing.T, w *Window) {
 }
 
 // connect opens an SFTP session of user, which end closes, and waits until
-// w shows them as connected.
+// w knows of it.
 func connect(t *testing.T, w *Window, user, key string) (end func()) {
 	t.Helper()
 	_, end = commands(t, w, user, key)
@@ -217,8 +217,14 @@ func connect(t *testing.T, w *Window, user, key string) (end func()) {
 func commands(t *testing.T, w *Window, user, key string) (do func(command string), end func()) {
 	t.Helper()
 	d := on(func() supervisor.Details { return w.shown })
+	// One that ends just now may still count.
+	before := on(func() []supervisor.Session { return w.snap.Connected })
 	do, end = gosftpdtest.Commands(t, gosftpdtest.Reachable(t, d.Host, d.Addresses), d.Port, d.KnownHosts, user, key)
-	waitFor(t, user+" to be connected", func() bool { return slices.Contains(w.who, user) })
+	waitFor(t, user+" to be connected", func() bool {
+		return slices.ContainsFunc(w.snap.Connected, func(s supervisor.Session) bool {
+			return s.User == user && s.SessionID != "" && !slices.ContainsFunc(before, func(b supervisor.Session) bool { return b.ConnID == s.ConnID })
+		})
+	})
 	return do, end
 }
 

@@ -428,27 +428,29 @@ Otherwise the environment could:
     another owner or mode of a file (gosftpd refuses one that others may
     write to), one more or less. The files that editors keep beside a
     person's, such as `.#partner.toml`, do not count, as gosftpd does not
-    read them. Until then the window says that gosftpd shares as before. What
-    a setting made by hand names outside `config.toml` and `users.d`, such as
-    a `revoked_keys_file`, is not looked at: when that file was the reason,
-    the next change in the window has gosftpd read everything again.
+    read them. Until then the window says that gosftpd shares as before. It
+    waits for another configuration, too, when somebody breaks the one that
+    gosftpd has just read before the window has read it. What a setting made
+    by hand names outside `config.toml` and `users.d`, such as a
+    `revoked_keys_file`, is not looked at: when that file was the reason, the
+    next change in the window has gosftpd read everything again.
   - Another directory in a folder's place may hold files that nobody meant
     to share, so the window says that it is another one. It compares, by
     device and inode number, with the last one there that could be shared,
     also when there was none for a while or a closed one, and also while it
     does not share. When that one is shared it says as gosftpd has it: at
-    once, once the server has started again (under Landlock), or not. When the folder's disk goes too, it forgets which one it
-    was: FAT, exFAT and network disks may number a folder anew once they are
-    back, and a window that calls a folder another one each time its disk is
-    connected teaches people not to read that. So another folder on a disk
-    that was away goes unnoticed, and so does one made anew in place of a
-    deleted one when it gets the number of that one, as on ext4. Nothing but
-    an open directory keeps a number from being used again: gosftpd has it
-    open while the app shares, until a look finds the folder gone and has
-    gosftpd let go of it. Under Landlock the kernel keeps it for as long as
-    gosftpd runs. The time of birth would tell the two apart, but on Linux
-    Go's standard library does not read it, and not every file system has
-    one.
+    once, once the server has started again (under Landlock), or not. When
+    the folder's disk goes too, it forgets which one it was: FAT, exFAT and
+    network disks may number a folder anew once they are back, and a window
+    that calls a folder another one each time its disk is connected teaches
+    people not to read that. So another folder on a disk that was away goes
+    unnoticed, and so does one made anew in place of a deleted one when it
+    gets the number of that one, as on ext4. Nothing but an open directory
+    keeps a number from being used again: gosftpd has it open while the app
+    shares, until a look finds the folder gone and has gosftpd let go of it.
+    Under Landlock the kernel keeps it for as long as gosftpd runs. The time
+    of birth would tell the two apart, but on Linux Go's standard library
+    does not read it, and not every file system has one.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give

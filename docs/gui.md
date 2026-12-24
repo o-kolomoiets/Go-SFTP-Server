@@ -380,6 +380,8 @@ Two things can wait, and the window says below its buttons which, and for
 whom:
 
 - Someone who is connected keeps the access they had until they disconnect.
+  Some programs stay connected when they are done: gosftpd ends a connection
+  after 15 minutes without use.
 - Some changes need gosftpd to start again, such as a new folder on Linux,
   where Landlock, a protection in the kernel, keeps gosftpd inside the
   folders it shared when it started. The app does that by itself as soon as

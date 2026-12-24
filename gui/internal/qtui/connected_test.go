@@ -335,6 +335,41 @@ func TestReadUnasked(t *testing.T) {
 	}
 }
 
+// When somebody breaks the configuration that gosftpd has just read, before
+// the window has, the error is not left there once it can be read again.
+func TestBrokenOnceRead(t *testing.T) {
+	w, a, inbox := newWindow(t, Options{})
+	share(t, w, inbox)
+	mainthread.Wait(w.poll.Stop)
+	noLooks(w)
+	inTerminal(t, a, "Inbox=read")
+	hup(t, w, a)
+	config, err := os.ReadFile(a.G.Layout.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byHand(t, a, func(s string) string { return s + "\nlistne = 3\n" })
+	mainthread.Wait(w.tick)
+	settled(t, w, "a configuration that cannot be read", sharing)
+	broken := status(w)
+	if !strings.HasPrefix(broken, "Error: The configuration cannot be read: ") || !strings.HasSuffix(broken, "listne.") {
+		t.Errorf("status: %q", broken)
+	}
+	look(t, w)
+	if s := status(w); s != broken {
+		t.Errorf("a look later: %q, want %q", s, broken)
+	}
+	byHand(t, a, func(string) string { return string(config) })
+	look(t, w)
+	settled(t, w, "a look at what can", sharing)
+	if s := status(w); s != "gosftpd has read its configuration now, and what was changed applies." {
+		t.Errorf("status: %q", s)
+	}
+	if got := on(func() map[string]string { return person(w, "partner").p.Access }); got["Inbox"] != "read" {
+		t.Errorf("the window says that partner may do %v", got)
+	}
+}
+
 // A change that the window does not make, because somebody else made another
 // before it, leaves nothing that the window shows and gosftpd does not do.
 func TestChangedInTerminal(t *testing.T) {

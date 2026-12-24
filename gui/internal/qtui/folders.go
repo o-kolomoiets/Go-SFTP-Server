@@ -791,8 +791,12 @@ func (w *Window) looked(before served, c app.Change, err error) {
 	w.heard(c)
 	w.updateEnabled()
 	unknown := !c.Reloaded && unreadBy(c) == unread{}
-	if unknown && err != nil {
+	switch {
+	case err == nil || w.state != sharing:
+	case unknown:
 		w.unread, w.retell = unread{"gosftpd could not be asked to look too: " + summary(err), commandOf(err)}, true
+	case w.unread == unread{}: // what gosftpd read is no more, and nobody can read what is there now
+		w.unread, w.retell = unread{"the configuration cannot be read: " + summary(err), commandOf(err)}, true
 	}
 	switch {
 	case w.state != sharing || unknown && err == nil:
@@ -804,14 +808,13 @@ func (w *Window) looked(before served, c app.Change, err error) {
 		case text != "":
 			text += " But " + w.unread.why
 		case w.unread != was: // it was asked again, and refused for something else
-			text = strings.Replace(w.unread.why, "an error", "An error", 1)
+			if text = w.unread.why; !strings.HasPrefix(text, "gosftpd ") {
+				text = strings.ToUpper(text[:1]) + text[1:]
+			}
 		default:
 			return
 		}
 		w.fail(text, joinNonEmpty(w.unread.more, c.Warnings))
-	case err != nil: // the window could not read what gosftpd did
-		news, _ := w.news(w.retell)
-		w.fail(strings.TrimSpace(news+" "+summary(err)), joinNonEmpty(commandOf(err), c.Warnings))
 	default:
 		w.tell(before, c)
 	}

@@ -102,6 +102,7 @@ func TestPlainRecord(t *testing.T) {
 		{"users.bob.access (/st/users.d/bob.toml): no mounts: the user can log in but sees nothing", "bob may use no folder"},
 		{"users: no users configured: nobody can log in", "Nobody can sign in"},
 		{`mounts."B c".path: /srv/b c does not exist (set create = true to create it); the mount is unavailable until this is fixed`, `The folder "B c" was not found`},
+		{"mounts.Docs.path: /srv/docs is not a directory; the mount is unavailable until this is fixed", "The folder Docs was not found"},
 		{"mounts.Docs.path: stat /srv/team/docs: permission denied; the mount is unavailable until this is fixed", "You have no permission to open the folder Docs."},
 		{`mounts."B c".path: /srv/b c does not answer; the mount stays as it was`, `The disk of the folder "B c" does not answer.`},
 		{"mounts.Docs.path: /srv/docs: outside the Landlock ruleset applied at start; restart gosftpd; the mount is unavailable until then", "The folder Docs is shared only once sharing starts again"},

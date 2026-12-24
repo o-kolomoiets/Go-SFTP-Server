@@ -75,7 +75,7 @@ func TestManageWhileSharing(t *testing.T) {
 	gosftpdtest.Session(t, reachable(t, d), d.Port, d.KnownHosts, "partner", key)
 	waitFor(t, "partner to be connected", func() bool {
 		s, err := a.Poll()
-		return err == nil && slices.Contains(Names(s), "partner")
+		return err == nil && slices.Equal(Names(s), []string{"partner"}) && s[0].SessionID != ""
 	})
 	c, err = a.Disable(ctx, "partner")
 	reloaded("disable partner", c, err)

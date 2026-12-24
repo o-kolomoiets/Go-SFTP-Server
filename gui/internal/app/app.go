@@ -150,8 +150,22 @@ func (c Current) Port() int {
 // before. It refuses a state directory whose users.d/ holds people
 // without a configuration: a first share would keep their files, and
 // their grants would go to new folders that happen to have the names of
-// their old ones.
+// their old ones. When it cannot be read while sharing, gosftpd is to read
+// it once it is another one (Look), and so are the callers.
 func (a *App) Load(ctx context.Context) (Current, error) {
+	another := a.G.Layout.Changed()
+	cur, err := a.load(ctx)
+	if err != nil {
+		a.mu.Lock()
+		if a.srv != nil && a.refused == nil {
+			a.refused = another
+		}
+		a.mu.Unlock()
+	}
+	return cur, err
+}
+
+func (a *App) load(ctx context.Context) (Current, error) {
 	if !a.G.Layout.Exists() {
 		files, err := filepath.Glob(filepath.Join(a.G.Layout.UsersDir(), "*.toml"))
 		if err != nil {

@@ -299,6 +299,7 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			continue
 		}
 
+		before := status(w)
 		check()
 		asked, said := reloads(t, a), status(w)
 		anew := func(c string) { _, _ = sftp(t, w, "partner", key, "-"+c+"\n") }
@@ -327,7 +328,7 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			reached = slices.Contains(u.Reachable, "Docs")
 		}
 		now := stands(reached)
-		if now == "another" && (refused || waits) {
+		if now == "another" && (waits || refused && !strings.Contains(said, tells["another"])) {
 			now = "another, not shared yet"
 		}
 		isNew := now != last || now == "another"
@@ -341,8 +342,8 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			"The folder Docs is there again":            d.open(),
 			"You may open the folder Docs again":        d.open(),
 			"Docs is another folder now":                d.open(),
-			anotherDocs + " shared instead":             now == "another" || now == "open",
-			anotherDocs + " shared once the server":     waits && !refused,
+			anotherDocs + " shared instead":             served == strconv.Itoa(d.at),
+			anotherDocs + " shared once the server":     waits && (!refused || said == before),
 			"gosftpd refused to read its configuration": refused,
 		} {
 			if strings.Contains(said, text) && !may {
