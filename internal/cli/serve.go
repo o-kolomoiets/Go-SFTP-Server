@@ -748,7 +748,8 @@ func runServe(ctx context.Context, flags *pflag.FlagSet, o serveOptions, getenv 
 	}()
 	background.Go(func() { watchHostCerts(serveCtx, r.currentHostCerts, r.reloaded, log, metrics, time.Minute) })
 	background.Go(func() { r.reloadLoop(serveCtx, hup) })
-	background.Go(func() { recoverAudit(serveCtx, al, auditProbeInterval, log, metrics) })
+	probe := auditProbeInterval // which a test sets; a stop may not wait for the goroutine
+	background.Go(func() { recoverAudit(serveCtx, al, probe, log, metrics) })
 	if admin != nil {
 		admin.start() // before the SSH listeners accept; stopped last
 		defer admin.stop(ctx)
