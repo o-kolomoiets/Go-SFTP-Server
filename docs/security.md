@@ -17,7 +17,7 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
   reveals nothing), and an unknown user takes as long to refuse as a wrong
   password or a certificate of a known user (its CA signature is verified
   either way). Only the audit log says more
-  ([`auth.failure`](audit-log.md#events)): the name tried, and a `reason`
+  ([`auth.failure`](audit-log.md#refused-logins)): the name tried, and a `reason`
   when the key or the password was right but the login was refused, as for a
   disabled account.
   Identity flows only through the SSH library's permissions, never through

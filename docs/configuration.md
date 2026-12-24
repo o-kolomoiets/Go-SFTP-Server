@@ -165,6 +165,22 @@ A connection keeps the user name of its first authentication request, as
 sshd does: a client cannot try one user's password and then log in as
 another user.
 
+### Password logins
+
+Passwords are for senders that cannot use keys. They take two steps: the login
+method, which is off by default, and a password for the user, here from
+`$PASSWORD`:
+
+```sh
+gosftpd init --password-logins --dir inbox=../inbox --user alice --authorized-keys ~/.ssh/id_ed25519.pub
+printf '%s\n' "$PASSWORD" | gosftpd user add scanner --password-stdin --access inbox=upload --write
+```
+
+If you have a configuration already, put `methods = ["publickey", "password"]`
+under its `[auth]` instead of the first command. `gosftpd user set scanner
+--password-stdin` sets a new password, or the first one for a user with a key.
+gosftpd keeps only the argon2id hash. A reload applies all of this.
+
 ### `[auth.ban]`
 
 A source, an IPv4 address or an IPv6 /64, that has `after_failures` failures
@@ -1274,7 +1290,7 @@ examples of atmoz's README, the flags and what differs from atmoz are in
 | `gosftpd config validate [--check-fs]` | Checks the configuration and lists the problems of one stage at a time: unknown keys, then values, then paths, keys and permissions, which `--check-fs` checks. Run it as the user that runs gosftpd: root is refused the host keys, which belong to that user. With `--check-fs`, on Linux it prints the warnings serve gives when it applies Landlock (files that need a restart once replaced by rename, an audit log that cannot be rotated by rename). |
 | `gosftpd config show [--json]` | Prints the effective configuration, with the password hashes and the full webhook URLs, which may hold a token: do not post it. With `--json` it prints part of it as one JSON object instead; see [`config show --json`](#config-show---json). |
 | `gosftpd config example [--full]` | Prints an example. |
-| `gosftpd user add NAME --key FILE\|KEY --access MOUNT=PERMISSIONS…` | Prints a `[users.NAME]` block to append. `--password-hash` adds a password, or `--password-stdin` reads it from the first line of standard input and stores its argon2id hash (neither the password nor its hash is then an argument). `--expires` adds an expiry (`720h` or a date). `--principal` sets `principals`, `--allow-from` (repeatable) sets `allow_from`. With `--write` it checks the configuration with the new user, writes `users.d/NAME.toml` (the directory of an `include` pattern; mode and group like the configuration file) and prints the connection details for the user: host, port, host key fingerprint, `sftp` command (`--host` sets the host name), and the `ssh-keygen` command to sign a certificate when CAs are trusted. A user that could not log in (disabled, expired, no key, password or certificate principal that `auth.methods` allows) is refused unless `--force`; with trusted CAs, a user needs no key. |
+| `gosftpd user add NAME --key FILE\|KEY --access MOUNT=PERMISSIONS…` | Prints a `[users.NAME]` block to append. `--password-hash` adds a password, or `--password-stdin` reads it from the first line of standard input and stores its argon2id hash (neither the password nor its hash is then an argument). `--expires` adds an expiry: a duration from now (`720h`) or a date, which means the start of that day in this machine's time zone. `--principal` sets `principals`, `--allow-from` (repeatable) sets `allow_from`. With `--write` it checks the configuration with the new user, writes `users.d/NAME.toml` (the directory of an `include` pattern; mode and group like the configuration file) and prints the connection details for the user: host, port, host key fingerprint, `sftp` command (`--host` sets the host name), and the `ssh-keygen` command to sign a certificate when CAs are trusted. A user that could not log in (disabled, expired, no key, password or certificate principal that `auth.methods` allows) is refused unless `--force`; with trusted CAs, a user needs no key. |
 | `gosftpd user set NAME --access MOUNT=PERMISSIONS…\|--no-access\|--password-stdin` | Changes a user defined in an included file, keeping the rest of the file and its comments. `--access` replaces the user's whole access, `--no-access` leaves none (the user can log in but sees nothing), and `--password-stdin` sets the password from the first line of standard input, hashed as `hash-password` does. It checks the configuration with the change and writes through a temporary file and a rename. Unless `--force`, it refuses a change after which the user could not log in: no key, password or certificate principal that `auth.methods` allows. A password that `auth.methods` leaves out is written, with a warning, for a user who can log in another way; a change of access alone is written, with the warnings, for a user who could not log in before. The main configuration file is never rewritten. A reload applies the change; open connections keep the access they had. |
 | `gosftpd user disable\|enable\|remove NAME` | Changes a user defined in an included file, keeping the rest of the file and its comments; `remove` deletes a file left without users. The main configuration file is never rewritten. A reload applies the change. |
 | `gosftpd user hash-password [--stdin]` | Asks for a password twice (or reads one line with `--stdin`) and prints its argon2id hash. |

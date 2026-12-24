@@ -12,6 +12,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    restart: always
+    stop_signal: SIGTERM   # named, so that a reload does not end the restarts
     stop_grace_period: 40s
     # init: true   # with exec hooks (docs/hooks.md)
 # The Quickstart's named volumes, used only when the service mounts them.

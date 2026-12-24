@@ -241,6 +241,10 @@ audit log in `/var/log/gosftpd` (mode 0750). systemd creates the state
 directory at start; tmpfiles creates the other two. The rest of the file
 system is read-only for gosftpd.
 
+**Nothing rotates the audit log yet**, so it grows until the disk is full.
+Save the block in [audit-log.md](audit-log.md#rotation) as
+`/etc/logrotate.d/gosftpd`.
+
 The `d /srv/sftp` line of the tmpfiles file gives an existing `/srv/sftp` to
 the user gosftpd. If an OpenSSH chroot lives there (it must belong to
 root), choose [another data path](#another-data-path) before you install.
@@ -428,6 +432,7 @@ sudo install -o gosftpd -g gosftpd -m 0600 ~/.config/gosftpd/ssh_host_ed25519_ke
 sudo install -d -o gosftpd -g gosftpd -m 0750 /srv/sftp/inbox
 sudo cp -R share/. /srv/sftp/inbox/ && sudo chown -R gosftpd:gosftpd /srv/sftp/inbox
 # Every user again, now for the mount inbox:
+sudo gosftpd user add alice --key ~/.ssh/id_ed25519.pub --access inbox=full --write --config /etc/gosftpd/config.toml
 sudo gosftpd user add partner --key partner.pub --access inbox=upload --write --config /etc/gosftpd/config.toml
 sudo systemctl start gosftpd
 ```
@@ -641,7 +646,8 @@ Two variants:
   `chmod 0600 gosftpd/config.toml` instead. The directories and the
   uploads then belong to you.
 
-[Compose](#compose) takes over from either.
+[Compose](#compose) takes over from either. After a crash or a reboot the
+container stays down unless it has a [restart policy](#restart-policy).
 
 To add a user, let the image print the lines for the configuration. Then
 check the file as the server will read it, and reload. `partner.pub` is the
@@ -715,6 +721,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    restart: always
+    stop_signal: SIGTERM   # named, so that a reload does not end the restarts
     stop_grace_period: 40s
     # init: true   # with exec hooks (docs/hooks.md)
 # The Quickstart's named volumes, used only when the service mounts them.
@@ -725,6 +733,17 @@ EOF
 [ ${#DIGEST} = 64 ] && docker compose config --quiet && docker rm -f gosftpd && docker compose up -d --wait
 ```
 <!-- /ci -->
+
+### Restart policy
+
+Docker starts a container again after a crash or a reboot only if it was told
+to. `compose.yaml` does that; add `--restart always --stop-signal SIGTERM` to
+`docker run -d` for the same.
+
+The usual `--restart unless-stopped` does not go together with reloads: Docker
+takes every `docker kill`, also the `-s HUP` of a reload, for a stop by hand,
+and leaves the container down from then on. `always` starts it again after a
+reboot, but after a crash only when the stop signal is named.
 
 ## Verify a release
 

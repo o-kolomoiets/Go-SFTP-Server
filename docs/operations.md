@@ -1,15 +1,18 @@
 # Operations
 
-Everyday tasks for a gosftpd service: reload, stop and restart, rotate the
-logs, back up and restore, upgrade; what to do about a disk mounted on a mount
-directory, a disk that does not answer and an internal error; and how to set
-the memory the garbage collector may use. The commands assume the layout of
-the packages and of the archive install ([install.md](install.md)): the unit
-`gosftpd.service`, the configuration in `/etc/gosftpd`, the host keys in
-`/var/lib/gosftpd`, the audit log in `/var/log/gosftpd` and the data in
-`/srv/sftp`. Under another supervisor, `kill -HUP` and `kill -TERM` to the
-gosftpd process do what `systemctl reload` and `systemctl stop` do; in Docker,
-`docker kill -s HUP` and `docker stop`.
+Everyday tasks for a gosftpd service: reload, stop and restart, find out why
+somebody cannot log in, change the host key, rotate the logs, back up and
+restore, upgrade; what to do about a disk mounted on a mount directory, a disk
+that does not answer and an internal error; and how to set the memory the
+garbage collector may use. Two more are on other pages: [adding and changing
+users](install.md#add-users), and [who uploaded what](audit-log.md#read-it).
+
+The commands assume the layout of the packages and of the archive install
+([install.md](install.md)): the unit `gosftpd.service`, the configuration in
+`/etc/gosftpd`, the host keys in `/var/lib/gosftpd`, the audit log in
+`/var/log/gosftpd` and the data in `/srv/sftp`. Under another supervisor, `kill
+-HUP` and `kill -TERM` to the gosftpd process do what `systemctl reload` and
+`systemctl stop` do; in Docker, `docker kill -s HUP` and `docker stop`.
 
 ## Reload
 
@@ -112,6 +115,11 @@ running configuration stays`, next to the audit event `server.reload`
 with `serve --ephemeral` a SIGHUP is logged ("SIGHUP ignored") and changes
 nothing. Atmoz mode reads its users, keys and directories once, at start,
 so a change takes a restart (`docker restart`).
+
+Docker takes the signal of a reload for a stop by hand, and may then leave the
+container down after a crash or a reboot, even with a restart policy.
+`--restart always --stop-signal SIGTERM` prevents that
+([install.md](install.md#restart-policy)).
 
 ## Stop, restart and interrupted uploads
 
@@ -237,6 +245,45 @@ the client uploads the whole file again.
 After a crash or a failure, systemd restarts gosftpd, but not after exit
 status 2, a configuration or file system error
 ([install.md](install.md#stop-and-restart)).
+
+## Somebody cannot log in
+
+The audit log says who tried, from where, and often why not:
+
+```sh
+sudo grep -E '"event":"(auth.failure|auth.ban|conn.reject)"' /var/log/gosftpd/audit.jsonl | tail
+```
+
+- **`auth.failure` with a `reason`:** the key or the password is right, but
+  the user is `disabled` or `expired`, for example, or may not log in from
+  that `address`. [audit-log.md](audit-log.md#refused-logins) has the others.
+- **`auth.failure` without one:** the name, the key or the password is wrong.
+- **`auth.ban`, then `conn.reject` with the reason `banned`:** the address is
+  locked out. After 10 failed logins within 10 minutes gosftpd refuses it for
+  30 minutes ([`[auth.ban]`](configuration.md#authban)); the client says only
+  `Connection closed` or `Connection reset`.
+- **Nothing:** the connection did not get as far as a login. Usually the
+  address, the port or a firewall is wrong; an old client may have no
+  algorithm in common with gosftpd, which the operational log shows with
+  `log.level = "debug"`.
+
+A ban ends by itself. To let the address in sooner, add it to those that are
+never banned, and [reload](#reload):
+
+```toml
+[auth.ban]
+exempt = ["127.0.0.0/8", "::1/128", "192.0.2.2"]   # the first two are the default
+```
+
+Take it out again when the 30 minutes are over: before that, the ban would be
+back. A restart lifts every ban.
+
+## Change the host key
+
+`gosftpd hostkey rotate` does it in steps, so that OpenSSH clients learn the
+new key before the old one goes and nobody sees a warning.
+[Rotation](configuration.md#rotation) has the steps, what other clients do,
+and what is different when somebody else may have the old key.
 
 ## Log rotation
 
@@ -652,7 +699,8 @@ otherwise.
 
 An error that no program can recover from, such as running out of memory,
 ends gosftpd. The packaged unit starts it again after two seconds, and Docker
-does with a restart policy. A unit of your own needs
+does with the right [restart policy](install.md#restart-policy). A unit of
+your own needs
 `Environment=GOTRACEBACK=crash` and `LimitCORE=1` for that: without the first
 a crash exits with 2, like a wrong configuration, after which
 `RestartPreventExitStatus=2` keeps gosftpd stopped; the second prevents a core

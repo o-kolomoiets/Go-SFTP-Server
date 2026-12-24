@@ -119,7 +119,9 @@ them:
 - **From outside your network** the partner gets through only when your
   firewall lets TCP port 2022 in and your router forwards it to this machine.
 
-`--expires 720h` ends the account after 30 days; a date works too.
+`--expires 720h` ends the account after 30 days. A date works too, and means
+the start of that day: for access through 31 January, write
+`--expires 2027-02-01`.
 
 In the second terminal, from the directory that holds `partner`, try both:
 
@@ -184,7 +186,7 @@ identification has changed, another gosftpd, such as the one above, had this
 port before: `ssh-keygen -R '[localhost]:2022'` forgets its key.
 
 Add a partner with the image itself, which prints the lines for the
-configuration, and reload:
+configuration, and reload. `partner.pub` is the public key they sent you:
 
 ```sh
 docker run --rm "ghcr.io/o-kolomoiets/gosftpd:v$V" user add partner --key "$(cat partner.pub)" --access data=upload |
@@ -198,7 +200,8 @@ The uploads land in `data/` and the host key in `state/`, so a new container
 keeps both. The container runs as uid 65532, which owns the uploads and may
 read `gosftpd/config.toml`: you need `sudo` to change either.
 [install.md](install.md#docker) explains each line, a variant with your own
-uid that needs no `sudo`, Compose, reloads and upgrades.
+uid that needs no `sudo`, how the container comes back after a reboot, Compose,
+reloads and upgrades.
 
 ## Running it as a service
 
