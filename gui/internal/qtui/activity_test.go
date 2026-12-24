@@ -77,12 +77,39 @@ func TestSizeAndWhen(t *testing.T) {
 	}
 }
 
+// A long text does not push the file out of sight, in a window of the size
+// it opens with.
+func TestActivityColumns(t *testing.T) {
+	w, _, _ := newWindow(t, Options{})
+	en := app.Entry{
+		Time: time.Now(), User: "anna.smith", Folder: "From clients", File: "/From clients/report.pdf",
+		What: "Refused to upload: they can add to the end of their own unfinished uploads only",
+	}
+	mainthread.Wait(func() {
+		w.poll.Stop()
+		w.snap = app.Snapshot{Entries: []app.Entry{en}}
+		w.showActivity(true)
+	})
+	width := 0
+	waitFor(t, "the table", func() bool { width = w.actTable.Viewport().Width(); return w.actTable.IsVisible() && width > 500 })
+	mainthread.Wait(func() {
+		last := len(activityColumns) - 1
+		if x := w.actTable.ColumnViewportPosition(last); x+100 > width {
+			t.Errorf("the files begin at %d of %d", x, width)
+		}
+		if got := w.actTable.Item(0, 2).ToolTip(); got != plainToolTip(en.What) {
+			t.Errorf("the tooltip of the text that was cut: %q", got)
+		}
+	})
+}
+
 // Uploads appear in the activity, the filter narrows them, and Clear
 // activity hides them.
 func TestActivityView(t *testing.T) {
 	w, a, share := newWindow(t, Options{})
 	key, pub := gosftpdtest.KeyPair(t)
 	port := gosftpdtest.FreePort(t)
+	add(t, w, share)
 	mainthread.Wait(func() {
 		a.PrefsPath = filepath.Join(t.TempDir(), "gosftpd-gui.conf")
 		if w.actFilter.AccessibleName() == "" || w.actTable.AccessibleName() == "" || w.actTable.TabKeyNavigation() {
@@ -91,7 +118,6 @@ func TestActivityView(t *testing.T) {
 		if !w.actNote.IsVisible() || w.actTable.IsVisible() || w.actState.Text() != "Not sharing." {
 			t.Errorf("before the first share: state %q", w.actState.Text())
 		}
-		w.AddFolder(share)
 		w.name.SetText("partner")
 		w.useKey.SetChecked(true)
 		w.key.SetText(pub)

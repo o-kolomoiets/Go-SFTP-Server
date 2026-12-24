@@ -243,12 +243,12 @@ server grows by a few kilobytes.
     folder X was moved or deleted"). Today an empty folder would be
     created again at the old path.
   - `--allow-missing`: with `--no-create`, a folder that cannot be used
-    now gives a warning, as on a reload, and not an error. Without it,
-    one folder on a disk that is not connected keeps the GUI from writing
-    any other change, also one that takes a folder from someone. The
-    first version kept such changes in the window until the folder was
-    found; a review showed a folder reported as removed that people still
-    used.
+    now, as one that is missing or that its user may not open, gives a
+    warning, as on a reload, and not an error. Without it, one folder on a
+    disk that is not connected keeps the GUI from writing any other change,
+    also one that takes a folder from someone. The first version kept such
+    changes in the window until the folder was found; a review showed a
+    folder reported as removed that people still used.
   - With `--force`, `init` checks the new file together with its
     includes, as `config validate --check-fs` does, and refuses to write
     an invalid one. It loads or generates the host key, then replaces
@@ -364,10 +364,28 @@ Otherwise the environment could:
     for the folders every 10 s, off its own thread, and marks those that
     are gone. A folder whose path ends in `{user}` is there when the
     directory above it is.
+  - A folder that the person has no permission to open holds up a start as
+    well. In v0.6.0-rc.3 the window took any folder, the start failed with
+    gosftpd's own words, and `config validate --check-fs` found nothing
+    wrong: a newcomer who added somebody else's folder could no longer
+    share at all. Now the check opens every directory, as a start does. The
+    window asks the system before it adds a folder (access(2), which opens
+    nothing and so brings up no question of macOS), and refuses one that
+    the person may not open; one that they may not write to becomes
+    read-only. A folder that is closed to them later is marked, and what to
+    do about it said, as for one that is gone. Only `EACCES` counts: macOS
+    answers `EPERM` for Documents and the like until the person allows
+    them, which it asks once gosftpd opens them.
+  - What gosftpd refuses by its rules the window refuses before it asks
+    gosftpd, in words that name the folder and not the mount: one inside
+    another or around it, and one that holds the app's own state directory.
   - gosftpd keeps a folder's directory open, and so would share it on after
     it was moved, deleted or replaced by another one at the same path. The
     window compares the directory it finds with the one gosftpd opened, and
-    has it reload when they differ, also when a folder is back. Not when the
+    has it reload when they differ, also when a folder is back. It says that
+    another one took the place, which may hold files that nobody meant to
+    share; while it does not share, it compares with what it found before.
+    Not when the
     folder's disk does not answer: then a reload changes nothing, and
     gosftpd makes one by itself when it does.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
@@ -420,8 +438,9 @@ Otherwise the environment could:
     connected, and says that their transfers may be cut. Pressed again
     while gosftpd drains, it sends the second SIGTERM.
   - Before it stops gosftpd the GUI checks what a start would refuse: the
-    version, that every folder is there, and `config validate --check-fs`.
-    When one fails, gosftpd is not stopped, and shares as before.
+    version, that every folder is there and can be opened, and
+    `config validate --check-fs`. When one fails, gosftpd is not stopped,
+    and shares as before.
   - After an error it does not restart by itself, so that the error stays
     on the screen, until the next change or Restart now.
   - M5b-04's "never by a restart that drops uploads" becomes: never

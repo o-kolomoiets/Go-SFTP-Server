@@ -110,7 +110,7 @@ func TestFormCheck(t *testing.T) {
 	folders := []supervisor.Folder{{Name: "Inbox", Path: "/srv/inbox"}}
 	nobody := Current{}
 	someone := Current{Configured: true, People: []supervisor.Person{{Name: "alice"}}}
-	const key = "ssh-ed25519 AAAA"
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB5c4KVv9tJouc2wDHtXSkI5C/pTUjQ0U5HIEIX2y/Sk"
 	for _, tc := range []struct {
 		name  string
 		form  Form

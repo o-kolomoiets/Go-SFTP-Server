@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -304,7 +305,7 @@ func TestInitErrors(t *testing.T) {
 		}, "Error: --audit-output: mkdir "},
 		{"no-create with a missing directory", func(dir, keys string) []string {
 			return []string{"--authorized-keys", keys, "--no-create", "--dir", "data=" + filepath.Join(dir, "data")}
-		}, "does not exist (with --no-create each directory must exist"},
+		}, "does not exist (with --no-create gosftpd must find each directory"},
 		{"allow-missing without no-create", func(dir, keys string) []string {
 			return []string{"--authorized-keys", keys, "--allow-missing", "--dir", "data=" + filepath.Join(dir, "data")}
 		}, "Error: --allow-missing needs --no-create"},
@@ -600,6 +601,35 @@ func TestInitNoCreateUserMount(t *testing.T) {
 	code, stdout, stderr := execute(t, "init", "--out", filepath.Join(dir, "other.toml"), "--state-dir", filepath.Join(dir, "state"), "--no-user", "--no-create", "--dir", "home="+filepath.Join(dir, "missing", "{user}"))
 	if code != exitUsage || !strings.Contains(stderr, filepath.Join(dir, "missing")+" does not exist") {
 		t.Errorf("exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// TestClosedDirectory: a directory that gosftpd may not open is a problem
+// for init and for config validate --check-fs, not only for serve.
+func TestClosedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that this user may not open")
+	}
+	dir, _ := initSetup(t)
+	out, closed := filepath.Join(dir, "state", "config.toml"), filepath.Join(dir, "closed")
+	if err := errors.Join(os.Mkdir(filepath.Dir(out), 0o700), os.Mkdir(closed, 0)); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"init", "--out", out, "--state-dir", filepath.Dir(out), "--no-user", "--no-create",
+		"--dir", "inbox=" + filepath.Join(dir, "inbox"), "--dir", "closed=" + closed,
+	}
+	problem := "open " + closed + ": permission denied"
+	if code, _, stderr := execute(t, args...); code != exitUsage || !strings.Contains(stderr, problem) {
+		t.Errorf("init: exit %d\n%s", code, stderr)
+	}
+	if code, _, stderr := execute(t, append(args, "--allow-missing")...); code != 0 || !strings.Contains(stderr, "warning: mount closed: "+problem+"; gosftpd does not start until this is fixed\n") {
+		t.Errorf("init --allow-missing: exit %d\n%s", code, stderr)
+	}
+	for _, cmd := range [][]string{{"config", "validate", "--check-fs"}, {"serve"}} {
+		if code, _, stderr := execute(t, append(cmd, "--config", out)...); code != exitUsage || !strings.Contains(stderr, "mounts.closed.path: "+problem) {
+			t.Errorf("%s: exit %d\n%s", strings.Join(cmd, " "), code, stderr)
+		}
 	}
 }
 

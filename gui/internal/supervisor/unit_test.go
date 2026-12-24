@@ -3,6 +3,8 @@
 package supervisor
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,17 +183,45 @@ func TestFolderDir(t *testing.T) {
 	}
 }
 
+// keyBlob is a public key as an authorized_keys line has it after its type:
+// the fields, each with its length before it, in base64.
+func keyBlob(fields ...string) string {
+	var b []byte
+	for _, f := range fields {
+		b = append(binary.BigEndian.AppendUint32(b, uint32(len(f))), f...)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
 func TestCheckKey(t *testing.T) {
+	ed := keyBlob("ssh-ed25519", strings.Repeat("k", 32))
 	for _, k := range []string{
-		"ssh-ed25519 AAAA",
-		"ssh-ed25519\tAAAA\tbob",
-		"ssh-rsa AAAAB3Nza bob@laptop",
-		"ecdsa-sha2-nistp256 AAAA bob",
-		"sk-ssh-ed25519@openssh.com AAAA",
-		`restrict,from="192.0.2.0/24" ssh-ed25519 AAAA bob`,
+		"ssh-ed25519 " + ed,
+		"ssh-ed25519\t" + ed + "\tbob",
+		"ssh-rsa " + keyBlob("ssh-rsa", "\x01\x00\x01", strings.Repeat("n", 385)) + " bob@laptop",
+		"ecdsa-sha2-nistp256 " + keyBlob("ecdsa-sha2-nistp256", "nistp256", strings.Repeat("q", 65)) + " bob",
+		"sk-ssh-ed25519@openssh.com " + keyBlob("sk-ssh-ed25519@openssh.com", strings.Repeat("k", 32), "ssh:"),
+		"ssh-ed25519-cert-v01@openssh.com " + keyBlob("ssh-ed25519-cert-v01@openssh.com") + "AAAAAAAAAAA=",
+		`restrict,from="192.0.2.0/24" ssh-ed25519 ` + ed + " bob",
+		`command="run ssh-add now" ssh-ed25519 ` + ed + " ssh-key of bob",
 	} {
 		if err := CheckKey(k); err != nil {
 			t.Errorf("CheckKey(%q) = %v", k, err)
+		}
+	}
+	// A line copied only in part, or broken by a mail program.
+	for _, k := range []string{
+		"ssh-ed25519",
+		"ssh-ed25519 " + ed[:len(ed)-1],
+		"ssh-ed25519 " + ed[:len(ed)-4],
+		"ssh-ed25519 " + ed[:20] + " " + ed[20:],
+		"ssh-ed25519 " + ed[4:] + " bob",
+		"ssh-ed25519 bob@laptop",
+		"ssh-rsa " + ed,
+		"ssh-ed25519 " + keyBlob("ssh-ed25519"),
+	} {
+		if err := CheckKey(k); err == nil || !strings.HasPrefix(err.Error(), "a part of the public key is missing: ") || strings.Contains(err.Error(), ed[4:20]) {
+			t.Errorf("CheckKey(%q) = %v, want that a part is missing, and nothing of the key", k, err)
 		}
 	}
 	const secret = "c2VjcmV0"
@@ -202,7 +232,7 @@ func TestCheckKey(t *testing.T) {
 		{"b3BlbnNzaC1rZXktdjEAAAAA" + secret, "private key"},
 		{"PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\n" + secret, "private key"},
 		{"---- BEGIN SSH2 PUBLIC KEY ----\n" + secret, "another format"},
-		{"ssh-ed25519 AAAA\nssh-ed25519 " + secret, "line break"},
+		{"ssh-ed25519 " + ed + "\nssh-ed25519 " + secret, "line break"},
 		{secret, "not a public key"},
 		{"/home/bob/.ssh/" + secret + ".pub", "not a public key"},
 	} {

@@ -53,10 +53,11 @@ of your own, or a script that runs `gosftpd init --force`.
   added to `config.toml` by hand; it never writes over a change made in the
   files meanwhile. A shared folder that is moved, or whose disk is gone, is
   marked, and no longer shared, while the others stay so; **Find…** shares it
-  from its new place, with the same people. Closing the window stops sharing,
-  after asking when someone is connected, as **Stop sharing** does.
-  `gosftpd-gui --start-sharing` starts sharing at launch. The app refuses to
-  run as root.
+  from its new place, with the same people. A folder that cannot be shared,
+  such as one that you have no permission to open, is refused when you choose
+  it, with the reason. Closing the window stops sharing, after asking when
+  someone is connected, as **Stop sharing** does. `gosftpd-gui
+  --start-sharing` starts sharing at launch. The app refuses to run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
   later, an rpm for Fedora 44 and later, an rpm for EL 9 with EPEL, and an
   Arch package, which use the system's Qt 6; and for macOS 14.4 or later on
@@ -86,10 +87,10 @@ of your own, or a script that runs `gosftpd init --force`.
   - `gosftpd init` takes `--state-dir`, `--listen` (repeatable),
     `--on-conflict`, `--audit-output` (it creates the file's directory, mode
     0700), `--read-only MOUNT`, `--password-logins`, `--no-user` (add no
-    user), `--no-create` (a missing folder is an error, and is not created),
-    `--allow-missing` (with it, only a warning when the file is written) and
-    `--disconnect-removed-users` (a reload closes the connections of users
-    it removes or disables).
+    user), `--no-create` (a folder that is missing or cannot be opened is an
+    error, and none is created), `--allow-missing` (with it, only a warning
+    when the file is written) and `--disconnect-removed-users` (a reload
+    closes the connections of users it removes or disables).
   - `gosftpd user set NAME --access MOUNT=PERMISSIONS… | --no-access`
     replaces a user's access in its included file, keeping comments, after
     checking the configuration. `user add` and `user set` take
@@ -223,6 +224,10 @@ of your own, or a script that runs `gosftpd init --force`.
 - SIGTERM and SIGHUP could be held up, for as long as a disk took to answer
   one of gosftpd's calls: with uploads on a slow disk, about one signal in
   seven.
+- `gosftpd config validate --check-fs` said that a configuration is OK when
+  the directory of a mount was there, but closed to the user that runs
+  gosftpd: the next start then failed (`open /srv/x: permission denied`). It
+  now opens each one, as a start does.
 - `gosftpd_mounts_unavailable` did not count a mount that a reload had to
   leave out because its directory, though it passed the checks, could not be
   opened.

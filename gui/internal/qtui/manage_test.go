@@ -81,7 +81,7 @@ func TestManageWhileSharing(t *testing.T) {
 			t.Error("bob goes after No")
 		}
 		w.removePerson(person(w, "bob").p)
-		if len(asked) != 2 || asked[0] != "Remove bob? bob may no longer log in, and their connections end. To let them in again, add them again." {
+		if len(asked) != 2 || asked[0] != "Remove bob? bob may no longer log in. To let them in again, add them again." {
 			t.Errorf("asked %q", asked)
 		}
 	})
@@ -107,6 +107,11 @@ func TestManageWhileSharing(t *testing.T) {
 		w.toggle(person(w, "partner").p)
 		if asked != "Disable partner?" || w.busy {
 			t.Errorf("Disable with partner connected asked %q", asked)
+		}
+		w.confirm = func(question, text string) bool { asked = question + " " + text; return false }
+		w.removePerson(person(w, "partner").p)
+		if asked != "Remove partner? partner may no longer log in. partner is connected. Their connection ends at once, and a transfer under way is cut off. To let them in again, add them again." || w.busy {
+			t.Errorf("Remove with partner connected asked %q", asked)
 		}
 		w.confirm = func(string, string) bool { return true }
 		w.toggle(person(w, "partner").p)
@@ -134,7 +139,7 @@ func TestKeptAccess(t *testing.T) {
 		settled(t, w, "partner's access", sharing)
 	}
 	access("full")
-	if s := status(w); s != "Changed what partner may do. partner is connected: they have it once they connect again." || on(w.restartNow.IsVisible) {
+	if s := status(w); s != "Changed what partner may do. partner has it once they connect again." || on(w.restartNow.IsVisible) {
 		t.Errorf("status after more access: %q, Restart now visible %v", s, on(w.restartNow.IsVisible))
 	}
 	access("read") // less than "upload", with which they connected
@@ -239,9 +244,8 @@ func TestNewPersonAccess(t *testing.T) {
 		w.useKey.SetChecked(true)
 		w.key.SetText(pub)
 	}
+	add(t, w, inbox, docs)
 	mainthread.Wait(func() {
-		w.AddFolder(inbox)
-		w.AddFolder(docs)
 		w.port.SetValue(port)
 		fill("amy")
 		answer(nil, false)
@@ -381,7 +385,7 @@ func TestGenerated(t *testing.T) {
 			t.Errorf("the dialog shows %q for %q", g.field.Text(), p)
 		}
 		g.copy.Click()
-		if !g.dlg.IsVisible() || qt.QGuiApplication_Clipboard().Text() != p || !strings.HasPrefix(g.note.Text(), "Copied. Paste it into the message to amy before you copy anything else") {
+		if !g.dlg.IsVisible() || qt.QGuiApplication_Clipboard().Text() != p || !strings.HasPrefix(g.note.Text(), "Copied. Paste it into a message to amy of its own, not into the one with the connection details, before you copy anything else") {
 			t.Errorf("after Copy password: visible %v, copied %q, %q", g.dlg.IsVisible(), qt.QGuiApplication_Clipboard().Text(), g.note.Text())
 		}
 		qt.QCoreApplication_ProcessEvents() // the dialog grows with the note

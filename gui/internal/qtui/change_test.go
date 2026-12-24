@@ -101,7 +101,7 @@ func TestWaits(t *testing.T) {
 			"amy and bob are connected now: Restart now gives their transfers up to 30 s."},
 		{waits{pending: path, held: true}, "The server has to start again to share the folder Docs. Press Restart now to have it do so."},
 		{waits{pending: upload, missing: []string{"In"}}, "The server has to start again to share the folders In and Docs, let people upload to My files and use the new metrics.listen. " +
-			"It cannot while the folder In is missing: find or remove what is missing first."},
+			"It cannot without the folder In: find or remove it first."},
 		{waits{keep: []string{"amy"}, who: []string{"amy"}}, "amy keeps the access they had until they disconnect. Restart now ends their connections."},
 		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect. Stop sharing ends their connections."},
 	} {
@@ -137,22 +137,25 @@ func TestSettingsByHand(t *testing.T) {
 			t.Errorf("the window does not name the setting: %q", more)
 		}
 		w.confirm = func(_, text string) bool { asked = append(asked, text); return answer }
-		bob := func(name, password string) {
-			w.name.SetText(name)
-			w.usePassword.SetChecked(true)
-			w.password.SetText(password)
-		}
-		for what, change := range map[string]func(){
-			"Add folder…":                     func() { w.AddFolder(docs) },
-			"on_conflict":                     func() { w.onConflict.SetCurrentIndex(1); w.setOnConflict(1) },
-			"Read only":                       func() { w.folders[0].access.SetCurrentIndex(accessRead); w.folderAccessChanged(w.folders[0]) },
-			"Password…":                       func() { w.applyPassword(person(w, "partner").p, "correct horse", false) },
-			"Add person":                      func() { bob("bob", "correct horse"); w.addPersonB.Click(); bob("", "") },
-			"Start sharing with a new person": func() { bob("bob", "correct horse"); w.start.Click(); bob("", "") },
-			"Start sharing on another port":   func() { w.port.SetValue(port + 1); w.start.Click() },
-		} {
-			asked = nil
-			change()
+	})
+	bob := func(name, password string) {
+		w.name.SetText(name)
+		w.usePassword.SetChecked(true)
+		w.password.SetText(password)
+	}
+	for what, change := range map[string]func(){
+		"Add folder…":                     func() { w.AddFolder(docs) },
+		"on_conflict":                     func() { w.onConflict.SetCurrentIndex(1); w.setOnConflict(1) },
+		"Read only":                       func() { w.folders[0].access.SetCurrentIndex(accessRead); w.folderAccessChanged(w.folders[0]) },
+		"Password…":                       func() { w.applyPassword(person(w, "partner").p, "correct horse", false) },
+		"Add person":                      func() { bob("bob", "correct horse"); w.addPersonB.Click(); bob("", "") },
+		"Start sharing with a new person": func() { bob("bob", "correct horse"); w.start.Click(); bob("", "") },
+		"Start sharing on another port":   func() { w.port.SetValue(port + 1); w.start.Click() },
+	} {
+		asked = nil
+		mainthread.Wait(change)
+		waitFor(t, what, func() bool { return !w.busy }) // Add folder… looks at the folder first
+		mainthread.Wait(func() {
 			if len(asked) != 1 || !strings.Contains(asked[0], "limits.max_connections") || w.busy || w.state != idle {
 				t.Errorf("%s: asked %q, busy %v, state %d", what, asked, w.busy, w.state)
 				return
@@ -163,7 +166,9 @@ func TestSettingsByHand(t *testing.T) {
 			if folderNames(w) != "Inbox" || w.onConflict.CurrentIndex() != 0 || w.folders[0].access.CurrentIndex() != accessUpload || w.port.Value() != port {
 				t.Errorf("%s: after No the window shows folders %s, on_conflict %d, access %d, port %d", what, folderNames(w), w.onConflict.CurrentIndex(), w.folders[0].access.CurrentIndex(), w.port.Value())
 			}
-		}
+		})
+	}
+	mainthread.Wait(func() {
 		asked = nil
 		w.start.Click() // changes nothing: no question
 	})
@@ -171,10 +176,8 @@ func TestSettingsByHand(t *testing.T) {
 	if len(asked) != 0 || config() != edited {
 		t.Errorf("a start that changes nothing asked %q, or changed the configuration", asked)
 	}
-	mainthread.Wait(func() {
-		answer = true
-		w.AddFolder(docs)
-	})
+	mainthread.Wait(func() { answer = true })
+	add(t, w, docs)
 	settled(t, w, "Docs to be shared", sharing)
 	if len(asked) != 1 || strings.Contains(config(), "max_connections = 50") || on(func() int { return len(w.cur.ByHand) }) != 0 || on(func() string { return folderNames(w) }) != "Docs,Inbox" {
 		t.Errorf("after Yes: asked %q\n%s", asked, config())
@@ -190,7 +193,7 @@ func TestChangedMeanwhile(t *testing.T) {
 	mkdirs(t, inbox, docs, pics)
 	w, a := shared(t, inbox)
 	byHand(t, a, func(s string) string { return s + "\n[mounts.Docs]\npath = '" + docs + "'\n" })
-	mainthread.Wait(func() { w.AddFolder(pics) })
+	add(t, w, pics)
 	settled(t, w, "the change to be refused", idle)
 	mainthread.Wait(func() {
 		s := w.status.Text()
@@ -200,8 +203,8 @@ func TestChangedMeanwhile(t *testing.T) {
 		if got := folderNames(w); got != "Docs,Inbox" {
 			t.Errorf("the window shows %s", got)
 		}
-		w.AddFolder(pics)
 	})
+	add(t, w, pics)
 	settled(t, w, "Pics to be shared", idle)
 	if got := on(func() string { return folderNames(w) }); got != "Docs,Inbox,Pics" {
 		t.Errorf("folders %s (status %q)", got, status(w))

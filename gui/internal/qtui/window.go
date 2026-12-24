@@ -74,6 +74,7 @@ type Window struct {
 	stop       *qt.QPushButton
 	stopNow    *qt.QPushButton
 	restartNow *qt.QPushButton
+	portNote   *qt.QLabel // why the port cannot be changed now
 
 	details *qt.QGroupBox
 	fields  map[string]*qt.QLineEdit
@@ -199,9 +200,6 @@ func New(a *app.App, opts Options) *Window {
 	frame := qt.NewQVBoxLayout2()
 	frame.AddWidget2(w.scroll.QWidget, 1)
 	frame.AddLayout(w.buildButtons().QLayout)
-	w.waiting = newLabel("")
-	w.waiting.SetVisible(false)
-	frame.AddWidget(w.waiting.QWidget)
 	w.status = newLabel("")
 	w.status.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 	frame.AddWidget(w.status.QWidget)
@@ -210,6 +208,10 @@ func New(a *app.App, opts Options) *Window {
 	w.more.SetAccessibleName("Details of the last message")
 	w.more.SetVisible(false)
 	frame.AddWidget(w.more.QWidget)
+	// Below what a change did: what of it does not apply yet.
+	w.waiting = newLabel("")
+	w.waiting.SetVisible(false)
+	frame.AddWidget(w.waiting.QWidget)
 	central := qt.NewQWidget2()
 	central.SetLayout(frame.QLayout)
 	w.win.SetCentralWidget(central)
@@ -225,7 +227,7 @@ func New(a *app.App, opts Options) *Window {
 func (w *Window) buildButtons() *qt.QHBoxLayout {
 	w.start = newButton("Start sharing", w.startSharing)
 	w.stop = newButton("Stop sharing", w.stopClicked)
-	w.stopNow = newButton("Stop now", func() { w.stopSharing(true) })
+	w.stopNow = newButton("Stop now", w.stopNowClicked)
 	w.stopNow.SetAccessibleDescription("Ends the connections still open")
 	w.restartNow = newButton("Restart now", w.restartClicked)
 	w.restartNow.SetAccessibleDescription("Starts the server again, to apply what waits for that")
@@ -329,7 +331,11 @@ func (w *Window) buildServer() *qt.QGroupBox {
 	w.port.SetValue(app.DefaultPort)
 	w.port.SetAccessibleName("Port")
 	w.port.SetMaximumWidth(120)
-	form.AddRow3("Port:", w.port.QWidget)
+	w.portNote = newLabel("")
+	port := qt.NewQHBoxLayout2()
+	port.AddWidget(w.port.QWidget)
+	port.AddWidget2(w.portNote.QWidget, 1)
+	form.AddRow4("Port:", port.QLayout)
 	w.onConflict = newComboBox()
 	for _, ch := range onConflictChoices {
 		w.onConflict.AddItem(ch.label)
@@ -373,7 +379,7 @@ func (w *Window) Show() {
 			case w.opts.StartSharing:
 				w.startSharing()
 			case len(cur.Missing) > 0:
-				w.setStatus(notFound(cur.Settings.Folders, cur.Missing))
+				w.setStatus(cannotShare(cur.Settings.Folders, cur.Missing, cur.Closed))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -566,8 +572,8 @@ func (w *Window) startSharing() {
 // first.
 func (w *Window) startFailed(err error, before, warnings string) {
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
-		w.setMissing(me.Names)
-		w.fail(cmp.Or(before, "Sharing did not start. ")+notFound(w.cur.Settings.Folders, me.Names), warnings)
+		w.setMissing(me.Names, me.Closed)
+		w.fail(cmp.Or(before, "Sharing did not start. ")+cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
@@ -615,6 +621,9 @@ func (w *Window) started(d supervisor.Details, user, msg string) {
 	if msg == "" {
 		msg = fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port)
 	}
+	if names := w.app.Replaced(); len(names) > 0 {
+		msg += " " + replaced(names, true)
+	}
 	w.setStatus(msg)
 	w.showMore(joinNonEmpty(w.note, strings.Join(w.app.LogTail(), "\n")))
 	w.note = ""
@@ -644,12 +653,22 @@ func (w *Window) stopClicked() {
 	}
 }
 
+// stopNowClicked is Stop now: with people connected it asks first and
+// names them, as Stop sharing does, unless that was pressed before it.
+func (w *Window) stopNowClicked() {
+	if w.state == sharing && len(w.who) > 0 && !w.confirm("Stop sharing now?", isAre(w.who)+" connected. Their connections end at once, and transfers under way are cut off.") {
+		return
+	}
+	w.stopSharing(true)
+}
+
 // stopSharing stops gosftpd: at once with now, else after the open
 // connections end, for up to 30 s.
 func (w *Window) stopSharing(now bool) {
 	switch {
 	case w.state == sharing:
 		w.setState(stopping)
+		w.showMore("") // an error before does not matter any more
 		w.app.Stop()
 		if now {
 			w.stopSharing(true)
@@ -670,6 +689,9 @@ func (w *Window) exited() {
 	}
 	err := w.app.Exited()
 	w.who, w.has, w.pending, w.held = nil, nil, nil, false
+	if w.state == sharing { // it exited by itself: else the text is of a change made meanwhile
+		w.showMore("")
+	}
 	w.setState(idle)
 	if err != nil {
 		// Also on stderr: a window closed to quit is gone before anyone
@@ -773,6 +795,12 @@ func (w *Window) enable() {
 	w.onConflict.SetEnabled(editable)
 	// The port changes when sharing starts.
 	w.port.SetEnabled(!w.busy && w.state == idle)
+	note := ""
+	if w.state == sharing || w.state == stopping || w.state == restarting {
+		note = "Stop sharing to change it."
+	}
+	w.portNote.SetText(note)
+	w.port.SetAccessibleDescription(note)
 	w.start.SetEnabled(!w.busy && w.state == idle)
 	w.stop.SetEnabled(w.state == sharing)
 	w.stopNow.SetEnabled(w.state == sharing || w.state == stopping)

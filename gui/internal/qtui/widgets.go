@@ -114,7 +114,7 @@ func (w *Window) newGenerated(who, p string) *generated {
 	g.field.SetMinimumWidth(g.field.FontMetrics().HorizontalAdvance(p) + 40)
 	g.copy = newButton("Copy password", func() {
 		qt.QGuiApplication_Clipboard().SetText(p)
-		g.note.SetText(fmt.Sprintf("Copied. Paste it into the message to %s before you copy anything else, and before you close this: "+
+		g.note.SetText(fmt.Sprintf("Copied. Paste it into a message to %s of its own, not into the one with the connection details, before you copy anything else and before you close this: "+
 			"it is shown only now. Other programs can read what you copy.", who))
 		announce(g.note.QObject)
 	})

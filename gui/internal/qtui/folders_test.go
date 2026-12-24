@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 
 	"github.com/o-kolomoiets/go-sftp-server/gui/internal/app"
@@ -77,7 +78,7 @@ func TestFolders(t *testing.T) {
 	mainthread.Wait(func() { w.start.Click() })
 	started(t, w)
 
-	mainthread.Wait(func() { w.AddFolder(other) })
+	add(t, w, other)
 	settled(t, w, "the other Inbox to be shared", sharing)
 	mainthread.Wait(func() {
 		if got := folderNames(w); got != "Inbox,Inbox 2" || w.waiting.IsVisible() || !a.Sharing() {
@@ -124,8 +125,8 @@ func TestFolderNameAsked(t *testing.T) {
 	w, _, inbox := newWindow(t, Options{})
 	dir := filepath.Join(filepath.Dir(inbox), "Übergabe 2026")
 	mkdirs(t, dir)
+	name, ok, asked := "", false, 0
 	mainthread.Wait(func() {
-		name, ok, asked := "", false, 0
 		w.askName = func(path, suggested string, taken []string) (string, bool) {
 			asked++
 			if path != dir || suggested != "Ubergabe 2026" || !slices.Equal(taken, []string{"Inbox"}) {
@@ -133,19 +134,24 @@ func TestFolderNameAsked(t *testing.T) {
 			}
 			return name, ok
 		}
-		w.AddFolder(inbox) // no question
-		w.AddFolder(dir)
+	})
+	add(t, w, inbox, dir) // a question only about dir
+	mainthread.Wait(func() {
 		if folderNames(w) != "Inbox" || w.status.Text() != "Nothing was changed." {
 			t.Errorf("after Cancel: folders %s, status %q", folderNames(w), w.status.Text())
 		}
 		name, ok = "Uebergabe", true
-		w.AddFolder(dir)
+	})
+	add(t, w, dir)
+	mainthread.Wait(func() {
 		if folderNames(w) != "Inbox,Uebergabe" || asked != 2 || w.status.Text() != "Added "+dir+" as Uebergabe." {
 			t.Errorf("folders %s, asked %d times, status %q", folderNames(w), asked, w.status.Text())
 		}
 
 		f := w.newNameForm(dir, "Ubergabe 2026", []string{"Inbox"})
 		defer f.dlg.DeleteLater()
+		f.dlg.Show()
+		width := f.dlg.Width()
 		for _, tc := range []struct {
 			text string
 			ok   bool
@@ -162,6 +168,10 @@ func TestFolderNameAsked(t *testing.T) {
 			f.field.SetText(tc.text)
 			if f.ok.IsEnabled() != tc.ok || f.note.Text() != tc.note || f.field.AccessibleDescription() != tc.note {
 				t.Errorf("%q: OK enabled %v, %q", tc.text, f.ok.IsEnabled(), f.note.Text())
+			}
+			qt.QCoreApplication_SendPostedEvents() // the new layout
+			if all := f.note.HeightForWidth(f.note.Width()); f.note.Height() < all || f.dlg.Width() != width {
+				t.Errorf("%q: the note needs %d pixels and has %d; the dialog is %d wide, was %d", tc.text, all, f.note.Height(), f.dlg.Width(), width)
 			}
 		}
 	})
@@ -181,11 +191,179 @@ func TestReadOnly(t *testing.T) {
 		settled(t, w, "the change", idle)
 	}
 	readOnly(accessRead)
-	if s := status(w); !strings.HasPrefix(s, "Inbox is read-only. partner may only upload to it, and now can neither upload nor download") || !on(func() bool { return w.cur.Settings.Folders[0].ReadOnly }) {
+	if s := status(w); !strings.HasPrefix(s, "Inbox is read-only. partner may only upload to it, so they can do nothing there any more: to let them download, press Access…") || !on(func() bool { return w.cur.Settings.Folders[0].ReadOnly }) {
 		t.Errorf("status: %q", s)
 	}
 	readOnly(accessUpload)
 	if s := status(w); s != "People may upload to Inbox, if their access allows it." || on(func() bool { return w.cur.Settings.Folders[0].ReadOnly }) {
+		t.Errorf("status: %q", s)
+	}
+}
+
+// A folder that this user may not open is not added: gosftpd would not
+// start with it, and nobody could connect any more. One that they may not
+// write to is added read-only.
+func TestAddWithoutPermission(t *testing.T) {
+	dir := t.TempDir()
+	inbox, closed, locked := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Closed"), filepath.Join(dir, "Locked")
+	mkdirs(t, inbox, closed, locked, filepath.Join(locked, "in"))
+	chmod(t, closed, 0)
+	chmod(t, locked, 0o500)
+	w, a, _ := newWindow(t, Options{})
+	refused := func() {
+		t.Helper()
+		before := on(func() string { return folderNames(w) })
+		for path, want := range map[string]string{
+			closed:                     "Error: You have no permission to open " + closed + ", so it cannot be shared: choose another folder.",
+			filepath.Join(closed, "x"): "Error: You have no permission to open " + closed + "/x, so it cannot be shared: choose another folder.",
+			filepath.Join(dir, "x"):    "Error: " + dir + "/x was not found, or its disk does not answer: choose another folder, or try again.",
+		} {
+			add(t, w, path)
+			if s, got := status(w), on(func() string { return folderNames(w) }); s != want || got != before {
+				t.Errorf("status %q, folders %s, want %q and %s", s, got, want, before)
+			}
+		}
+	}
+	refused()
+	key := share(t, w, inbox)
+	pid := on(func() int { return w.shown.PID })
+	refused()
+	if on(func() int { return w.shown.PID }) != pid || !a.Sharing() {
+		t.Error("a refused folder stopped or restarted the server")
+	}
+
+	add(t, w, locked)
+	settled(t, w, "Locked to be shared", sharing)
+	mainthread.Wait(func() {
+		if s := w.status.Text(); !strings.HasPrefix(s, "Added "+locked+" as Locked, read-only: you have no permission to write to it, so nobody can upload to it. Nobody may use it yet:") || !row(t, w, "Locked").folder.ReadOnly {
+			t.Errorf("status %q, folder %+v", s, row(t, w, "Locked").folder)
+		}
+		row(t, w, "Locked").access.SetCurrentIndex(accessUpload)
+		w.folderAccessChanged(row(t, w, "Locked"))
+	})
+	settled(t, w, "uploads to Locked", sharing)
+	if s := status(w); !strings.HasPrefix(s, "People may upload to Locked, if their access allows it. You have no permission to write to Locked yourself, so people can upload only to the folders in it where you have.") {
+		t.Errorf("status %q", s)
+	}
+	waitFor(t, "what waits for a restart", func() bool { return w.state == sharing && !w.busy && !w.waiting.IsVisible() })
+	if out, err := sftp(t, w, "partner", key, "put "+key+" x\n"); err != nil {
+		t.Errorf("partner no longer uploads: %v\n%s", err, out)
+	}
+}
+
+// A shared folder that is closed to this user later on is named as such,
+// and gosftpd is neither started nor restarted without it.
+func TestFolderCloses(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, docs)
+	w, a := shared(t, inbox, docs)
+	const why = "You have no permission to open the folder Docs at "
+	hint := docs + ", so it cannot be shared: to share without it, press Remove."
+	chmod(t, docs, 0)
+	mainthread.Wait(func() { w.start.Click() })
+	settled(t, w, "the start to be refused", idle)
+	mainthread.Wait(func() {
+		if s := w.status.Text(); s != "Error: Sharing did not start. "+why+hint || a.Sharing() {
+			t.Errorf("status %q", s)
+		}
+		if r := row(t, w, "Docs"); r.label.Text() != "Docs: "+docs+" (you may not open it)" || r.find.IsVisible() {
+			t.Errorf("row %q, Find… visible %v", r.label.Text(), r.find.IsVisible())
+		}
+	})
+	chmod(t, docs, 0o700)
+	look(t, w)
+	if s := status(w); s != "You may open the folder Docs again. Press Start sharing to share these folders again." {
+		t.Errorf("status: %q", s)
+	}
+	mainthread.Wait(func() { w.start.Click() })
+	started(t, w)
+	pid := on(func() int { return w.shown.PID })
+	chmod(t, docs, 0)
+	mainthread.Wait(func() { w.restart("") }) // before the window has looked
+	settled(t, w, "the restart to be refused", sharing)
+	if s := status(w); s != "Error: The server was not restarted, and shares as before. "+why+hint || on(func() int { return w.shown.PID }) != pid || !a.Sharing() {
+		t.Errorf("status %q", s)
+	}
+
+	// Missing and closed at once: each is told what to do about it.
+	rename(t, inbox, inbox+".away")
+	look(t, w)
+	if s := status(w); !strings.HasPrefix(s, "The folder Inbox was not found at "+inbox+". If you moved or renamed it, press Find…") {
+		t.Errorf("status: %q", s)
+	}
+	both := on(func() string { return cannotShare(w.cur.Settings.Folders, w.cur.Missing, w.cur.Closed) })
+	if !strings.HasPrefix(both, "The folder Inbox was not found") || !strings.HasSuffix(both, " "+why+docs+", so it cannot be shared.") {
+		t.Errorf("both: %q", both)
+	}
+	rename(t, inbox+".away", inbox)
+}
+
+// What gosftpd refuses by the path alone is refused before it is asked, in
+// plain words: a folder in or around a shared one, or with the app's own
+// files.
+func TestFolderInAnother(t *testing.T) {
+	dir := t.TempDir()
+	inbox, sub, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Inbox", "2026"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, sub, docs)
+	w, a := shared(t, inbox)
+	state := a.G.Layout.Dir
+	const both = "which is shared already: a folder and one inside it cannot both be shared."
+	refused := map[string]string{
+		sub:                 "Error: " + sub + " is inside the folder Inbox, " + both + " To share only this one, remove Inbox first.",
+		dir:                 "Error: " + dir + " holds the folder Inbox, " + both + " To share all of it, remove Inbox first.",
+		filepath.Dir(state): "Error: " + filepath.Dir(state) + " cannot be shared as a whole: it holds the keys and settings of gosftpd-gui itself. Choose a folder inside it.",
+		state:               "Error: " + state + " cannot be shared as a whole: it holds the keys and settings of gosftpd-gui itself. Choose a folder inside it.",
+		state + "/audit":    "Error: " + state + "/audit belongs to gosftpd-gui itself: choose another folder.",
+	}
+	for path, want := range refused {
+		add(t, w, path)
+		if s, got := status(w), on(func() string { return folderNames(w) }); s != want || got != "Inbox" {
+			t.Errorf("status %q, folders %s, want %q", s, got, want)
+		}
+	}
+	add(t, w, docs)
+	settled(t, w, "Docs to be shared", idle)
+	rename(t, docs, docs+".away")
+	look(t, w)
+	refused[filepath.Join(dir, "none")] = "Error: " + dir + "/none was not found, or its disk does not answer: choose another folder, or try again."
+	for path, want := range refused {
+		find(t, w, "Docs", path)
+		if s, got := status(w), on(func() string { return row(t, w, "Docs").folder.Path }); s != want || got != docs {
+			t.Errorf("Find…: status %q, folder %s, want %q", s, got, want)
+		}
+	}
+	// A name that only begins like the one of a shared folder is no matter.
+	add(t, w, docs+".away")
+	settled(t, w, "Docs.away to be shared", idle)
+	if got := on(func() string { return folderNames(w) }); got != "Docs,Docs.away,Inbox" {
+		t.Errorf("folders %s, status %q", got, status(w))
+	}
+}
+
+// While the window does not share, it tells of a folder that another one
+// took the place of all the same, before the start or with it.
+func TestReplacedWhileNotSharing(t *testing.T) {
+	dir := t.TempDir()
+	inbox, docs := filepath.Join(dir, "Inbox"), filepath.Join(dir, "Docs")
+	mkdirs(t, inbox, docs)
+	w, _ := shared(t, inbox, docs)
+	rename(t, docs, docs+".old")
+	mkdirs(t, docs)
+	look(t, w)
+	if s := status(w); s != "Docs is another folder now, of the same name and place: that one is shared when you start sharing. Press Start sharing to share these folders again." {
+		t.Errorf("status: %q", s)
+	}
+	mainthread.Wait(func() { w.setStatus("read") })
+	look(t, w)
+	if s := status(w); s != "read" {
+		t.Errorf("told again: %q", s)
+	}
+	rename(t, inbox, inbox+".old")
+	mkdirs(t, inbox)
+	mainthread.Wait(func() { w.start.Click() }) // before the window has looked
+	started(t, w)
+	if s := status(w); !strings.HasPrefix(s, "Sharing on port ") || !strings.HasSuffix(s, " Inbox is another folder now, of the same name and place: that one is shared from now on.") {
 		t.Errorf("status: %q", s)
 	}
 }
@@ -298,7 +476,7 @@ func TestFolderGoesAway(t *testing.T) {
 	settled(t, w, "partner's access", sharing)
 	mainthread.Wait(func() {
 		w.tick()
-		if got := w.waiting.Text(); !strings.HasSuffix(got, "It cannot while the folder Docs is missing: find or remove what is missing first.") || w.restartNow.IsVisible() {
+		if got := w.waiting.Text(); !strings.HasSuffix(got, "It cannot without the folder Docs: find or remove it first.") || w.restartNow.IsVisible() {
 			t.Errorf("waiting %q, Restart now visible %v", got, w.restartNow.IsVisible())
 		}
 		if w.state != sharing || w.shown.PID != pid || !a.Sharing() {
@@ -473,8 +651,8 @@ func TestReplaceMissingFolder(t *testing.T) {
 		if w.folders[0].remove.IsEnabled() {
 			t.Error("the only folder can be removed")
 		}
-		w.AddFolder(docs)
 	})
+	add(t, w, docs)
 	settled(t, w, "Docs to be shared", idle)
 	mainthread.Wait(func() {
 		if s := w.status.Text(); !strings.HasPrefix(s, "Added "+docs+" as Docs.") || folderNames(w) != "Docs,Inbox" || !row(t, w, "Inbox").find.IsVisible() {

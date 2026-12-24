@@ -106,7 +106,7 @@ func (c *Config) checkMounts(p *problems, reload bool, silent []string) (unavail
 		mp := &problems{}
 		switch path := c.Mounts[name].Path; {
 		case !slices.Contains(silent, path):
-			c.checkMount(mp, name)
+			c.checkMount(mp, name, reload)
 		case !reload:
 			mp.errorf(c.mountKey(name), "%s", vfs.NoAnswer(hostDir(path)))
 		}
@@ -125,7 +125,10 @@ func (c *Config) checkMounts(p *problems, reload bool, silent []string) (unavail
 	return unavailable
 }
 
-func (c *Config) checkMount(p *problems, name string) {
+// checkMount checks the directory of the mount name. On a reload it does not
+// try to open it: the mount table does, which may still have it open from
+// before, and under Landlock a new one opens only after a restart.
+func (c *Config) checkMount(p *problems, name string, reload bool) {
 	m, k := c.Mounts[name], c.mountKey(name)
 	dir := hostDir(m.Path)
 	fi, err := os.Stat(dir)
@@ -148,6 +151,12 @@ func (c *Config) checkMount(p *problems, name string) {
 	case !fi.IsDir():
 		p.errorf(k, "%s is not a directory", dir)
 		return
+	}
+	if !reload {
+		if err := vfs.CheckDir(dir); err != nil {
+			p.errorf(k, "%v", err)
+			return
+		}
 	}
 	if m.RequireMountpoint {
 		checkMountpoint(p, key("mounts", name, "require_mountpoint"), dir, fi)

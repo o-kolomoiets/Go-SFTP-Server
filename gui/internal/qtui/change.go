@@ -177,7 +177,7 @@ func (w *Window) changed(done string, before served, c app.Change, err error, wa
 	}
 	if w.state == sharing {
 		if later := w.gain(before); len(later) > 0 {
-			done += fmt.Sprintf(" %s connected: they have it once they connect again.", isAre(later))
+			done += fmt.Sprintf(" %s it once they connect again.", hasHave(later))
 		}
 	}
 	w.setStatus(done)
@@ -324,7 +324,7 @@ type waits struct {
 	pending []string // the settings that need a restart
 	keep    []string // the people who keep more access than they have now
 	who     []string // the people connected
-	missing []string // the folders not found, without which gosftpd does not start
+	missing []string // the folders that cannot be shared now, without which gosftpd does not start
 	held    bool     // it does not restart by itself
 }
 
@@ -335,7 +335,7 @@ func (n waits) text() string {
 		out = append(out, "The server has to start again to "+restartDoes(n.pending)+".")
 		switch {
 		case len(n.missing) > 0:
-			out = append(out, fmt.Sprintf("It cannot while %s missing: find or remove what is missing first.", foldersAre(n.missing)))
+			out = append(out, fmt.Sprintf("It cannot without %s: find or remove %s first.", folderNamed(n.missing), them(n.missing)))
 		case n.held:
 			out = append(out, "Press Restart now to have it do so.")
 		case len(n.who) > 0:
@@ -401,12 +401,12 @@ func folderNamed(names []string) string {
 	return "the folders " + listed(names)
 }
 
-// foldersAre is "the folder a is", or "the folders a and b are".
-func foldersAre(names []string) string {
+// hasHave is "a has", or "a and b have".
+func hasHave(names []string) string {
 	if len(names) == 1 {
-		return folderNamed(names) + " is"
+		return names[0] + " has"
 	}
-	return folderNamed(names) + " are"
+	return listed(names) + " have"
 }
 
 // isAre is "a is", or "a and b are".
@@ -527,8 +527,8 @@ func (w *Window) restarted(d supervisor.Details, user, done string, err error) {
 	if _, ok := errors.AsType[*app.KeptError](err); ok {
 		const kept = "The server was not restarted, and shares as before"
 		if me, ok := errors.AsType[*app.MissingError](err); ok {
-			w.setMissing(me.Names)
-			w.fail(kept+". "+notFound(w.cur.Settings.Folders, me.Names), "")
+			w.setMissing(me.Names, me.Closed)
+			w.fail(kept+". "+cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), "")
 		} else { // when closing the window ended it, afterChange says more
 			w.fail(kept+": "+err.Error(), commandOf(err))
 		}

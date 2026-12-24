@@ -483,14 +483,14 @@ func TestMissingFolder(t *testing.T) {
 	}
 }
 
-func TestMissing(t *testing.T) {
+func TestLook(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := &App{}
-	if got := a.Missing([]supervisor.Folder{
+	if got := a.Look([]supervisor.Folder{
 		{Name: "there", Path: dir},
 		{Name: "file", Path: file},
 		{Name: "gone", Path: filepath.Join(dir, "gone")},
@@ -498,17 +498,147 @@ func TestMissing(t *testing.T) {
 		{Name: "made by gosftpd", Path: filepath.Join(dir, "gone"), Create: true},
 		{Name: "homes", Path: filepath.Join(dir, supervisor.UserPlaceholder)},
 		{Name: "gone homes", Path: filepath.Join(dir, "gone", supervisor.UserPlaceholder)},
-	}); !slices.Equal(got, []string{"file", "gone", "in a file", "gone homes"}) {
-		t.Errorf("Missing = %q", got)
+	}); !slices.Equal(got.Missing, []string{"file", "gone", "in a file", "gone homes"}) || got.Closed != nil || got.Stale {
+		t.Errorf("Look = %+v", got)
 	}
-	if got := a.Missing(nil); got != nil {
-		t.Errorf("Missing of nothing = %q", got)
+	if got := a.Look(nil); got.Missing != nil || got.Closed != nil || got.Stale {
+		t.Errorf("Look for nothing = %+v", got)
 	}
+}
+
+// A folder that this user may not open is there, but cannot be shared.
+func TestLookClosed(t *testing.T) {
+	gosftpdtest.SkipRoot(t)
+	dir := t.TempDir()
+	mode := func(name string, m fs.FileMode) string {
+		t.Helper()
+		d := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(d, "in"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, m); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+		return d
+	}
+	open, closed, listed, locked := mode("open", 0o700), mode("closed", 0), mode("listed", 0o400), mode("locked", 0o500)
+	a := &App{}
+	got := a.Look([]supervisor.Folder{
+		{Name: "open", Path: open},
+		{Name: "closed", Path: closed},
+		{Name: "gone", Path: filepath.Join(dir, "gone")},
+		{Name: "listed", Path: listed},
+		{Name: "in closed", Path: filepath.Join(closed, "in")},
+		{Name: "locked", Path: locked},
+		{Name: "homes", Path: filepath.Join(closed, supervisor.UserPlaceholder)},
+	})
+	if !slices.Equal(got.Missing, []string{"closed", "gone", "listed", "in closed", "homes"}) || !slices.Equal(got.Closed, []string{"closed", "listed", "in closed", "homes"}) {
+		t.Errorf("Look = %+v", got)
+	}
+	for path, want := range map[string]Place{
+		open:                           {},
+		closed:                         {Closed: true, Locked: true},
+		listed:                         {Closed: true, Locked: true},
+		locked:                         {Locked: true},
+		filepath.Join(closed, "in"):    {Closed: true},
+		filepath.Join(dir, "gone"):     {Missing: true},
+		filepath.Join(open, "in", "x"): {Missing: true},
+	} {
+		if got := a.At(path); got != want {
+			t.Errorf("At(%s) = %+v, want %+v", path, got, want)
+		}
+	}
+
+	// What the system keeps from programs is for gosftpd to report.
+	a = &App{looks: looks{stat: func(path string) (fs.FileInfo, error) {
+		return nil, &fs.PathError{Op: "stat", Path: path, Err: syscall.EPERM}
+	}}}
+	if got := a.Look([]supervisor.Folder{{Name: "protected", Path: dir}}); got.Missing != nil || got.Closed != nil || a.At(dir) != (Place{}) {
+		t.Errorf("Look for a folder that the system protects = %+v, At = %+v", got, a.At(dir))
+	}
+}
+
+// A folder that another one took the place of is told once, whoever looked
+// first, and whether gosftpd shares or not.
+func TestReplaced(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	in, d := supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, in, d)
+	replace := func(dir string) {
+		t.Helper()
+		// Both at once, or the new one could get the inode of the old one.
+		if err := errors.Join(os.Mkdir(dir+".new", 0o700), os.RemoveAll(dir+".old"), os.Rename(dir, dir+".old"), os.Rename(dir+".new", dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func(what string, want ...string) {
+		t.Helper()
+		if got := a.Replaced(); !slices.Equal(got, want) {
+			t.Errorf("%s: %q were replaced, want %q", what, got, want)
+		}
+	}
+	load(t, a)
+	told("at first")
+	replace(docs)
+	if found := a.Look([]supervisor.Folder{in, d}); found.Stale || len(found.Missing) > 0 {
+		t.Errorf("Look while not sharing = %+v", found)
+	}
+	a.Look([]supervisor.Folder{in, d})
+	load(t, a)
+	told("while not sharing", "Docs")
+	told("told already")
+
+	replace(inbox)
+	start(t, a) // which looks too
+	told("at the start", "Inbox")
+	if found := a.Look([]supervisor.Folder{in, d}); found.Stale {
+		t.Errorf("Look after the start = %+v", found)
+	}
+	replace(docs)
+	load(t, a)
+	if found := a.Look([]supervisor.Folder{in, d}); !found.Stale {
+		t.Errorf("Look while sharing the old one = %+v", found)
+	}
+	told("while sharing", "Docs")
+	if _, err := a.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if found := a.Look([]supervisor.Folder{in, d}); found.Stale {
+		t.Errorf("Look after gosftpd did = %+v", found)
+	}
+	told("once gosftpd shares the new one")
+
+	// Away and back is not told: a disk that is connected again may have
+	// another number.
+	rename := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename(docs, docs+".away")
+	a.Look([]supervisor.Folder{in, d})
+	rename(docs+".away", docs)
+	a.Look([]supervisor.Folder{in, d})
+	told("away and back")
+
+	// Nor is one that was removed, and is added again.
+	if _, err := a.SetFolders(t.Context(), load(t, a), []supervisor.Folder{in}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, a)
+	replace(docs)
+	if _, err := a.SetFolders(t.Context(), load(t, a), []supervisor.Folder{in, d}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, a)
+	told("removed and added again")
 }
 
 // A disk that does not answer counts as missing, holds up the others only
 // for a moment, and is asked once.
-func TestMissingHangs(t *testing.T) {
+func TestLookHangs(t *testing.T) {
 	dir := t.TempDir()
 	answer := make(chan struct{})
 	var asked atomic.Int32
@@ -523,15 +653,18 @@ func TestMissingHangs(t *testing.T) {
 	folders := []supervisor.Folder{{Name: "Net", Path: "/net/disk"}, {Name: "Inbox", Path: dir}}
 	for range 2 {
 		began := time.Now()
-		if got := a.Missing(folders); !slices.Equal(got, []string{"Net"}) || time.Since(began) > 2*statTimeout {
-			t.Errorf("Missing = %q after %s", got, time.Since(began))
+		if got := a.Look(folders); !slices.Equal(got.Missing, []string{"Net"}) || got.Closed != nil || time.Since(began) > 2*statTimeout {
+			t.Errorf("Look = %+v after %s", got, time.Since(began))
 		}
+	}
+	if got := a.At("/net/disk"); got != (Place{Missing: true}) {
+		t.Errorf("At = %+v", got)
 	}
 	if n := asked.Load(); n != 1 {
 		t.Errorf("the disk was asked %d times", n)
 	}
 	close(answer)
-	waitFor(t, "the disk", func() bool { return len(a.Missing(folders)) == 0 })
+	waitFor(t, "the disk", func() bool { return len(a.Look(folders).Missing) == 0 })
 }
 
 // Each warning is shown once, where it came last; Clear activity hides

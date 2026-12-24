@@ -53,6 +53,12 @@ func (w *Window) buildActivity() *qt.QGroupBox {
 	w.actTable.VerticalHeader().SetVisible(false)
 	w.actTable.HorizontalHeader().SetSectionResizeMode(qt.QHeaderView__ResizeToContents)
 	w.actTable.HorizontalHeader().SetStretchLastSection(true)
+	// A long text ends in "…" (its tooltip has all of it) before it pushes
+	// the last column, the file, out of sight.
+	w.actTable.OnResizeEvent(func(super func(*qt.QResizeEvent), ev *qt.QResizeEvent) {
+		w.actTable.HorizontalHeader().SetMaximumSectionSize(max(ev.Size().Width()*2/5, 100))
+		super(ev)
+	})
 	w.actTable.SetMinimumHeight(160)
 	l.AddWidget(w.actTable.QWidget)
 	w.actNote = newLabel("")

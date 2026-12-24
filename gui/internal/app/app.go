@@ -65,8 +65,10 @@ type App struct {
 	itself     bool
 	itselfFrom int
 	// seen is what the last look found where a folder should be, by path:
-	// nil for nothing. shared is what of it gosftpd opened (Look).
+	// nil for nothing. shared is what of it gosftpd opened (Look), and
+	// replaced what Replaced has not told yet.
 	seen, shared map[string]fs.FileInfo
+	replaced     []string
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -106,11 +108,12 @@ type Current struct {
 	// Drop is set for a change whose person agreed to lose ByHand with it.
 	Drop bool
 	// Missing are the names of the folders that are not where they were:
-	// moved, renamed or deleted, or on a disk that is not connected.
-	// gosftpd does not start while one is; one that runs shares the
-	// others.
-	Missing []string
-	People  []supervisor.Person
+	// moved, renamed or deleted, or on a disk that is not connected; and
+	// Closed, those of them that are there, but that this user has no
+	// permission to open. gosftpd does not start while one is; one that
+	// runs shares the others.
+	Missing, Closed []string
+	People          []supervisor.Person
 }
 
 // PasswordRewrites reports whether giving someone a password writes
@@ -168,7 +171,9 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	// The first read of the audit log may take a moment: here, off the
 	// window's thread, and not at its first Poll.
 	_, _ = a.Poll()
-	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: a.Missing(s.Folders), People: ps}, nil
+	a.forgetOthers(s.Folders)
+	found := a.Look(s.Folders)
+	return Current{Configured: true, Settings: s, ByHand: byHand, Missing: found.Missing, Closed: found.Closed, People: ps}, nil
 }
 
 // Form is what the person filled in to share.
@@ -370,7 +375,7 @@ var ErrSharing = errors.New("already sharing")
 // a server that a GUI before this one started has exited. waiting, if not
 // nil, gets that server's pid before Start waits for it. Done then tells
 // when gosftpd exits. It fails with a *MissingError when a folder is not
-// there.
+// there, or closed.
 func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Details, error) {
 	a.mu.Lock()
 	running := a.srv != nil
@@ -411,7 +416,7 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 }
 
 // startable refuses a start that cannot succeed: with a gosftpd of another
-// version than the GUI's, or with a folder that is not there (a
+// version than the GUI's, or with a folder that is not there, or closed (a
 // *MissingError).
 func (a *App) startable(ctx context.Context) error {
 	if a.Version != "" {
@@ -423,8 +428,8 @@ func (a *App) startable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if names := a.Missing(s.Folders); len(names) > 0 {
-		return &MissingError{Names: names}
+	if found := a.Look(s.Folders); len(found.Missing) > 0 {
+		return &MissingError{Names: found.Missing, Closed: found.Closed}
 	}
 	return nil
 }

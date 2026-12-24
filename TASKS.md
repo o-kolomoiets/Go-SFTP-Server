@@ -22,8 +22,8 @@ The plan, rationale and acceptance criteria are in [ROADMAP.md](ROADMAP.md). Thi
 
 What to go on with, in this order:
 
-1. **`v0.6.0-rc.3`.** The owner asked for its tag on 2026-12-23. With it, a documentation check by [docs/docs-checklist.md](docs/docs-checklist.md): the top of `docs/gui.md` still names rc.2, and the pictures are compared with rc.3's package. cosign v3.1.7 signs for real for the first time in this release. The owner publishes the draft.
-2. **By hand on rc.3:** M5b's DoD on a clean Linux desktop, and on a Mac with Apple silicon and macOS 14.4 or later, with the Open Anyway screenshots. Not tried yet either: removing the packages with `dnf` and `pacman` as `docs/gui.md` and `docs/install.md` say.
+1. **`v0.6.0-rc.4`.** The draft of rc.3 is complete and checked, but the documentation update after it found that one folder without permission kept the app from sharing at all; the fix changes the server too, so another release candidate carries it. The owner allows its tag and publishes the draft. The top of `docs/gui.md` still names rc.3.
+2. **By hand on rc.4:** M5b's DoD on a clean Linux desktop, and on a Mac with Apple silicon and macOS 14.4 or later, with the Open Anyway screenshots. On the Mac also: what macOS asks, and when, for a folder in Documents, once when it is allowed and once when it is refused. Not tried yet either: removing the packages with `dnf` and `pacman` as `docs/gui.md` and `docs/install.md` say.
 3. **`v0.6.0`,** with step 13 of the [release checklist](docs/release-checklist.md) after it (`demo.gif`, the version numbers of the README).
 
 Waiting for the owner:

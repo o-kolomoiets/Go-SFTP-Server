@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -106,60 +107,102 @@ func (w *Window) removeRow(r *folderRow) {
 }
 
 // markFound shows whether the folder of r is where it should be, with
-// Find… when it is not.
+// Find… when it is not, and whether it may be opened.
 func (w *Window) markFound(r *folderRow) {
 	text := fmt.Sprintf("%s: %s", r.folder.Name, r.folder.Path)
 	if r.folder.PerPerson() {
 		text += " (a folder of their own for each person)"
 	}
-	missing := slices.Contains(w.cur.Missing, r.folder.Name)
-	if missing {
+	missing, closed := slices.Contains(w.cur.Missing, r.folder.Name), slices.Contains(w.cur.Closed, r.folder.Name)
+	switch {
+	case closed:
+		text += " (you may not open it)"
+	case missing:
 		text += " (not found)"
 	}
 	r.label.SetText(text)
-	r.find.SetVisible(missing)
+	r.find.SetVisible(missing && !closed)
 }
 
-// setMissing marks the folders that were not found.
-func (w *Window) setMissing(names []string) {
-	w.cur.Missing = names
+// setMissing marks the folders that cannot be shared now; closed are those
+// of missing that are there, but may not be opened.
+func (w *Window) setMissing(missing, closed []string) {
+	w.cur.Missing, w.cur.Closed = missing, closed
 	for _, r := range w.folders {
 		w.markFound(r)
 	}
 	w.updateEnabled()
 }
 
-// notFound says that the folders of names are missing, and what to do.
-func notFound(folders []supervisor.Folder, names []string) string {
-	var text string
-	them := "them"
-	if len(names) == 1 {
-		path := ""
-		for _, f := range folders {
-			if f.Name == names[0] {
-				path = " at " + f.Dir()
-			}
-		}
-		them = "it"
-		text = fmt.Sprintf("The folder %s was not found%s. If you moved or renamed it, press Find… next to it; "+
-			"if it is on a disk that is not connected, connect it", names[0], path)
-	} else {
+// cannotShare says why the folders named missing cannot be shared now, and
+// what to do; closed are those of them that may not be opened.
+func cannotShare(folders []supervisor.Folder, missing, closed []string) string {
+	var said []string
+	remove := len(folders) > len(missing) // one has to stay
+	if gone := without(missing, closed); len(gone) > 0 {
+		said = append(said, notFound(folders, gone, remove))
+	}
+	if closed = slices.DeleteFunc(slices.Clone(closed), func(n string) bool { return !slices.Contains(missing, n) }); len(closed) > 0 {
+		said = append(said, mayNotOpen(folders, closed, remove))
+	}
+	return strings.Join(said, " ")
+}
+
+// notFound says that the folders of names are not there, and what to do.
+func notFound(folders []supervisor.Folder, names []string, remove bool) string {
+	text := fmt.Sprintf("The folder %s was not found%s. If you moved or renamed it, press Find… next to it; "+
+		"if it is on a disk that is not connected, connect it", names[0], at(folders, names[0]))
+	if len(names) > 1 {
 		text = fmt.Sprintf("The folders %s were not found. If you moved or renamed them, press Find… next to each; "+
 			"if they are on a disk that is not connected, connect it", listed(names))
 	}
-	if len(folders) > len(names) { // one has to stay
-		text += "; to share without " + them + ", press Remove"
+	if remove {
+		text += "; to share without " + them(names) + ", press Remove"
 	}
 	return text + "."
 }
 
-// replaced says that other directories stand where the folders of names
-// were.
-func replaced(names []string) string {
-	if len(names) == 1 {
-		return names[0] + " is another folder now, of the same name and place: that one is shared from now on."
+// mayNotOpen says that the folders of names are closed to this user, and
+// what to do.
+func mayNotOpen(folders []supervisor.Folder, names []string, remove bool) string {
+	text := fmt.Sprintf("You have no permission to open the folder %s%s, so it cannot be shared", names[0], at(folders, names[0]))
+	if len(names) > 1 {
+		text = fmt.Sprintf("You have no permission to open the folders %s, so they cannot be shared", listed(names))
 	}
-	return listed(names) + " are other folders now, of the same names and places: those are shared from now on."
+	if remove {
+		text += ": to share without " + them(names) + ", press Remove"
+	}
+	return text + "."
+}
+
+// at is " at " and where the folder named name should be.
+func at(folders []supervisor.Folder, name string) string {
+	for _, f := range folders {
+		if f.Name == name {
+			return " at " + f.Dir()
+		}
+	}
+	return ""
+}
+
+func them(names []string) string {
+	if len(names) == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+// replaced says that other directories stand where the folders of names
+// were; sharing is whether those are shared already.
+func replaced(names []string, sharing bool) string {
+	text, that := names[0]+" is another folder now, of the same name and place: ", "that one is"
+	if len(names) > 1 {
+		text, that = listed(names)+" are other folders now, of the same names and places: ", "those are"
+	}
+	if !sharing {
+		return text + that + " shared when you start sharing."
+	}
+	return text + that + " shared from now on."
 }
 
 // there says that the folders of names are back.
@@ -185,29 +228,114 @@ func (w *Window) chooseFolder() {
 	}
 }
 
-// placeholder reports whether path cannot be shared because of its name,
-// which would stand for the person who connects, and says so.
-func (w *Window) placeholder(path string) bool {
-	if filepath.Base(path) != supervisor.UserPlaceholder {
-		return false
+// unusable says why the folder at path cannot be shared beside folders,
+// whatever is there; "" when it can. gosftpd refuses it too, in the words
+// of its configuration.
+func (w *Window) unusable(path string, folders []supervisor.Folder) string {
+	own := w.app.G.Layout.Dir
+	switch {
+	case filepath.Base(path) == supervisor.UserPlaceholder:
+		return path + " cannot be shared under this name, which stands for the person who connects: rename the folder first."
+	case within(own, path):
+		return path + " cannot be shared as a whole: it holds the keys and settings of gosftpd-gui itself. Choose a folder inside it."
+	case within(path, own):
+		return path + " belongs to gosftpd-gui itself: choose another folder."
 	}
-	w.fail(path+" cannot be shared under this name, which stands for the person who connects: rename the folder first.", "")
-	return true
+	const both = "a folder and one inside it cannot both be shared"
+	for _, f := range folders {
+		switch {
+		case within(path, f.Dir()):
+			return fmt.Sprintf("%s is inside the folder %s, which is shared already: %s. To share only this one, remove %s first.", path, f.Name, both, f.Name)
+		case within(f.Dir(), path):
+			return fmt.Sprintf("%s holds the folder %s, which is shared already: %s. To share all of it, remove %s first.", path, f.Name, both, f.Name)
+		}
+	}
+	return ""
 }
 
-// AddFolder adds the folder at path to the list, which people may upload
-// to.
+// within reports whether path is the folder dir or lies in it, as gosftpd
+// compares them (vfs.PathsOverlap).
+func within(path, dir string) bool {
+	if runtime.GOOS == "darwin" {
+		path, dir = strings.ToLower(path), strings.ToLower(dir)
+	}
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// refusal says why the folder at path cannot be shared as a look found it;
+// "" when it can.
+func refusal(path string, p app.Place) string {
+	switch {
+	case p.Closed:
+		return "You have no permission to open " + path + ", so it cannot be shared: choose another folder."
+	case p.Missing:
+		return path + " was not found, or its disk does not answer: choose another folder, or try again."
+	}
+	return ""
+}
+
+// onlyInside says what uploading to a folder comes to that this user may
+// not write to.
+func onlyInside(f supervisor.Folder) string {
+	return fmt.Sprintf("You have no permission to write to %s yourself, so people can upload only to the folders in it where you have.", f.Name)
+}
+
+// meanwhile runs job off the window's thread, while nothing can be changed,
+// and then what it returns, unless the window was closed.
+func (w *Window) meanwhile(job func() func()) {
+	w.busy = true
+	w.updateEnabled()
+	w.run(func(context.Context) func() {
+		then := job()
+		return func() {
+			w.busy = false
+			w.updateEnabled()
+			if w.quitDone {
+				w.afterChange()
+				return
+			}
+			then()
+		}
+	})
+}
+
+// lookAt has then go on with what is at the folder dir, which is not
+// shared as it is.
+func (w *Window) lookAt(dir string, then func(app.Place)) {
+	w.meanwhile(func() func() {
+		p := w.app.At(dir)
+		return func() { then(p) }
+	})
+}
+
+// AddFolder adds the folder at path to the list, once a look says that it
+// can be shared.
 func (w *Window) AddFolder(path string) {
 	path = filepath.Clean(path)
-	if w.placeholder(path) {
-		return
-	}
-	names := make([]string, 0, len(w.folders))
 	for _, r := range w.folders {
-		if r.folder.Path == path {
+		if r.folder.Dir() == path {
 			w.setStatus(fmt.Sprintf("%s is shared already, as %s.", path, r.folder.Name))
 			return
 		}
+	}
+	if why := w.unusable(path, w.listedFolders()); why != "" {
+		w.fail(why, "")
+		return
+	}
+	w.lookAt(path, func(p app.Place) {
+		if why := refusal(path, p); why != "" {
+			w.fail(why, "")
+			return
+		}
+		w.addFound(path, p)
+	})
+}
+
+// addFound adds the folder at path to the list, which people may upload to
+// unless this user may not write to it.
+func (w *Window) addFound(path string, p app.Place) {
+	names := make([]string, 0, len(w.folders))
+	for _, r := range w.folders {
 		names = append(names, r.folder.Name)
 	}
 	name := app.FolderName(path, names)
@@ -218,8 +346,11 @@ func (w *Window) AddFolder(path string) {
 			return
 		}
 	}
-	f := supervisor.Folder{Name: name, Path: path}
+	f := supervisor.Folder{Name: name, Path: path, ReadOnly: p.Locked}
 	added := fmt.Sprintf("Added %s as %s.", path, f.Name)
+	if p.Locked {
+		added = fmt.Sprintf("Added %s as %s, read-only: you have no permission to write to it, so nobody can upload to it.", path, f.Name)
+	}
 	if !w.cur.Configured {
 		w.addRow(f)
 		w.updateEnabled()
@@ -248,10 +379,13 @@ func (w *Window) newNameForm(path, suggested string, taken []string) *nameForm {
 	f := &nameForm{dlg: qt.NewQDialog(w.win.QWidget), field: qt.NewQLineEdit3(suggested), note: newLabel("")}
 	f.dlg.SetWindowTitle("Name of the folder")
 	l := qt.NewQVBoxLayout2()
+	l.SetSizeConstraint(qt.QLayout__SetFixedSize) // as large as the note needs, whatever it says
 	f.dlg.SetLayout(l.QLayout)
 	l.AddWidget(newLabel(fmt.Sprintf("The name that people see for %s:", path)).QWidget)
 	f.field.SetAccessibleName("Name of the folder")
 	f.field.SelectAll()
+	// Wide enough that the dialog keeps its width, whatever the note says.
+	f.field.SetMinimumWidth(f.field.FontMetrics().HorizontalAdvance(strings.Repeat("n", 50)))
 	l.AddWidget(f.field.QWidget)
 	l.AddWidget(f.note.QWidget)
 	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Ok|qt.QDialogButtonBox__Cancel, f.dlg.QWidget)
@@ -321,21 +455,46 @@ func (w *Window) setFolders(folders []supervisor.Folder, done string) {
 
 // folderAccessChanged writes a folder made read-only, or open to uploads.
 func (w *Window) folderAccessChanged(r *folderRow) {
-	if !w.cur.Configured || r.folder.ReadOnly == (r.access.CurrentIndex() == accessRead) {
+	readOnly := r.access.CurrentIndex() == accessRead
+	if readOnly == r.folder.ReadOnly {
 		return
 	}
-	done := fmt.Sprintf("People may upload to %s, if their access allows it.", r.folder.Name)
-	if !r.folder.ReadOnly {
-		done = r.folder.Name + " is read-only."
-		var only []string // who can do nothing with it any more
-		for _, p := range w.cur.People {
-			if p.Access[r.folder.Name] == "upload" {
-				only = append(only, p.Name)
-			}
+	if !w.cur.Configured {
+		r.folder.ReadOnly = readOnly
+	}
+	if !readOnly {
+		w.lookAt(r.folder.Dir(), func(p app.Place) { w.openToUploads(r.folder, p) })
+		return
+	}
+	if !w.cur.Configured {
+		return
+	}
+	done := r.folder.Name + " is read-only."
+	var only []string // who can do nothing with it any more
+	for _, p := range w.cur.People {
+		if p.Access[r.folder.Name] == "upload" {
+			only = append(only, p.Name)
 		}
-		if len(only) > 0 {
-			done += fmt.Sprintf(" %s may only upload to it, and now can neither upload nor download: to let them download, press Access… next to the name and choose Read.", listed(only))
+	}
+	if len(only) > 0 {
+		done += fmt.Sprintf(" %s may only upload to it, so they can do nothing there any more: to let them download, press Access… next to the name and choose Read.", listed(only))
+	}
+	w.setFolders(w.listedFolders(), done)
+}
+
+// openToUploads writes the folder f, which a look found as p, as one that
+// people may upload to.
+func (w *Window) openToUploads(f supervisor.Folder, p app.Place) {
+	locked := p.Locked && !f.PerPerson() // else it is the folder that holds theirs
+	if !w.cur.Configured {
+		if locked {
+			w.setStatus(onlyInside(f))
 		}
+		return
+	}
+	done := fmt.Sprintf("People may upload to %s, if their access allows it.", f.Name)
+	if locked {
+		done += " " + onlyInside(f)
 	}
 	w.setFolders(w.listedFolders(), done)
 }
@@ -381,27 +540,22 @@ func s(names []string) string {
 // findFolder asks where a folder is now that was not found, unless it is
 // back.
 func (w *Window) findFolder(r *folderRow) {
-	w.busy = true
-	w.updateEnabled()
-	w.run(func(context.Context) func() {
+	w.meanwhile(func() func() {
 		found := w.app.Look([]supervisor.Folder{r.folder})
 		return func() {
-			w.busy = false
-			w.updateEnabled()
-			switch {
-			case w.quitDone: // the window was closed meanwhile
-				w.afterChange()
-			case len(found.Missing) == 0: // it is back
-				found.Missing = without(w.cur.Missing, []string{r.folder.Name})
+			if len(found.Missing) == 0 || len(found.Closed) > 0 { // it is back, or only closed
+				one := []string{r.folder.Name}
+				found.Missing = append(without(w.cur.Missing, one), found.Missing...)
+				found.Closed = append(without(w.cur.Closed, one), found.Closed...)
 				w.foldersChecked(found)
-			default:
-				where := "Where is the folder " + r.folder.Name + " now?"
-				if r.folder.PerPerson() {
-					where = "Where is the folder now that holds those of each person in " + r.folder.Name + "?"
-				}
-				if path := w.askFolder(where); path != "" {
-					w.moveFolder(r.folder, path)
-				}
+				return
+			}
+			where := "Where is the folder " + r.folder.Name + " now?"
+			if r.folder.PerPerson() {
+				where = "Where is the folder now that holds those of each person in " + r.folder.Name + "?"
+			}
+			if path := w.askFolder(where); path != "" {
+				w.moveFolder(r.folder, path)
 			}
 		}
 	})
@@ -411,28 +565,39 @@ func (w *Window) findFolder(r *folderRow) {
 // people who may use it keep their access.
 func (w *Window) moveFolder(f supervisor.Folder, path string) {
 	path = filepath.Clean(path)
-	if w.placeholder(path) {
+	if f.Dir() == path { // back meanwhile, or the next check tells
+		w.checkFolders()
 		return
-	}
-	moved := path
-	if f.PerPerson() { // path is the directory that holds those of the people
-		moved = filepath.Join(path, supervisor.UserPlaceholder)
 	}
 	folders := w.listedFolders()
 	i := slices.IndexFunc(folders, func(o supervisor.Folder) bool { return o.Name == f.Name })
 	if i < 0 {
 		return
 	}
-	if folders[i].Path == moved { // back meanwhile, or the next check tells
-		w.checkFolders()
+	others := slices.Delete(slices.Clone(folders), i, i+1)
+	if j := slices.IndexFunc(others, func(o supervisor.Folder) bool { return o.Dir() == path }); j >= 0 {
+		w.fail(fmt.Sprintf("%s is shared already, as %s. Choose the folder %s, or remove it.", path, others[j].Name, f.Name), "")
 		return
 	}
-	if j := slices.IndexFunc(folders, func(o supervisor.Folder) bool { return o.Path == moved }); j >= 0 {
-		w.fail(fmt.Sprintf("%s is shared already, as %s. Choose the folder %s, or remove it.", path, folders[j].Name, f.Name), "")
+	if why := w.unusable(path, others); why != "" {
+		w.fail(why, "")
 		return
 	}
-	folders[i].Path = moved
-	w.setFolders(folders, fmt.Sprintf("Found %s at %s. The people who may use it keep their access.", f.Name, path))
+	w.lookAt(path, func(p app.Place) {
+		if why := refusal(path, p); why != "" {
+			w.fail(why, "")
+			return
+		}
+		folders[i].Path = path
+		if f.PerPerson() { // path is the directory that holds those of the people
+			folders[i].Path = filepath.Join(path, supervisor.UserPlaceholder)
+		}
+		done := fmt.Sprintf("Found %s at %s. The people who may use it keep their access.", f.Name, path)
+		if p.Locked && !f.PerPerson() && !folders[i].ReadOnly {
+			done += " " + onlyInside(f)
+		}
+		w.setFolders(folders, done)
+	})
 }
 
 // checkFolders looks whether the shared folders are there, off the
@@ -462,22 +627,27 @@ func (w *Window) checkFolders() {
 // sharing, it has gosftpd look too.
 func (w *Window) foldersChecked(found app.Found) {
 	gone, back := without(found.Missing, w.cur.Missing), without(w.cur.Missing, found.Missing)
-	if len(gone) == 0 && len(back) == 0 && !found.Stale {
+	others := w.app.Replaced()
+	closed := w.cur.Closed
+	if len(gone) == 0 && len(back) == 0 && len(others) == 0 && !found.Stale && slices.Equal(found.Closed, closed) {
 		return
 	}
-	w.setMissing(found.Missing)
+	w.setMissing(found.Missing, found.Closed)
 	var said []string
-	if len(back) > 0 {
+	if opened := without(back, without(back, closed)); len(opened) > 0 {
+		said = append(said, "You may open "+folderNamed(opened)+" again.")
+	}
+	if back := without(back, closed); len(back) > 0 {
 		said = append(said, there(back))
 	}
-	if len(found.Replaced) > 0 {
-		said = append(said, replaced(found.Replaced))
+	if len(others) > 0 {
+		said = append(said, replaced(others, w.state == sharing))
 	}
 	if len(gone) == 0 && len(said) == 0 { // a disk that gave no answer has given one
 		gone = found.Missing
 	}
 	if len(gone) > 0 {
-		said = append(said, notFound(w.cur.Settings.Folders, gone))
+		said = append(said, cannotShare(w.cur.Settings.Folders, gone, found.Closed))
 	}
 	if w.state == idle && len(found.Missing) == 0 {
 		said = append(said, "Press Start sharing to share these folders again.")

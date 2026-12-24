@@ -1329,6 +1329,65 @@ access = { ok = "full" }
 	}
 }
 
+// A mount whose directory gosftpd may not open is an error, as it is when
+// gosftpd starts. On a reload the mount table looks for itself: it still has
+// the directories open that it had before.
+func TestCheckFSClosedMount(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that this user may not open")
+	}
+
+	dir := t.TempDir()
+	for name, mode := range map[string]os.FileMode{"open": 0o700, "closed": 0, "homes": 0, "listed": 0o400} {
+		d := filepath.Join(dir, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := Load(writeConfig(t, dir, `
+config_version = 1
+[server]
+host_keys = ["{dir}/key"]
+host_key_auto_generate = true
+[mounts.open]
+path = "{dir}/open"
+[mounts.closed]
+path = "{dir}/closed"
+create = true
+[mounts.home]
+path = "{dir}/homes/{user}"
+[mounts.listed]
+path = "{dir}/listed"
+[users.alice]
+authorized_keys = ["`+pubKey(t)+`"]
+access = { open = "full" }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustValidate(t, c)
+	_, err = c.CheckFS(nil)
+	if err == nil {
+		t.Fatal("CheckFS accepted mounts that cannot be opened")
+	}
+	for name, d := range map[string]string{"closed": "closed", "home": "homes", "listed": "listed"} {
+		want := "mounts." + name + ".path: open " + filepath.Join(dir, d) + ": permission denied"
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("errors do not say %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "mounts.open") {
+		t.Errorf("CheckFS reports the directory that opens:\n%v", err)
+	}
+	if _, unavailable, err := c.CheckFSReload(nil, nil); err != nil || len(unavailable) > 0 {
+		t.Errorf("CheckFSReload: unavailable %q, %v", unavailable, err)
+	}
+}
+
 // Trusted files must not be inside a mount clients can write to; secrets
 // must not be inside any mount.
 func TestTrustedFilesOutsideMounts(t *testing.T) {

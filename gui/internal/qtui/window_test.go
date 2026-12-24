@@ -121,6 +121,15 @@ func mkdirs(t *testing.T, dirs ...string) {
 	}
 }
 
+// chmod gives dir the mode, until the test ends.
+func chmod(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
 func rename(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.Rename(from, to); err != nil {
@@ -129,6 +138,16 @@ func rename(t *testing.T, from, to string) {
 }
 
 func status(w *Window) string { return on(w.status.Text) }
+
+// add has w add the folder at each path, as Add folder… does once one is
+// chosen, and waits until that is done.
+func add(t *testing.T, w *Window, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		mainthread.Wait(func() { w.AddFolder(p) })
+		waitFor(t, "Add folder…", func() bool { return !w.busy })
+	}
+}
 
 // settled waits until no change runs and the window is in the state s.
 func settled(t *testing.T, w *Window, what string, s state) {
@@ -142,13 +161,11 @@ func share(t *testing.T, w *Window, folders ...string) (key string) {
 	t.Helper()
 	key, pub := gosftpdtest.KeyPair(t)
 	port := gosftpdtest.FreePort(t)
+	add(t, w, folders...)
 	mainthread.Wait(func() {
 		ask := w.askAccess
 		w.askAccess = func(_ string, folders []supervisor.Folder, _ map[string]string, _ bool) (map[string]string, bool) {
 			return app.FullAccess(folders), true
-		}
-		for _, f := range folders {
-			w.AddFolder(f)
 		}
 		w.name.SetText("partner")
 		w.useKey.SetChecked(true)
@@ -198,8 +215,8 @@ func sftp(t *testing.T, w *Window, user, key, batch string) (out string, err err
 // (ADR 0013, "Look and behaviour").
 func TestAccessibleNames(t *testing.T) {
 	w, _, inbox := newWindow(t, Options{})
+	add(t, w, inbox)
 	mainthread.Wait(func() {
-		w.AddFolder(inbox)
 		controls := map[string]*qt.QWidget{
 			"name": w.name.QWidget, "password": w.password.QWidget, "generate": w.generate.QWidget,
 			"key": w.key.QWidget, "port": w.port.QWidget, "on_conflict": w.onConflict.QWidget,
@@ -245,8 +262,8 @@ func TestEnterPresses(t *testing.T) {
 // a wheel of the system, so here it is enough that the setting refuses it.
 func TestWheel(t *testing.T) {
 	w, _, inbox := newWindow(t, Options{})
+	add(t, w, inbox)
 	mainthread.Wait(func() {
-		w.AddFolder(inbox)
 		w.onConflict.SetCurrentIndex(1)
 		w.folders[0].access.SetCurrentIndex(accessRead)
 		w.port.SetValue(3000)
@@ -310,7 +327,7 @@ func TestRefused(t *testing.T) {
 		})
 	}
 	refused("with nothing filled in", "choose a folder", w.addFolder.QWidget)
-	mainthread.Wait(func() { w.AddFolder(inbox) })
+	add(t, w, inbox)
 	refused("without a person", "add a person", w.name.QWidget)
 	mainthread.Wait(func() {
 		if got := w.nameNote.Text(); got != "A name has "+supervisor.NameRule+"." {
@@ -331,8 +348,8 @@ func TestRefused(t *testing.T) {
 
 func TestShareAndStop(t *testing.T) {
 	w, a, inbox := newWindow(t, Options{})
-	mainthread.Wait(func() { w.AddFolder(inbox) }) // once only
-	share(t, w, inbox)
+	add(t, w, inbox)
+	share(t, w, inbox) // which adds it once only
 	port := on(w.port.Value)
 	mainthread.Wait(func() {
 		if len(w.folders) != 1 {
@@ -360,6 +377,9 @@ func TestShareAndStop(t *testing.T) {
 		if r := person(w, "partner"); r == nil || !strings.HasPrefix(personText(r.p), "partner (public key). Inbox: upload") {
 			t.Errorf("people: %+v", w.cur.People)
 		}
+		if got := w.portNote.Text(); got != "Stop sharing to change it." || w.port.AccessibleDescription() != got {
+			t.Errorf("beside the port: %q", got)
+		}
 		// Not the warning of the init that ran before partner was added.
 		if more := w.more.ToPlainText(); strings.Contains(more, "no users") {
 			t.Errorf("a stale warning after the start: %q", more)
@@ -379,8 +399,8 @@ func TestShareAndStop(t *testing.T) {
 	if s := status(w); s != "Sharing stopped." {
 		t.Errorf("status after Stop: %q", s)
 	}
-	if on(func() bool { return w.details.IsVisible() || !w.start.IsEnabled() }) {
-		t.Error("details shown or Start disabled after the stop")
+	if on(func() bool { return w.details.IsVisible() || !w.start.IsEnabled() || w.portNote.Text() != "" }) {
+		t.Error("details shown, Start disabled or the port explained after the stop")
 	}
 
 	// A port typed for the next start outlasts another change, and is
@@ -402,10 +422,8 @@ func TestShareAndStop(t *testing.T) {
 // settings made by hand stays with the start.
 func TestStartSharingAtLaunch(t *testing.T) {
 	w, a, inbox := newWindow(t, Options{})
-	mainthread.Wait(func() {
-		w.AddFolder(inbox)
-		w.folders[0].access.SetCurrentIndex(accessRead)
-	})
+	add(t, w, inbox)
+	mainthread.Wait(func() { w.folders[0].access.SetCurrentIndex(accessRead) })
 	share(t, w)
 	port := on(w.port.Value)
 	stop(t, w)
@@ -470,6 +488,46 @@ func TestStopAsks(t *testing.T) {
 		waitFor(t, "the quit", func() bool { return (quits > 0) == (what == "Close") })
 		mainthread.Wait(func() { w.quitDone = false })
 	}
+}
+
+// Stop now asks as well, unless Stop sharing did before it, and an error of
+// before does not stay below what the stop says.
+func TestStopNowAsks(t *testing.T) {
+	w, a, inbox := newWindow(t, Options{})
+	key := share(t, w, inbox)
+	connect(t, w, "partner", key)
+	var asked []string
+	mainthread.Wait(func() {
+		w.fail("something went wrong", "in detail")
+		w.confirm = func(question, text string) bool { asked = append(asked, question+" "+text); return len(asked) > 1 }
+		w.stopNow.Click()
+		if w.state != sharing || !w.more.IsVisible() {
+			t.Errorf("after No: state %d, details visible %v", w.state, w.more.IsVisible())
+		}
+		w.stopNow.Click()
+		if len(asked) != 2 || asked[0] != "Stop sharing now? partner is connected. Their connections end at once, and transfers under way are cut off." {
+			t.Errorf("asked %q", asked)
+		}
+	})
+	settled(t, w, "the stop", idle)
+	mainthread.Wait(func() {
+		if s := w.status.Text(); s != "Sharing stopped." || w.more.IsVisible() || a.Sharing() {
+			t.Errorf("status %q, details %q", s, w.more.ToPlainText())
+		}
+		w.start.Click()
+	})
+	started(t, w)
+	connect(t, w, "partner", key)
+	mainthread.Wait(func() {
+		asked = append(asked, "again") // answered with Yes
+		w.stop.Click()
+		n := len(asked)
+		w.stopNow.Click()
+		if w.state != stopping || len(asked) != n {
+			t.Errorf("Stop now after Stop sharing: state %d, asked %q", w.state, asked[n:])
+		}
+	})
+	settled(t, w, "the second stop", idle)
 }
 
 // byHand edits config.toml, as a person with an editor would.
@@ -568,8 +626,8 @@ func TestMoreHeight(t *testing.T) {
 func TestPlainText(t *testing.T) {
 	w, _, inbox := newWindow(t, Options{})
 	const name = `<img src="file:///etc/passwd"> & co`
+	add(t, w, inbox)
 	mainthread.Wait(func() {
-		w.AddFolder(inbox)
 		w.cur.People = []supervisor.Person{{Name: "bob", Status: "active"}}
 		w.showPeople()
 		for what, l := range map[string]*qt.QLabel{

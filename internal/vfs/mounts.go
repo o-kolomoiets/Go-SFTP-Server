@@ -570,13 +570,8 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 			return nil, err
 		}
 	}
-	root, err := os.OpenRoot(path)
+	root, info, err := openServed(path)
 	if err != nil {
-		return nil, err
-	}
-	info, err := root.Stat(".")
-	if err != nil {
-		_ = root.Close()
 		return nil, err
 	}
 	held, dev, ino, err := holdDir(root)
@@ -588,6 +583,33 @@ func (t *Table) openMount(s MountSpec, kept *Table) (*Mount, error) {
 	t.opened(d)
 	m.dir, m.root = d, root
 	return m, nil
+}
+
+// openServed opens the directory at path for a mount.
+func openServed(path string) (*os.Root, fs.FileInfo, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil { // it opens, but nothing in it does
+		_ = root.Close()
+		if pe, ok := errors.AsType[*fs.PathError](err); ok { // which names "."
+			err = &fs.PathError{Op: "open", Path: path, Err: pe.Err}
+		}
+		return nil, nil, err
+	}
+	return root, info, nil
+}
+
+// CheckDir returns the error that keeps gosftpd from serving the directory
+// at path, such as a missing permission to open it.
+func CheckDir(path string) error {
+	root, _, err := openServed(path)
+	if err != nil {
+		return err
+	}
+	return root.Close()
 }
 
 // opened makes d the directory that openings of its path share.

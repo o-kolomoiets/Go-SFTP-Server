@@ -35,9 +35,11 @@ under. What a reload changes, and what it does not, is in
 binary: that takes a restart ([Upgrades](#upgrades)).
 
 Check first: a reload that fails changes nothing (but see [Internal
-errors](#internal-errors)), and says so only in the places below. `config validate --check-fs` is stricter about mounts than a
-reload: a mount that fails its checks (a missing directory, a disk that is
-not mounted under `require_mountpoint`, one [that does not
+errors](#internal-errors)), and says so only in the places below.
+`config validate --check-fs`, run as the user that runs gosftpd, is stricter
+about mounts than a reload: a mount that fails its checks (a directory that
+is missing or that this user may not open, a disk that is not mounted under
+`require_mountpoint`, one [that does not
 answer](#a-disk-that-does-not-answer)) is an error there, while a reload
 serves without that mount until a later reload finds it usable.
 
