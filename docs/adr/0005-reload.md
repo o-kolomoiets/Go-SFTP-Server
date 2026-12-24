@@ -87,7 +87,9 @@ reload in progress.
 - So before a reload touches a mount it asks all mount directories at once,
   each in a goroutine of its own, and waits at most 5 seconds for them
   together. The time counts from when a disk was asked: a reload that comes
-  meanwhile does not ask it again.
+  meanwhile does not ask it again. The question is all that gosftpd does
+  next, opening the directory too: a disk may answer the rest from the
+  kernel's memory and still hold up whoever opens it.
 - One that is known to be silent is asked again, as another disk may be
   mounted there by now or the old one detached, but gets a fifth of the time;
   at most 32 such questions wait at a time, each holds a thread. One that did

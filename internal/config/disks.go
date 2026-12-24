@@ -174,11 +174,13 @@ func (l *looks) waits() bool {
 	}
 }
 
-// lookAt does what checkMount will: while stat may be answered from memory
-// for a while after a network disk is gone, statfs is not.
+// lookAt does what the checks of a mount and opening it will: while stat may
+// be answered from memory for a while after a network disk is gone, statfs is
+// not, and a disk may answer both and yet hold up whoever opens a directory.
 func lookAt(dir string) {
-	if _, err := os.Stat(dir); err == nil {
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 		_, _ = statfsReadOnly(dir)
+		_ = vfs.CheckDir(dir)
 	}
 }
 

@@ -65,10 +65,11 @@ type App struct {
 	itself     bool
 	itselfFrom int
 	// seen is what the last look found where a folder should be, by path:
-	// nil for nothing. shared is what of it gosftpd opened (Look), and
-	// replaced what Replaced has not told yet.
-	seen, shared map[string]fs.FileInfo
-	replaced     []string
+	// nil for nothing. shared is what of it gosftpd opened (Look). known is
+	// the last directory there that could be shared, also while it is gone
+	// or closed, and replaced what Replaced has not told yet.
+	seen, shared, known map[string]fs.FileInfo
+	replaced            []string
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex

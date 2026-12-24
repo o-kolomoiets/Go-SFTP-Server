@@ -260,7 +260,9 @@ func onlyRead(access map[string]string, folder string) {
 }
 
 // served is what gosftpd serves: a configuration, less what of it waits for
-// a restart (pending) and the folders that are missing.
+// a restart (pending) and the folders that are missing. A closed one is
+// served: gosftpd has it open, and whoever is connected can use it as
+// little as others until it can be opened again.
 type served struct {
 	cur     app.Current
 	pending []string
@@ -273,7 +275,7 @@ func (w *Window) now() served { return served{w.cur, w.pending} }
 // permissions. ok is false for someone who may not sign in.
 func (v served) to(name string) (access map[string]string, ok bool) {
 	access, ok = effective(v.cur, name)
-	for _, folder := range v.cur.Missing {
+	for _, folder := range without(v.cur.Missing, v.cur.Closed) {
 		delete(access, folder)
 	}
 	for _, k := range v.pending {
@@ -325,6 +327,8 @@ type waits struct {
 	keep    []string // the people who keep more access than they have now
 	who     []string // the people connected
 	missing []string // the folders that cannot be shared now, without which gosftpd does not start
+	closed  []string // those of missing that are there, but may not be opened
+	last    bool     // no other folder is left, and so none can be removed
 	held    bool     // it does not restart by itself
 }
 
@@ -335,7 +339,7 @@ func (n waits) text() string {
 		out = append(out, "The server has to start again to "+restartDoes(n.pending)+".")
 		switch {
 		case len(n.missing) > 0:
-			out = append(out, fmt.Sprintf("It cannot without %s: find or remove %s first.", folderNamed(n.missing), them(n.missing)))
+			out = append(out, fmt.Sprintf("It cannot without %s: %s.", folderNamed(n.missing), n.first()))
 		case n.held:
 			out = append(out, "Press Restart now to have it do so.")
 		case len(n.who) > 0:
@@ -352,6 +356,21 @@ func (n waits) text() string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// first says what to do about the folders missing before a restart, of what
+// the window offers for them.
+func (n waits) first() string {
+	it := them(n.missing)
+	switch find := len(n.closed) < len(n.missing); {
+	case find && n.last:
+		return "find " + it + " first"
+	case find:
+		return "find or remove " + it + " first"
+	case n.last:
+		return "add another one first, then remove " + it
+	}
+	return "remove " + it + " first"
 }
 
 // mountKey matches a mount's key: $1 or $2 is the mount's name, $3 the key.
@@ -433,7 +452,10 @@ func (w *Window) offersRestart() bool {
 func (w *Window) showWaiting() {
 	text := ""
 	if w.state == sharing && !w.busy && !w.restartDue() { // else it is on its way
-		text = waits{w.pending, w.keepers(), w.who, w.cur.Missing, w.held}.text()
+		text = waits{
+			pending: w.pending, keep: w.keepers(), who: w.who,
+			missing: w.cur.Missing, closed: w.cur.Closed, last: len(w.cur.Missing) == len(w.folders), held: w.held,
+		}.text()
 	}
 	if text != w.waiting.Text() {
 		w.waiting.SetText(text)

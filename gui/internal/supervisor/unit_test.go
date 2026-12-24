@@ -195,13 +195,19 @@ func keyBlob(fields ...string) string {
 
 func TestCheckKey(t *testing.T) {
 	ed := keyBlob("ssh-ed25519", strings.Repeat("k", 32))
+	// By ssh-keygen -s: its numbers are fields without a length.
+	const cert = "AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAINIqR2QKVJSQdV+wtQ7NW3L/hF45vTIx3xU+okLOfUGfAAAAIATNcTrN3Kjluu97sdr3" +
+		"OrjYq1rdxuz11GGDB8SilEMkAAAAAAAAAAAAAAABAAAAA2JvYgAAAAcAAAADYm9iAAAAAAAAAAD//////////wAAAAAAAACCAAAAFXBlcm1pdC1YMTEtZm9y" +
+		"d2FyZGluZwAAAAAAAAAXcGVybWl0LWFnZW50LWZvcndhcmRpbmcAAAAAAAAAFnBlcm1pdC1wb3J0LWZvcndhcmRpbmcAAAAAAAAACnBlcm1pdC1wdHkAAAAA" +
+		"AAAADnBlcm1pdC11c2VyLXJjAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAICOjUwTb2dKjlQiDD1VYEtzeFT37tZFuMWukbhmwYkuUAAAAUwAAAAtz" +
+		"c2gtZWQyNTUxOQAAAECo5MI9rQTv8Tvupq58BbuBI/aVa1bpqV0paSuD8t4vDkS2v2vizrD+QqlHJu+unatrdDY/NOZSoigfz8aEBHwH"
 	for _, k := range []string{
 		"ssh-ed25519 " + ed,
 		"ssh-ed25519\t" + ed + "\tbob",
 		"ssh-rsa " + keyBlob("ssh-rsa", "\x01\x00\x01", strings.Repeat("n", 385)) + " bob@laptop",
 		"ecdsa-sha2-nistp256 " + keyBlob("ecdsa-sha2-nistp256", "nistp256", strings.Repeat("q", 65)) + " bob",
 		"sk-ssh-ed25519@openssh.com " + keyBlob("sk-ssh-ed25519@openssh.com", strings.Repeat("k", 32), "ssh:"),
-		"ssh-ed25519-cert-v01@openssh.com " + keyBlob("ssh-ed25519-cert-v01@openssh.com") + "AAAAAAAAAAA=",
+		"ssh-ed25519-cert-v01@openssh.com " + cert + " bob",
 		`restrict,from="192.0.2.0/24" ssh-ed25519 ` + ed + " bob",
 		`command="run ssh-add now" ssh-ed25519 ` + ed + " ssh-key of bob",
 	} {

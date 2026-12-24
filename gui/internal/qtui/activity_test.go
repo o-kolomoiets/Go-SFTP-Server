@@ -94,10 +94,16 @@ func TestActivityColumns(t *testing.T) {
 		{720, app.Entry{User: "partner", Folder: "Inbox", What: long, File: "/a"}, true},
 		{720, app.Entry{User: "anna.smith", Folder: "From clients", What: long, File: "/2026/report.pdf"}, true},
 		{720, app.Entry{User: strings.Repeat("m", 32), Folder: strings.Repeat("M", 40), What: long, File: "/" + long}, true},
+		{1200, app.Entry{}, true}, // the same entry: only the window changes
+		{720, app.Entry{}, true},
 	} {
-		tc.e.Time = time.Now()
 		mainthread.Wait(func() {
 			w.win.Resize(tc.window, 760)
+			if tc.e.What == "" {
+				tc.e = w.snap.Entries[0]
+				return
+			}
+			tc.e.Time = time.Now()
 			w.snap = app.Snapshot{Entries: []app.Entry{tc.e}}
 			w.showActivity(true)
 		})

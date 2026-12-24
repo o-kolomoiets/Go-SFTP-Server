@@ -55,6 +55,14 @@ func TestKeepersAndGain(t *testing.T) {
 	both := map[string]string{"In": "upload", "Docs": "read"}
 	all := config(nil, two, "active", both)
 	one := config(nil, two, "active", map[string]string{"In": "upload"})
+	connected := func(before, now served) *Window { // amy, twice, since before
+		had1, _ := before.to("amy")
+		had2, _ := before.to("amy")
+		return &Window{
+			cur: now.cur, pending: now.pending, who: []string{"amy"}, has: map[string]map[string]string{"c1": had1, "c2": had2},
+			snap: app.Snapshot{Connected: []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}},
+		}
+	}
 	for _, tc := range []struct {
 		what        string
 		before, now served
@@ -74,16 +82,25 @@ func TestKeepersAndGain(t *testing.T) {
 		{"a folder that is back", missing(all, "Docs"), all, false, true},
 		{"another setting that waits", all, waiting(all, "metrics.listen"), false, false},
 	} {
-		had, _ := tc.before.to("amy")
-		w := &Window{
-			cur: tc.now.cur, pending: tc.now.pending, who: []string{"amy"}, has: map[string]map[string]string{"c1": had, "c2": had},
-			snap: app.Snapshot{Connected: []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}},
-		}
+		w := connected(tc.before, tc.now)
 		if got := slices.Equal(w.keepers(), []string{"amy"}); got != tc.keep {
 			t.Errorf("%s: keepers %q", tc.what, w.keepers())
 		}
 		if got := slices.Equal(w.gain(tc.before), []string{"amy"}); got != tc.gain {
 			t.Errorf("%s: gain %q", tc.what, w.gain(tc.before))
+		}
+	}
+
+	// When another folder takes the place of Docs, whoever may use Docs keeps
+	// the one before.
+	for _, tc := range []struct {
+		before served
+		keep   bool
+	}{{all, true}, {one, false}} {
+		w := connected(tc.before, tc.before)
+		w.keepBefore([]string{"Docs"})
+		if got := w.keepers(); slices.Equal(got, []string{"amy"}) != tc.keep {
+			t.Errorf("another Docs: keepers %q, want amy: %v", got, tc.keep)
 		}
 	}
 }
@@ -102,6 +119,11 @@ func TestWaits(t *testing.T) {
 		{waits{pending: path, held: true}, "The server has to start again to share the folder Docs. Press Restart now to have it do so."},
 		{waits{pending: upload, missing: []string{"In"}}, "The server has to start again to share the folders In and Docs, let people upload to My files and use the new metrics.listen. " +
 			"It cannot without the folder In: find or remove it first."},
+		// Find… is only for a folder that is not there, and the last one cannot be removed.
+		{waits{pending: path, missing: []string{"In"}, last: true}, "The server has to start again to share the folder Docs. It cannot without the folder In: find it first."},
+		{waits{pending: path, missing: []string{"In"}, closed: []string{"In"}}, "The server has to start again to share the folder Docs. It cannot without the folder In: remove it first."},
+		{waits{pending: path, missing: []string{"In"}, closed: []string{"In"}, last: true}, "The server has to start again to share the folder Docs. It cannot without the folder In: add another one first, then remove it."},
+		{waits{pending: path, missing: []string{"In", "My files"}, closed: []string{"In"}}, "The server has to start again to share the folder Docs. It cannot without the folders In and My files: find or remove them first."},
 		{waits{keep: []string{"amy"}, who: []string{"amy"}}, "amy keeps the access they had until they disconnect. Restart now ends their connections."},
 		{waits{keep: []string{"amy", "bob"}, missing: []string{"In"}}, "amy and bob keep the access they had until they disconnect. Stop sharing ends their connections."},
 	} {
@@ -254,6 +276,23 @@ func TestChangedAfterExit(t *testing.T) {
 			}
 		}
 	})
+}
+
+// What a change says that ended while sharing stopped is still there once
+// it has.
+func TestChangedDuringStop(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "Inbox")
+	mkdirs(t, inbox)
+	w, _, _ := newWindow(t, Options{})
+	share(t, w, inbox)
+	mainthread.Wait(func() {
+		w.stop.Click()
+		w.changed("Added bob.", served{}, app.Change{}, nil, true)
+	})
+	settled(t, w, "the stop", idle)
+	if s, more := status(w), on(w.more.ToPlainText); s != "Sharing stopped." || more != "Saved meanwhile: Added bob. It applies when sharing starts again." {
+		t.Errorf("status %q, details %q", s, more)
+	}
 }
 
 // Restart now does nothing when gosftpd exited while its question was

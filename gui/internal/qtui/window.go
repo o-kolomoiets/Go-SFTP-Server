@@ -570,31 +570,39 @@ func (w *Window) startSharing() {
 }
 
 // startFailed shows why gosftpd did not start; before is what to say
-// first.
+// first. A folder that another one took the place of is told with it: the
+// next look would tell of it instead of the error.
 func (w *Window) startFailed(err error, before, warnings string) {
+	fail := func(summary, more string) {
+		if others := w.app.Replaced(w.cur.Missing); len(others) > 0 {
+			summary = strings.TrimSuffix(summary, ".") + ". " + replaced(others, false)
+		}
+		w.fail(before+summary, more)
+	}
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
 		w.setMissing(me.Names, me.Closed)
-		w.fail(cmp.Or(before, "Sharing did not start. ")+cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), warnings)
+		before = cmp.Or(before, "Sharing did not start. ")
+		fail(cannotShare(w.cur.Settings.Folders, me.Names, me.Closed), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
-		w.fail(before+"This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", err.Error())
+		fail("This gosftpd-gui and its gosftpd come from different releases: install them again from one release.", err.Error())
 		return
 	}
 	se, ok := errors.AsType[*supervisor.StartError](err)
 	if !ok {
-		w.fail(before+err.Error(), joinNonEmpty(commandOf(err), warnings))
+		fail(err.Error(), joinNonEmpty(commandOf(err), warnings))
 		return
 	}
 	if se.Kind != "listen" {
-		w.fail(before+se.Error(), joinNonEmpty(warnings, se.Stderr))
+		fail(se.Error(), joinNonEmpty(warnings, se.Stderr))
 		return
 	}
 	why := "Another program may use this port: choose another one."
 	if strings.Contains(se.Message, "permission denied") {
 		why = "This system keeps ports below 1024 for itself: choose a higher one, such as 2022."
 	}
-	w.fail(fmt.Sprintf("%sCould not listen on %s: %s. %s", before, se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
+	fail(fmt.Sprintf("Could not listen on %s: %s. %s", se.Address, se.Message, why), joinNonEmpty(warnings, se.Stderr))
 	w.focus(w.port.QWidget)
 }
 
@@ -622,7 +630,7 @@ func (w *Window) started(d supervisor.Details, user, msg string) {
 	if msg == "" {
 		msg = fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port)
 	}
-	if names := w.app.Replaced(); len(names) > 0 {
+	if names := w.app.Replaced(nil); len(names) > 0 {
 		msg += " " + replaced(names, true)
 	}
 	w.setStatus(msg)
@@ -690,9 +698,6 @@ func (w *Window) exited() {
 	}
 	err := w.app.Exited()
 	w.who, w.has, w.pending, w.held = nil, nil, nil, false
-	if w.state == sharing { // it exited by itself: else the text is of a change made meanwhile
-		w.showMore("")
-	}
 	w.setState(idle)
 	if err != nil {
 		// Also on stderr: a window closed to quit is gone before anyone
@@ -701,7 +706,7 @@ func (w *Window) exited() {
 		first, more, _ := strings.Cut(err.Error(), "\n")
 		w.fail(first, more)
 	} else {
-		w.setStatus("Sharing stopped.")
+		w.setStatus("Sharing stopped.") // below may stand what a change made meanwhile says
 	}
 }
 

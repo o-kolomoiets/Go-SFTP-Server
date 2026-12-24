@@ -55,9 +55,10 @@ of your own, or a script that runs `gosftpd init --force`.
   marked, and no longer shared, while the others stay so; **Find…** shares it
   from its new place, with the same people. A folder that cannot be shared,
   such as one that you have no permission to open, is refused when you choose
-  it, with the reason. Closing the window stops sharing, after asking when
-  someone is connected, as **Stop sharing** does. `gosftpd-gui
-  --start-sharing` starts sharing at launch. The app refuses to run as root.
+  it, with the reason; one inside a shared folder, or around it, can take its
+  place. Closing the window stops sharing, after asking when someone is
+  connected, as **Stop sharing** does. `gosftpd-gui --start-sharing` starts
+  sharing at launch. The app refuses to run as root.
 - The app's packages, for amd64: a deb for Debian 12 and Ubuntu 24.04 and
   later, an rpm for Fedora 44 and later, an rpm for EL 9 with EPEL, and an
   Arch package, which use the system's Qt 6; and for macOS 14.4 or later on

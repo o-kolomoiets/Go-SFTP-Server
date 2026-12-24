@@ -557,6 +557,16 @@ func TestLookClosed(t *testing.T) {
 	if got := a.Look([]supervisor.Folder{{Name: "protected", Path: dir}}); got.Missing != nil || got.Closed != nil || a.At(dir) != (Place{}) {
 		t.Errorf("Look for a folder that the system protects = %+v, At = %+v", got, a.At(dir))
 	}
+	// Nobody writes to a disk that is mounted read-only.
+	a = &App{looks: looks{access: func(_ string, mode uint32) error {
+		if mode&2 != 0 {
+			return syscall.EROFS
+		}
+		return nil
+	}}}
+	if got := a.At(open); got != (Place{Locked: true}) {
+		t.Errorf("At a folder on a read-only disk = %+v", got)
+	}
 }
 
 // A folder that another one took the place of is told once, whoever looked
@@ -574,7 +584,7 @@ func TestReplaced(t *testing.T) {
 	}
 	told := func(what string, want ...string) {
 		t.Helper()
-		if got := a.Replaced(); !slices.Equal(got, want) {
+		if got := a.Replaced(nil); !slices.Equal(got, want) {
 			t.Errorf("%s: %q were replaced, want %q", what, got, want)
 		}
 	}
@@ -588,6 +598,12 @@ func TestReplaced(t *testing.T) {
 	load(t, a)
 	told("while not sharing", "Docs")
 	told("told already")
+	replace(docs)
+	a.Look([]supervisor.Folder{in, d})
+	if got := a.Replaced([]string{"Docs"}); got != nil {
+		t.Errorf("%q were replaced, and are gone now", got)
+	}
+	told("told once it can be shared", "Docs")
 
 	replace(inbox)
 	start(t, a) // which looks too
@@ -623,6 +639,32 @@ func TestReplaced(t *testing.T) {
 	a.Look([]supervisor.Folder{in, d})
 	told("away and back")
 
+	// Another one that comes later is told all the same, and one that may
+	// not be opened once it may be, while gosftpd lets go of the old one.
+	rename(docs, docs+".2025")
+	a.Look([]supervisor.Folder{in, d})
+	if err := os.Mkdir(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.Look([]supervisor.Folder{in, d})
+	told("another one, after none", "Docs")
+	if _, err := a.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replace(docs)
+	if err := os.Chmod(docs, 0); err != nil {
+		t.Fatal(err)
+	}
+	if found := a.Look([]supervisor.Folder{in, d}); !found.Stale || !slices.Equal(found.Closed, []string{"Docs"}) {
+		t.Errorf("Look at a closed one in the place of Docs = %+v", found)
+	}
+	told("closed")
+	if err := os.Chmod(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.Look([]supervisor.Folder{in, d})
+	told("open again", "Docs")
+
 	// Nor is one that was removed, and is added again.
 	if _, err := a.SetFolders(t.Context(), load(t, a), []supervisor.Folder{in}); err != nil {
 		t.Fatal(err)
@@ -634,6 +676,113 @@ func TestReplaced(t *testing.T) {
 	}
 	load(t, a)
 	told("removed and added again")
+}
+
+// gosftpd shares a folder that was added on after it is moved, until it
+// looks again: also when it is gone at the first look.
+func TestMovedAfterAdding(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	in, d := supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: docs}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, in)
+	start(t, a)
+	for _, looks := range []int{0, 1} {
+		if _, err := a.SetFolders(t.Context(), load(t, a), []supervisor.Folder{in, d}); err != nil {
+			t.Fatal(err)
+		}
+		for range looks {
+			if found := a.Look([]supervisor.Folder{in, d}); found.Stale {
+				t.Errorf("Look at a new folder = %+v", found)
+			}
+		}
+		if err := os.Rename(docs, docs+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if found := a.Look([]supervisor.Folder{in, d}); !found.Stale || !slices.Equal(found.Missing, []string{"Docs"}) {
+			t.Errorf("Look once it was moved, after %d others = %+v", looks, found)
+		}
+		if _, err := a.Recheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if found := a.Look([]supervisor.Folder{in, d}); found.Stale {
+			t.Errorf("Look once gosftpd did = %+v", found)
+		}
+		if err := os.Rename(docs+".away", docs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.SetFolders(t.Context(), load(t, a), []supervisor.Folder{in}); err != nil {
+			t.Fatal(err)
+		}
+		load(t, a)
+	}
+}
+
+// A folder in a directory that may not be searched is there, though a look
+// cannot tell which one: gosftpd shares on what it has open.
+func TestClosedAbove(t *testing.T) {
+	a, inbox, docs := newApp(t)
+	above := filepath.Join(filepath.Dir(docs), "above")
+	in, d := supervisor.Folder{Name: "Inbox", Path: inbox}, supervisor.Folder{Name: "Docs", Path: filepath.Join(above, "Docs")}
+	if err := os.MkdirAll(d.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	share(t, a, NewPerson{Name: "bob", Password: "correct horse"}, in, d)
+	start(t, a)
+	for _, mode := range []fs.FileMode{0, 0o700} {
+		if err := os.Chmod(above, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Look([]supervisor.Folder{in, d}); got.Stale || slices.Contains(got.Closed, "Docs") != (mode == 0) {
+			t.Errorf("Look with the directory above %v = %+v", mode, got)
+		}
+	}
+	if got := a.Replaced(nil); got != nil {
+		t.Errorf("%q were replaced", got)
+	}
+}
+
+// onStick is a directory on another disk than the tests' own, which gives
+// it another number at every look.
+type onStick struct{ fs.FileInfo }
+
+func (f onStick) Sys() any {
+	st := *f.FileInfo.Sys().(*syscall.Stat_t)
+	st.Dev++
+	return &st
+}
+
+// A folder that is gone with its disk is not compared with the one that is
+// there once the disk is back; one that is gone while its disk stays is.
+func TestReplacedOnDisk(t *testing.T) {
+	stick := filepath.Join(t.TempDir(), "STICK")
+	docs := filepath.Join(stick, "work", "Docs")
+	if err := os.MkdirAll(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := "" // it, and what is in it
+	a := &App{looks: looks{stat: func(path string) (fs.FileInfo, error) {
+		if gone != "" && strings.HasPrefix(path, gone) {
+			return nil, &fs.PathError{Op: "stat", Path: path, Err: syscall.ENOENT}
+		}
+		fi, err := os.Stat(path)
+		if err == nil && strings.HasPrefix(path, stick) {
+			fi = onStick{fi}
+		}
+		return fi, err
+	}}}
+	a.Look([]supervisor.Folder{{Name: "Docs", Path: docs}})
+	for _, tc := range []struct {
+		gone string
+		told []string
+	}{{stick, nil}, {docs, []string{"Docs"}}, {filepath.Dir(docs), []string{"Docs"}}} {
+		for _, gone = range []string{tc.gone, ""} {
+			if got := a.Look([]supervisor.Folder{{Name: "Docs", Path: docs}}); (len(got.Missing) > 0) != (gone != "") {
+				t.Errorf("Look with %q gone = %+v", gone, got)
+			}
+		}
+		if got := a.Replaced(nil); !slices.Equal(got, tc.told) {
+			t.Errorf("%s was gone: %q were replaced, want %q", tc.gone, got, tc.told)
+		}
+	}
 }
 
 // A disk that does not answer counts as missing, holds up the others only

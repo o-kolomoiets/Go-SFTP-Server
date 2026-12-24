@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -90,46 +91,74 @@ func (a *App) Look(folders []supervisor.Folder) Found {
 
 // compare adds to found what l, a look for the folder f, says of what
 // gosftpd shares as f, and keeps for Replaced that another directory is
-// there now.
+// there than the last one that could be shared.
 func (a *App) compare(found *Found, f supervisor.Folder, l *look) {
 	if l.dir == nil && (l.there || l.closed) {
 		return // there, but not to be looked at
 	}
+	dir := f.Dir()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.seen == nil {
-		a.seen = map[string]fs.FileInfo{}
+		a.seen, a.known = map[string]fs.FileInfo{}, map[string]fs.FileInfo{}
 	}
-	before := a.seen[f.Dir()]
-	a.seen[f.Dir()] = l.dir
+	a.seen[dir] = l.dir
 	if a.srv != nil {
-		shared, known := a.shared[f.Dir()]
-		if !known { // a new folder, which gosftpd has just opened
-			a.shared[f.Dir()] = l.dir
-			return
+		shared, opened := a.shared[dir]
+		switch {
+		case !opened && l.dir != nil: // a new folder, which gosftpd has just opened
+			a.shared[dir] = l.dir
+		case opened && shared == nil && l.dir == nil:
+		case !os.SameFile(shared, l.dir):
+			found.Stale = true
 		}
-		before = shared
 	}
+	known := a.known[dir]
 	switch {
-	case before == nil && l.dir == nil:
-	case before == nil || l.dir == nil:
-		found.Stale = found.Stale || a.srv != nil
-	case !os.SameFile(before, l.dir):
-		found.Stale = found.Stale || a.srv != nil
-		if !slices.Contains(a.replaced, f.Name) {
-			a.replaced = append(a.replaced, f.Name)
+	case l.dir == nil:
+		if known != nil && !sameDisk(known, l.above) {
+			// Gone with its disk, on which it may have another number
+			// once that is back: nothing tells then which one it is.
+			delete(a.known, dir)
 		}
+		return
+	case l.closed: // Replaced tells of it once it can be shared
+		return
+	case known != nil && !os.SameFile(known, l.dir) && !slices.Contains(a.replaced, f.Name):
+		a.replaced = append(a.replaced, f.Name)
 	}
+	a.known[dir] = l.dir
+}
+
+// sameDisk reports whether a and b are on the same disk; nil is on none.
+func sameDisk(a, b fs.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	x, _ := a.Sys().(*syscall.Stat_t)
+	y, _ := b.Sys().(*syscall.Stat_t)
+	return x != nil && y != nil && x.Dev == y.Dev
 }
 
 // Replaced returns the names of the folders where a look found another
-// directory than the one before it did, or than gosftpd shares: for the
-// window to say so, once.
-func (a *App) Replaced() []string {
+// directory than the last one that could be shared, for the window to say
+// so, once: those of missing, which cannot be shared now, only later. One
+// that is gone with its disk is not compared with what is there later. Nor
+// is a directory noticed that was made anew in place of a deleted one and
+// got its number, as on ext4: gosftpd, while it shares, keeps the old one
+// open and with it the number.
+func (a *App) Replaced(missing []string) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	names := a.replaced
-	a.replaced = nil
+	var names, later []string
+	for _, name := range a.replaced {
+		if slices.Contains(missing, name) {
+			later = append(later, name)
+		} else {
+			names = append(names, name)
+		}
+	}
+	a.replaced = later
 	return names
 }
 
@@ -138,9 +167,11 @@ func (a *App) Replaced() []string {
 func (a *App) forgetOthers(folders []supervisor.Folder) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	maps.DeleteFunc(a.seen, func(dir string, _ fs.FileInfo) bool {
+	other := func(dir string, _ fs.FileInfo) bool {
 		return !slices.ContainsFunc(folders, func(f supervisor.Folder) bool { return f.Dir() == dir })
-	})
+	}
+	maps.DeleteFunc(a.seen, other)
+	maps.DeleteFunc(a.known, other)
 	a.replaced = slices.DeleteFunc(a.replaced, func(name string) bool {
 		return !slices.ContainsFunc(folders, func(f supervisor.Folder) bool { return f.Name == name })
 	})
@@ -180,37 +211,45 @@ func (a *App) opensLocked() {
 // answer holds up the one goroutine that asked it, not one more every
 // time somebody asks.
 type looks struct {
-	stat func(string) (fs.FileInfo, error) // os.Stat; tests replace it
-	mu   sync.Mutex
-	open map[string]*look
+	stat   func(string) (fs.FileInfo, error) // os.Stat; tests replace it,
+	access func(string, uint32) error        // and syscall.Access
+	mu     sync.Mutex
+	open   map[string]*look
 }
 
 type look struct {
 	done   chan struct{} // closed once the rest is known
 	there  bool          // gosftpd can open it, as far as a look tells
 	dir    fs.FileInfo   // the directory that is there, nil for none or one not to be looked at
+	above  fs.FileInfo   // when none is there: the nearest thing that is, the file in its place or a directory above it
 	closed bool          // it is there, but this user has no permission to open it
 	locked bool          // nor to write to it
 }
 
-// ask looks for the directory dir with stat. It does not open it, which
-// would have macOS ask the person about a folder that it protects. That
-// macOS keeps one from programs (EPERM) is for gosftpd to report: only the
-// permissions of the folder count here (EACCES).
-func (l *look) ask(dir string, stat func(string) (fs.FileInfo, error)) {
+// ask looks for the directory dir with stat and access. It does not open
+// it, which would have macOS ask the person about a folder that it
+// protects. That macOS keeps one from programs (EPERM) is for gosftpd to
+// report: only the permissions of the folder count here (EACCES).
+func (l *look) ask(dir string, stat func(string) (fs.FileInfo, error), access func(string, uint32) error) {
 	const mayOpen, mayWrite = 4 | 1, 2 // R_OK|X_OK, W_OK
 	fi, err := stat(dir)
 	switch {
 	case err == nil && fi.IsDir():
 		l.dir = fi
-		l.closed = errors.Is(syscall.Access(dir, mayOpen), syscall.EACCES)
+		l.closed = errors.Is(access(dir, mayOpen), syscall.EACCES)
 		l.there = !l.closed
-		err = syscall.Access(dir, mayWrite)
+		err = access(dir, mayWrite)
 		l.locked = errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EROFS)
 	case errors.Is(err, syscall.EACCES): // in a directory that may not be searched
 		l.closed = true
 	case errors.Is(err, fs.ErrPermission):
 		l.there = true
+	default:
+		l.above = fi
+		for err != nil && dir != filepath.Dir(dir) {
+			dir = filepath.Dir(dir)
+			l.above, err = stat(dir)
+		}
 	}
 }
 
@@ -226,12 +265,15 @@ func (ls *looks) at(dir string) *look {
 		ls.open = map[string]*look{}
 	}
 	ls.open[dir] = l
-	stat := ls.stat
+	stat, access := ls.stat, ls.access
 	if stat == nil {
 		stat = os.Stat
 	}
+	if access == nil {
+		access = syscall.Access
+	}
 	go func() {
-		l.ask(dir, stat)
+		l.ask(dir, stat, access)
 		ls.mu.Lock()
 		delete(ls.open, dir)
 		ls.mu.Unlock()

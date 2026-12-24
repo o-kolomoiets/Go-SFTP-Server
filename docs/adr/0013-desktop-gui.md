@@ -373,21 +373,37 @@ Otherwise the environment could:
     nothing and so brings up no question of macOS), and refuses one that
     the person may not open; one that they may not write to becomes
     read-only. A folder that is closed to them later is marked, and what to
-    do about it said, as for one that is gone. Only `EACCES` counts: macOS
+    do about it said, as for one that is gone. gosftpd still has it open:
+    whoever is connected is refused like everybody else, and can use it
+    again as soon as it is opened. Only `EACCES` counts: macOS
     answers `EPERM` for Documents and the like until the person allows
     them, which it asks once gosftpd opens them.
   - What gosftpd refuses by its rules the window refuses before it asks
-    gosftpd, in words that name the folder and not the mount: one inside
-    another or around it, and one that holds the app's own state directory.
+    gosftpd, in words that name the folder and not the mount, such as one
+    that holds the app's own state directory. For one inside another or
+    around it, the window asks whether to share it instead: "remove the
+    other one first" could not be followed when that was the only folder,
+    as the last one cannot be removed. Nobody gets access to the new folder
+    by it, whatever its name is.
   - gosftpd keeps a folder's directory open, and so would share it on after
     it was moved, deleted or replaced by another one at the same path. The
     window compares the directory it finds with the one gosftpd opened, and
-    has it reload when they differ, also when a folder is back. It says that
-    another one took the place, which may hold files that nobody meant to
-    share; while it does not share, it compares with what it found before.
-    Not when the
+    has it reload when they differ, also when a folder is back. Not when the
     folder's disk does not answer: then a reload changes nothing, and
     gosftpd makes one by itself when it does.
+  - Another directory in a folder's place may hold files that nobody meant
+    to share, so the window says that it is another one. It compares, by
+    device and inode number, with the last one there that could be shared,
+    also when there was none for a while or a closed one, and also while it
+    does not share. When the folder's disk goes too, it forgets which one it
+    was: FAT, exFAT and network disks may number a folder anew once they are
+    back, and a window that calls a folder another one each time its disk is
+    connected teaches people not to read that. So another folder on a disk
+    that was away goes unnoticed, and so does one made anew in place of a
+    deleted one while the app does not share, when it gets the number of
+    that one, as on ext4. Its time of birth would tell the two apart, but
+    on Linux Go's standard library does not read it, and not every file
+    system has one.
 - **Reloads.** The GUI sends one SIGHUP at a time and waits for its
   `server.reload` event in the audit log (`result`, `reason`,
   `restart_required`) before sending the next: two quick signals can give
