@@ -97,7 +97,7 @@ func TestFaults(t *testing.T) {
 	}
 	for _, a := range accepted {
 		for fn, n := range a.statements {
-			most[kind{fn, a.harm}] = n
+			most[kind{fn, a.harm}] += n
 		}
 	}
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
