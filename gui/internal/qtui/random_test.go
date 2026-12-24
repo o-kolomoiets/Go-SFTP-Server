@@ -230,10 +230,27 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 		b, _ := os.ReadFile(number)
 		return string(b)
 	}
+	tells := map[string]string{ // what the status says of how it stands with Docs
+		"open": " again.", "another": "Docs is another folder now", "gone": "The folder Docs was not found",
+		"closed": "so it cannot be shared", "closed, but used": "but people can still reach files in it",
+	}
 	told := func() { // by gosftpd's restart, for a change or once nobody is connected
-		if strings.Contains(status(w), "Docs is another folder now") {
-			last, shared = "open", d.at
+		said := status(w)
+		for how, text := range tells {
+			switch {
+			case how == "open" || !strings.Contains(said, text):
+			case how == "another":
+				last, shared = "open", d.at
+			default: // it was not made, for that reason
+				last = how
+			}
 		}
+	}
+	check := func() {
+		t.Helper()
+		look(t, w)
+		// A restart follows that waited only for what the look found.
+		waitFor(t, "the look, and what it brings about", func() bool { return !w.busy && w.state == sharing && !w.restartDue() })
 	}
 	ops := []string{"away", "back", "make", "close", "close to lists", "open", "shut", "unshut", "refuse", "obey", "obey", "change", "connect", "disconnect", "look", "look", "look", "look"}
 	trace := []string{""}
@@ -282,13 +299,11 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 			continue
 		}
 
-		look(t, w)
-		settled(t, w, "a look", sharing)
+		check()
 		asked, said := reloads(t, a), status(w)
 		anew := func(c string) { _, _ = sftp(t, w, "partner", key, "-"+c+"\n") }
 		served := get(anew)
-		look(t, w)
-		settled(t, w, "a second look", sharing)
+		check()
 		wrong := func(format string, args ...any) {
 			t.Helper()
 			t.Errorf("%s\n after %s\n directory %d, modes %v, closed above %v; the status says %q", fmt.Sprintf(format, args...), strings.Join(trace[max(0, len(trace)-40):], ", "), d.at, d.mode, d.shut, said)
@@ -313,12 +328,8 @@ func foldersAtRandom(t *testing.T, own, landlock bool, looks int, random *rand.R
 		}
 		now := stands(reached)
 		isNew := now != last || now == "another" && !refused
-		tells := map[string]string{
-			"open": " again.", "another": "Docs is another folder now", "gone": "The folder Docs was not found",
-			"closed": "so it cannot be shared", "closed, but used": "but people can still reach files in it",
-		}[now]
-		if isNew && !strings.Contains(said, tells) {
-			wrong("the status does not say %q", tells)
+		if isNew && !strings.Contains(said, tells[now]) {
+			wrong("the status does not say %q", tells[now])
 		}
 		for text, may := range map[string]bool{
 			"The folder Docs was not found":             now == "gone",

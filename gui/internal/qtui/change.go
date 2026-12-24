@@ -385,17 +385,17 @@ func (w *Window) keepers() []string {
 	return names
 }
 
-// gain are the people who are connected and may do more now than before, or
-// have one of the folders of back at all, only once they connect again.
+// gain are the people who are connected and may do more in a folder now than
+// before, or have one of those of back at all, only once they connect again.
 func (w *Window) gain(before served, back []string) []string {
 	var names []string
 	for _, s := range w.snap.Connected {
 		had, _ := before.to(s.User)
 		now, _ := w.now().to(s.User)
-		got := w.got(s)
-		more := narrows(now.access, had.access) && narrows(now.access, got.access)
-		for _, folder := range back {
-			more = more || now.access[folder] != "" && got.access[folder] == ""
+		got, more := w.got(s), false
+		for folder, p := range now.access {
+			more = more || !includes(had.access[folder], p) && !includes(got.access[folder], p) ||
+				p != "" && got.access[folder] == "" && slices.Contains(back, folder)
 		}
 		if more && !slices.Contains(names, s.User) {
 			names = append(names, s.User)

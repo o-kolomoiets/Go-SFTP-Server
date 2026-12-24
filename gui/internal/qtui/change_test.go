@@ -69,14 +69,16 @@ func TestKeepersAndGain(t *testing.T) {
 	both := map[string]string{"In": "upload", "Docs": "read"}
 	all := config(nil, two, "active", both)
 	one := config(nil, two, "active", map[string]string{"In": "upload"})
+	less := config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"})
+	more := config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"})
 	for _, tc := range []struct {
 		what             string
 		got, before, now served // what amy got as they connected, before the change, and after it
 		keep, gain       bool
 	}{
 		{"nothing", all, all, all, false, false},
-		{"less access", all, all, config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
-		{"more access", all, all, config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
+		{"less access", all, all, less, true, true},
+		{"more access", all, all, more, false, true},
 		{"a folder taken away", all, all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
 		{"a folder made read-only", all, all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
 		{"disabled", all, all, config(nil, two, "disabled", both), false, false}, // the reload ends it
@@ -87,6 +89,7 @@ func TestKeepersAndGain(t *testing.T) {
 		{"a folder that went missing", all, all, missing(all, "Docs"), true, false},
 		{"a folder that is back", missing(all, "Docs"), missing(all, "Docs"), all, false, true},
 		{"a folder that is back, and was never gone for them", all, missing(all, "Docs"), all, false, false},
+		{"the same, and they have less of another than they may", less, missing(more, "Docs"), more, false, false},
 		{"a folder where they got nothing", shut(all, "Docs"), shut(all, "Docs"), shut(all, "Docs"), false, false},
 		{"a folder where nobody gets anything now", all, all, shut(all, "Docs"), true, false},
 		{"another setting that waits", all, all, waiting(all, "metrics.listen"), false, false},
