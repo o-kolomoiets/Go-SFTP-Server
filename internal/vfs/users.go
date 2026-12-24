@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"cmp"
 	"os"
 	"time"
 )
@@ -41,9 +42,11 @@ type ownEntry struct {
 	// unfinished: the last upload broke off or was refused, and no rename
 	// since. The file's mark says so for longer, where there is one.
 	unfinished bool
-	// passed: the user uploaded to the name again since, and the upload went
-	// elsewhere (a copy, a temporary file): a client that resumes it by this
-	// name would append its end to the older file.
+	// passed: a client that goes on with an upload by this name does not mean
+	// the file, and would add the end of another one to it. The user has
+	// uploaded to the name again since, and the upload went elsewhere (a copy,
+	// a temporary file). Or they have renamed the file after an upload that
+	// ended well, and so say that it was not cancelled.
 	passed bool
 	// broken: the file is not what the client sent up to its size, whatever
 	// its name: nobody may continue it.
@@ -289,7 +292,7 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 		broken := e.broken || !keep && s.uploading(v, cur)
 		e = ownEntry{arrived: e.arrived, unfinished: e.unfinished, passed: e.passed, session: e.session}
 		if !keep {
-			e = ownEntry{session: s.id}
+			e = ownEntry{session: s.id, passed: e.arrived}
 		}
 		e.id, e.broken = identify(cur), broken
 		s.record(v, to, e, nil)
@@ -353,34 +356,26 @@ func (s *Session) told(v *view, rel string) (file string, h *WriteHandle) {
 }
 
 // shown returns the file for which STAT of rel answers, unless the session is
-// writing that itself.
+// writing that itself, and notes that its client is told so.
 func (s *Session) shown(v *view, rel string) string {
-	if r, ok := s.redirectFor(v, rel); ok {
-		return r.final
-	}
-	return rel
-}
-
-// redirectFor returns the live redirect of a requested path.
-func (s *Session) redirectFor(v *view, rel string) (redirect, bool) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	st := t.lookup(s.user)
 	if st == nil {
-		return redirect{}, false
+		return rel
 	}
 	k := userKey{v.m.dir, rel}
 	r, ok := st.redirects.get(k)
-	if !ok {
-		return redirect{}, false
-	}
-	if r.open == nil && t.now().After(r.until) {
+	if ok && r.open == nil && t.now().After(r.until) {
 		st.redirects.delete(k)
 		t.tidy(s.user)
-		return redirect{}, false
+		r = redirect{}
 	}
-	return r, true
+	if n, _ := st.sent.get(k); n != nil {
+		n.answers(s.id, r.final)
+	}
+	return cmp.Or(r.final, rel)
 }
 
 // setRedirect sets the redirect of requested, for RedirectTTL from now or,

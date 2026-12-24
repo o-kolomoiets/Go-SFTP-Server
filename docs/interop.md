@@ -70,7 +70,13 @@ original stays; `rclone sync` and repeated `copy` runs therefore add a copy
 each time the content differs. For folders that are synced, use
 `on_conflict = "version"`: the file keeps its name and the previous content
 goes to `.versions`, which `rclone sync` does not see and so does not try to
-delete. Use `--inplace` to upload directly to the final name.
+delete.
+
+`--inplace` uploads directly to the final name. Do not use it with an account
+that may delete files: when the source of an upload fails, rclone closes what
+it has sent so far like a whole file and then deletes the name. If the upload
+became a copy, that deletes the older file, since gosftpd cannot know that
+rclone means the new one.
 
 With `server.host_certificates = true`, rclone (like other Go programs)
 prefers the certificate and fails with "ssh: no authorities for hostname"

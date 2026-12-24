@@ -229,8 +229,14 @@ finished files, a systemd unit of your own, or a script that runs
     the file it starts an upload, further on it continues the file.
   - When an upload under a temporary name had broken off, and the client sent
     the file again under that name and renamed it, the broken one got the
-    final name. The rename now moves the file that the client sent
+    final name. The rename now moves the file that the client sent, also when
+    it comes on another connection, as rclone's may
     ([Temporary names](docs/configuration.md#temporary-names) says when).
+  - A client that finds its file complete after a crash of gosftpd sends
+    nothing more: WinSCP opens and closes the file, and JSch only renames it.
+    When the crash had left a gap of zeros in the file, nobody noticed. Now
+    the CLOSE or the RENAME is refused, the file is cut in front of the gap,
+    and the next attempt sends the rest.
   - A client that went on with a file which was gone by then, because a hook
     had moved it or somebody had deleted it, got a new file that began with
     zeros. It is told now, and nothing of that file stays.
@@ -243,7 +249,9 @@ finished files, a systemd unit of your own, or a script that runs
 - When an upload to the name of an existing file had failed, a client that
   cleaned up by deleting that name, as `rclone --inplace` does, deleted the
   older file if its user may delete files. It now deletes what is left of the
-  upload.
+  upload, if gosftpd knows by then that it has failed:
+  [docs/interop.md](docs/interop.md#rclone) says when `--inplace` is a risk
+  all the same.
 - `auth.failure` in the audit log had no `user` for a client that gave up
   because the server does not offer its login method.
 - An internal error (a Go panic) in one SFTP session ended the whole server,

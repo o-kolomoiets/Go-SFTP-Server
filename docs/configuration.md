@@ -360,6 +360,14 @@ gosftpd remembers it instead:
   moved. A listing on another connection of the same user counts from a minute
   after the upload on, so a script that sends many files and renames them all
   at the end should have an account of its own, or remove old files first.
+- **The same goes for the user's other connections**, for a minute after the
+  upload: rclone uploads on one connection and renames on another. A client
+  that asks for the size of the name and is told that of the upload
+  ([`stat_redirect`](#upload-conflicts)) means that file from then on, even
+  if its upload broke off: JSch, which connects again and finds the file
+  complete, only renames it. A person with the same account who renames the
+  older file within this minute, and has not listed the directory since the
+  upload, moves the newer one as well.
 - **A piece does not get the final name when there is a whole file.** If the
   file that has the name is known not to be whole, because its upload broke
   off, was refused or still runs, a RENAME moves the whole file that the user
@@ -369,16 +377,18 @@ gosftpd remembers it instead:
 - **A REMOVE removes the file that has the name**, so `rm report.pdf` after a
   `put` that went to `report (1).pdf` removes `report.pdf`. Only a client that
   cleans up after a failure means something else: for a minute after an upload
-  that went elsewhere has failed, a REMOVE of the name removes what is left of
-  that upload. A listing ends this, and so does an upload that gets the name.
+  that went elsewhere has failed, a REMOVE of the name, on any connection of
+  the user, removes what is left of that upload, and fails if nothing is. A
+  listing ends this, and so does an upload that gets the name.
 - If what the client means is gone, both fail, and the older file stays: "what
   was sent to this name is gone; the file that has it now is another one".
 
 The audit log names the file in `actual_path`. The older file stays as it is:
 delete a leftover `NAME.filepart` when nobody needs it any more. gosftpd
-remembers this for the last 4096 names of each user, and forgets it when it is
-restarted. [ADR 0017](adr/0017-what-a-client-means.md) has the reasons, and what
-gosftpd cannot know.
+remembers this for the last 4096 names of each user and the last 16 uploads to
+each name, and forgets it when it is restarted. [ADR
+0017](adr/0017-what-a-client-means.md) has the reasons, and what gosftpd cannot
+know.
 
 ### Resuming uploads
 
@@ -402,6 +412,12 @@ immutable", or "the file ends before the place where this upload goes on;
 resume it again". The same goes for a client that goes on with a file which is
 gone since it asked for the size.
 
+A client that finds its file complete has nothing left to send. WinSCP opens
+the file then and closes it, and programs with JSch only rename it. Both say
+that the file is whole, so gosftpd refuses that when it is not: when the file
+is gone or shorter than the client was told, or when a crash has left a gap in
+it (see below).
+
 A file that a client opens for reading *and* writing can only be written
 (sshfs does so when a program updates a file): reading from it fails, and
 changes nothing.
@@ -421,15 +437,17 @@ With `own`, the default, a file is a user's own unfinished upload when
   restarted. The mark ends once an upload of theirs to the file ends well,
   they rename the file, or somebody else writes to it: another user, or a
   program on the host that leaves the file with another size;
-- or they uploaded it within the last hour, nobody has changed it since and
-  gosftpd was not restarted: a client that cancels an upload closes the file
-  like one that has sent all of it, and a server cannot tell them apart.
+- or they uploaded it within the last hour, nobody has changed or renamed it
+  since and gosftpd was not restarted: a client that cancels an upload closes
+  the file like one that has sent all of it, and a server cannot tell them
+  apart.
 
 A connection that breaks after the last byte and before the client closes the
-file leaves a whole file that counts as unfinished. That does no harm, and
-ends as described above. Under `on_conflict = "reject"` its user cannot send
-the file again under that name, but can continue it, with nothing left to
-send, or rename it.
+file leaves a whole file that counts as unfinished. Its user can continue it,
+with nothing left to send, or rename it, which ends the mark. Once they have
+sent the file again to the same name, a rename moves the newer one
+([Temporary names](#temporary-names)). Under `on_conflict = "reject"` they
+cannot send it again under that name.
 
 Neither counts once the user has uploaded to the name again and that upload
 went to another file (a copy, or a temporary file under `version`): the end
@@ -467,8 +485,9 @@ upload to the file cuts it in front of the gap when it opens it. PuTTY and
 FileZilla notice, and go on from there. OpenSSH and WinSCP have asked for the
 size before: their first attempt is refused ("the end of this unfinished
 upload was damaged and is cut off now; resume it again"), and the next one
-goes on. What the file had before that upload is never cut. What a crash can
-leave all the same is in
+goes on. So is a client that found the file complete, when it closes or
+renames it, until it has asked for the size again. What the file had before
+that upload is never cut. What a crash can leave all the same is in
 [operations.md](operations.md#stop-restart-and-interrupted-uploads).
 
 A program that writes the parts of a file side by side, such as a downloader

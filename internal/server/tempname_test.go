@@ -174,6 +174,74 @@ func TestFirstWriteRefused(t *testing.T) {
 	}
 }
 
+// rclone uploads on one connection and renames on another. The name means the
+// same file there: the one that was sent, not the older one that has it.
+func TestRenameOnAnotherConnection(t *testing.T) {
+	e := start(t, vfs.ConflictRename, false)
+	c, other := e.sftp(t), e.sftp(t)
+	writeRemote(t, c, "/x.tmp", "older")
+	writeRemote(t, c, "/x.tmp", "newer")
+	if err := other.Rename("/x.tmp", "/x"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"x": "newer", "x.tmp": "older"} {
+		if got := readFile(t, filepath.Join(e.share, name)); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	want := []map[string]any{{
+		"event": "fs.rename", "path": "/x.tmp", "actual_path": "/x (1).tmp", "target_path": "/x", "final_path": "/x",
+		"uploaded": true, "result": "ok",
+	}}
+	if got := eventsOf(t, e, "fs.rename"); !slices.EqualFunc(got, want, maps.Equal) {
+		t.Errorf("events %v, want %v", got, want)
+	}
+}
+
+// A client that finds its file at the full size sends nothing. When the file
+// is another one by the time it is closed, the CLOSE is refused, and the audit
+// log says why.
+func TestNothingLeftToSend(t *testing.T) {
+	for _, atomic := range []bool{false, true} {
+		for name, change := range map[string]func(path string) error{
+			"gone":    os.Remove,
+			"shorter": func(path string) error { return os.Truncate(path, 2) },
+		} {
+			e := startWith(t, startOpts{policy: vfs.ConflictRename, mount: func(o *vfs.MountOptions) { o.AtomicUploads = atomic }})
+			c := e.sftp(t)
+			path := filepath.Join(e.share, "a.txt")
+			if fi, err := c.Lstat("/a.txt"); err != nil || fi.Size() != int64(len("original content")) {
+				t.Fatalf("LSTAT = %v, %v", fi, err)
+			}
+			if err := change(path); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(path)
+			f, err := c.OpenFile("/a.txt", os.O_WRONLY|os.O_CREATE)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); statusCode(err) != 4 {
+				t.Errorf("%s: CLOSE: %v", name, err)
+			}
+			if after, _ := os.ReadFile(path); string(after) != string(before) {
+				t.Errorf("%s: the file has %q", name, after)
+			}
+			if _, err := os.Lstat(path); (err != nil) != (name == "gone") {
+				t.Errorf("%s: %v", name, err)
+			}
+			want := []map[string]any{
+				{"event": "fs.denied", "op": "fs.upload", "path": "/a.txt", "reason": "the file ends before the place where this upload goes on; resume it again", "result": "denied"},
+				{"event": "fs.upload", "path": "/a.txt", "final_path": "/a.txt", "conflict": "none", "bytes": 0.0, "result": "denied"},
+			}
+			if got := eventsOf(t, e, "fs.denied", "fs.upload"); !slices.EqualFunc(got, want, maps.Equal) {
+				t.Errorf("%s, atomic %v: events %v, want %v", name, atomic, got, want)
+			}
+			checkSchema(t, auditLines(t, e.auditLog.String()))
+		}
+	}
+}
+
 // Two uploads of one name on one connection each know their own file, and
 // the client that renames the name means the later one.
 func TestTwoUploadsOfOneName(t *testing.T) {

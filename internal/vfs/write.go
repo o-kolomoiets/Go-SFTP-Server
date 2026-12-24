@@ -271,6 +271,7 @@ func (h *WriteHandle) truncate(size int64) (err error) {
 		return osError(err)
 	}
 	h.changed.Store(true)
+	h.s.sizes.forget(h.v, h.requested, h.rel)
 	h.wrote(0)
 	return nil
 }
@@ -458,8 +459,8 @@ func (h *WriteHandle) Located() Where {
 }
 
 // Close finishes the upload. When aborted (the connection broke), or refused
-// for where it began, and no byte was written to a file this upload created,
-// the empty file is removed.
+// for where it began or because the file that it went on with is gone, and no
+// byte was written to a file this upload created, the empty file is removed.
 func (h *WriteHandle) Close(aborted bool) error {
 	if h.und != nil {
 		return h.closeUndecided(aborted)
@@ -487,7 +488,13 @@ func (h *WriteHandle) Close(aborted bool) error {
 		if !finished {
 			h.endWhole()
 		}
-		removed = (aborted || h.behind.Load()) && h.reserved && h.written.Load() == 0 && h.removeIfUnused()
+		var why error
+		if finished {
+			why = h.nothingSent()
+			finished = why == nil
+		}
+		removed = (aborted || h.behind.Load() || why != nil) &&
+			h.reserved && h.written.Load() == 0 && h.removeIfUnused()
 		// A resume that wrote nothing changed nothing: its entry (ADR 0010)
 		// and the file's mark stay as they were.
 		wrote := h.written.Load() > 0 || h.changed.Load()
@@ -501,7 +508,7 @@ func (h *WriteHandle) Close(aborted bool) error {
 			h.info = st
 		}
 		h.closed.Store(true)
-		h.closeErr = osError(h.f.Close())
+		h.closeErr = cmp.Or(osError(h.f.Close()), why)
 		if record && st != nil {
 			h.s.closedCreated(h, st, h.arrived(aborted))
 		}
@@ -550,6 +557,9 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	h, err := s.openWrite(v, file, fl)
 	if err != nil {
 		return nil, err
+	}
+	if fl.Trunc || fl.Excl {
+		s.sizes.forget(v, rel, h.rel) // the client does not go on with a file
 	}
 	return s.start(v, rel, h)
 }
@@ -647,14 +657,20 @@ func (s *Session) openNew(v *view, rel string, fl OpenFlags) (*WriteHandle, erro
 		return nil, err
 	}
 	h.excl = opts.AtomicUploads && fl.Excl
-	switch last := s.lastSize.Load(); {
-	case fl.Trunc:
+	switch told, _ := s.sizes.of(v, rel); {
+	case fl.Trunc, fl.Excl && !fl.Append:
 	case fl.Append:
 		h.startErr = ErrPastEnd
-	case last != nil && last.v == v && last.rel == rel:
-		h.startGone, h.startErr = last.size, ErrPastEnd
+	case told > 0:
+		h.startGone, h.startErr = told, ErrPastEnd
 	}
 	return h, nil
+}
+
+// replaces reports whether the user may replace every file, and so go on with
+// it, too.
+func (v *view) replaces() bool {
+	return v.opts().OnConflict == ConflictOverwrite && v.perm.Has(PermOverwrite)
 }
 
 // mayReplace returns why the policy refuses every upload over the existing
@@ -708,7 +724,7 @@ func (s *Session) openConflict(v *view, rel string, fl OpenFlags) (*WriteHandle,
 		// resume does; checked on the open file before a truncation.
 		_, own, _, _ := s.look(v, rel, f)
 		h, now, err := s.resumed(v, &WriteHandle{rel: rel, f: f, conflict: ConflictOverwritten, inPlace: !fl.Trunc, truncOpen: fl.Trunc}, own)
-		if err == nil && !fl.Trunc && h.crashed(now) {
+		if err == nil && !fl.Trunc && h.opened.crashed(now) {
 			_, err = h.cutAtGap(now.Size())
 		}
 		if err != nil {
@@ -754,7 +770,7 @@ func isResume(fl OpenFlags) bool { return fl.Append || (!fl.Creat && !fl.Trunc) 
 // gets "existing data is immutable" instead of overwriting the file.
 func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle, error) {
 	opts := v.opts()
-	replaces := opts.OnConflict == ConflictOverwrite && v.perm.Has(PermOverwrite)
+	replaces := v.replaces()
 	plain := !appendOnly && replaces
 	switch {
 	case plain:
@@ -796,7 +812,7 @@ func (s *Session) openResume(v *view, rel string, appendOnly bool) (*WriteHandle
 		err = ErrBusy
 	case mine && !unfinished:
 		err = ErrNotOwnUpload
-	case h.crashed(now) && (h.opened.user == s.user || replaces):
+	case h.opened.crashed(now) && (h.opened.user == s.user || replaces):
 		cut, err = h.cutAtGap(now.Size())
 	}
 	if err == nil && cut && appendOnly {

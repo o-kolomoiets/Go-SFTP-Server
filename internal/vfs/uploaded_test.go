@@ -352,7 +352,7 @@ func TestUploadedOverwriteInPlace(t *testing.T) {
 // are not news for hooks.
 func TestUploadedEmptyResumes(t *testing.T) {
 	t.Parallel()
-	s, _, _ := partner(t, DefaultMountOptions())
+	s, _, _ := partner(t, anyFile())
 	if _, err := upload(t, s, "/z.filepart", put, "z"); err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,8 @@ opened, created and changed nothing yet. Then:
 - a client that closes the handle without either has changed nothing. No copy
   appears, no hook fires, and the audit log has no `fs.upload`. Times that it
   sets on the handle are accepted and ignored, and a write without data says
-  nothing.
+  nothing. But it takes the file for whole, see [Nothing left to
+  send](#nothing-left-to-send).
 
 If the first write is refused, every later request on the handle and the
 CLOSE get the same answer. The audit log has one `fs.denied` event, and the
@@ -82,10 +83,40 @@ before the place where this upload goes on; resume it again" when its first
 write begins further on, and nothing of it stays:
 
 - with APPEND, wherever that is;
-- without APPEND and TRUNC, at exactly the size that gosftpd last told this
-  session, if that was the size of this name and the client has not removed or
-  moved the file itself. Anywhere else is allowed: programs on sshfs create a
-  file and write where they like.
+- without APPEND, TRUNC and EXCL, at exactly the size that gosftpd last told
+  this session, if that was the size of this name and the client has not
+  removed, moved or changed the file itself, nor heard that it is gone.
+  Anywhere else is allowed: programs on sshfs create a file and write where
+  they like.
+
+### Nothing left to send
+
+When a connection breaks after the last byte, the client connects again, finds
+its file at the full size and has nothing left to send. WinSCP then opens the
+file, closes it and renames it, and JSch only renames it. Either says that the
+file is whole, and a review found two cases in which it is not:
+
+- a crash has left a gap in it. gosftpd looks for that when an upload goes on
+  ([ADR 0015](0015-resume-own-uploads.md#after-a-crash)), but here none does,
+  and the final name got a file with zeros in the middle;
+- the file is gone, or shorter than the client was told: when an upload that
+  has lost bytes ends, its file is cut in front of them.
+
+So gosftpd refuses the CLOSE of an upload on which nothing was sent, as it
+would refuse the first write, when the file has such a gap, which is cut then
+("the end of this unfinished upload was damaged and is cut off now; resume it
+again"), when an upload that still runs has lost bytes of it ("file is busy"),
+and when it is gone or shorter than this session was told last ("the file
+ends before the place where this upload goes on; resume it again"). The RENAME
+of an unfinished upload is refused for the same reasons, under every `resume`.
+
+It is refused each time until the client can know better: it has asked for the
+size of that file again, listed the directory, or connected anew. Then a
+RENAME moves the piece as it is, because a person may want it out of the way.
+gosftpd remembers for each session the size that it told last, and up to 1024
+files that have become shorter than their client believes. It looks for a gap
+only in files that the user may go on with; another user's piece is renamed as
+it is.
 
 ### Reading from an upload fails
 
@@ -110,16 +141,30 @@ session is an SFTP session; two of them over one SSH connection are two.)
 **The session's own last upload to the name counts first**, or its last move
 to it, whatever file has the name now, for as long as the session lasts:
 WinSCP may wait for minutes for the answer to a question. After an upload that
-failed that is 60 seconds. A RENAME of the name moves that file and not the
-older one,
+failed that is 60 seconds. If it failed, is gone or was given up, and the user
+has sent the whole file again since, on whichever connection, that one counts
+instead. A client gives an upload up by asking to remove the name, also when
+it may not delete files. rclone does so when the source of its upload ends too
+early: it closes that upload like any other, finds that the sizes differ, and
+sends the file again.
 
-- unless the client may know both files, because it has listed the directory
-  or read the older one since: then the file that it names is meant. A listing
-  by another connection of the user counts once 60 seconds have passed since
-  the upload ended, because a program that transfers files in the background
-  shows the directory meanwhile;
-- unless its upload failed, and the user has sent the whole file again since
-  on another connection: then that one is moved.
+**A session that has sent nothing to the name means the user's last upload to
+it that ended well**, for 60 seconds after its end. rclone uploads on one
+connection, and sets the times of the file and moves it on any other. STAT and
+SETSTAT answer for the same file meanwhile (`stat_redirect`). There is one
+exception: when a session asks for the size of the name, and the answer is
+about an upload that went elsewhere, the session means that upload from then
+on, also when it failed or still runs, until a STAT of the name is answered
+for another file. A client that finds its file complete on a new connection
+has nothing left to send, and JSch then renames it without opening it.
+
+A RENAME of the name moves that file and not the older one, unless the client
+may know both, because it has listed the directory or read the older one since:
+then the file that it names is meant, if there is one. A listing by another
+connection of the user counts once 60 seconds have passed since the upload
+ended, because a program that transfers files in the background shows the
+directory meanwhile. It never counts for a session that was told about the
+upload by a STAT.
 
 If the file is gone, the rename fails: "what was sent to this name is gone;
 the file that has it now is another one" ("no such file" for the client). The
@@ -130,12 +175,11 @@ name by now, or if the user has sent it again since and it got the name.
 that is known not to be whole. Its upload is still running, broke off or was
 refused. If the user has sent a whole file to that name since the piece began,
 within the last hour, that one is moved, whichever session sent it and whoever
-has listed the directory. rclone uploads on one connection and moves on
-another, some programs list the directory between the upload and the rename,
-and nobody wants a piece under the final name. For the same reason a rename by
-its user ends the mark of an unfinished upload (ADR 0015): a client that
-renames a file says that it is whole, also when its connection broke right
-before the CLOSE.
+has listed the directory. Some programs list the directory between the upload
+and the rename, and nobody wants a piece under the final name. For the same
+reason a rename by its user ends the mark of an unfinished upload (ADR 0015): a
+client that renames a file says that it is whole, also when its connection
+broke right before the CLOSE.
 
 Once a file has been moved, by any of its names and on any connection of the
 user, the names that it was sent to do not stand for it any more. The session
@@ -157,9 +201,8 @@ up when
 - the session's last upload to the name, or the last one of the user, has
   failed within the last 60 seconds: broke off, or had a request refused.
   rclone sends such a REMOVE after every upload that fails, on any of its
-  connections. With `--inplace`, when it uploads under the final name, it used
-  to delete the older file by it, which the conflict policy is there to
-  protect;
+  connections. With `--inplace`, when it uploads under the final name, it
+  deleted the older file by it, which the conflict policy is there to protect;
 - or the session's own upload is still open. Up to version 1.75 rclone does
   not close the file of a failed upload before it removes it.
 
@@ -179,11 +222,12 @@ was another one, `fs.rename`, `fs.remove` and `fs.setstat` name it in
 check looks at the file that is moved: with the `upload` preset it is the
 user's own upload.
 
-All this is in memory, for the last 4096 names of each user and the last 16
-uploads to each. A name to which everything got takes no place. The stat
-redirect (`stat_redirect`, 60 seconds) stays what it was: it answers questions
-about the name, and moves nothing. So on a connection that lasts, a STAT of the
-name can tell of the older file while a RENAME moves the one that was sent.
+All this is in memory, for the last 4096 names of each user, and for each name
+the last 16 uploads and what the last 16 sessions saw of it. A name to which
+everything got takes no place. The stat redirect (`stat_redirect`, 60 seconds)
+answers questions about the name and moves nothing, but what it answered is
+noted. After those 60 seconds, a STAT of the name tells of the older file,
+while a RENAME by the connection that sent the newer one still moves that.
 
 ## Consequences
 
@@ -205,17 +249,34 @@ name can tell of the older file while a RENAME moves the one that was sent.
   kept what a client deletes. Keeping it is an idea for later (ROADMAP §5,
   backlog).
 - An upload that its client cancelled ends with a CLOSE, like a whole one
-  (ADR 0015). gosftpd cannot know it as a piece: after a listing, or on
-  another connection, a rename of the name moves it. And when the client
-  removes the name after it cancelled a second upload, the older file goes,
-  as before.
+  (ADR 0015). gosftpd cannot know it as a piece until the client asks to
+  remove the name: before that, or after a listing, a rename of the name moves
+  it. And when the client removes the name after it cancelled a second upload,
+  the older file goes, as before.
 - A file that somebody changed in place after the upload, such as a hook, is
   not taken for the one that was sent any more. The rename by the old name
   then fails, with nothing moved. Hooks should leave files under a temporary
   name alone ([hooks.md](../hooks.md#a-file-arrived)).
-- When a program removes a temporary name by one connection, sends the file
-  again by a second and renames it by the first, the first one still means
-  what it sent itself.
+- **rclone can still delete the older file with `--inplace`**, if its user may
+  delete files. When the source of its upload fails, gosftpd sees nothing
+  fail: rclone closes the upload like any other or, up to version 1.75, leaves
+  it open. The REMOVE that follows is the one of a person who deletes the file
+  that they see, unless it comes on the connection that has the upload open
+  ([interop.md](../interop.md#rclone)).
+- **A person or another program with the same account** that renames the older
+  file by its name within a minute after an upload to that name, and has not
+  listed the directory since, moves the newer one. Nothing is lost, but the
+  two names are swapped; `actual_path` in the audit log tells. If the newer
+  file is gone, the rename fails within that minute.
+- Two programs that use one account and the same temporary name at the same
+  time each move their own file. That can fail when one of them asks to remove
+  the name while the other uploads, because gosftpd cannot know whose upload
+  that gives up: if the first then sends its file again, and the other renames
+  before the first does, it moves the first one's file.
+- When somebody with the same account deletes what a client has sent, by the
+  name that it really has, and lists the directory, a rename by the client
+  more than a minute later moves the older file: the client counts as one
+  that knows both.
 - A person who sees a piece and the whole file next to it, and moves the piece
   away, moves the whole file. They have to delete the piece instead.
 - After a restart, or once a directory has been moved, nothing is known of
@@ -251,6 +312,11 @@ name can tell of the older file while a RENAME moves the one that was sent.
   `rm` of a file that was sent again said "no such file", and a rename could
   give the final name to a piece, or to last week's file. Notes of all that a
   user sent, in order, say which one is the latest.
+- **A rename means the file that has the name on every connection but the one
+  that sent it**, unless that file is known not to be whole, was the second
+  version. A review with rclone, whose source had broken off, found that the
+  piece looks whole when rclone may not delete it, and that it got the final
+  name while rclone reported success.
 - **Follow the name after a listing, too.** A person who deletes or renames
   the old file that they see would hit the new one.
 - **Let a removal mean the file that was sent, always**, like a rename. That
@@ -260,15 +326,19 @@ name can tell of the older file while a RENAME moves the one that was sent.
 ## Code and tests
 
 `internal/vfs/undecided.go` (the first write), `internal/vfs/sent.go` (what a
-name stands for), `openNew` in `internal/vfs/write.go` (a file that is gone),
-`internal/sftpd/gate.go` (the order, and reading).
+name stands for), `internal/vfs/told.go` (the sizes that clients were told),
+`openNew` in `internal/vfs/write.go` (a file that is gone), `nothingSent` in
+`internal/vfs/unfinished.go` (nothing left to send), `internal/sftpd/gate.go`
+(the order, and reading).
 `TestFirstWriteDecides` compares an upload with these flags, under every
 policy, with and without `atomic_uploads`, in every resume mode, with two sets
 of permissions, for a piece and for another user's file, with the same upload
 opened with TRUNC or APPEND: the same files, the same names and the same
-answers. `TestMeantFile`, `TestMeantLatestOfAll`, `TestMeantAcrossConnections`
-and `TestTwoProgramsOneName` cover what a rename means, `TestPiecesStayPieces`
-that no piece gets the final name, `TestCleanUpAfterFailure` and
-`TestCleanUpWhileOpen` what a removal means, and `TestResumeWhatIsGone` a file
-that is gone. `TestTemporaryNames` and `TestReadFromUpload` go through a real
-client.
+answers. `TestMeantFile`, `TestMeantLatestOfAll`, `TestMeantAfterGivenUp`,
+`TestMeantAfterAsking` and `TestTwoProgramsOneName` cover what a rename means,
+`TestPiecesStayPieces` that no piece gets the final name,
+`TestCleanUpAfterFailure` and `TestCleanUpWhileOpen` what a removal means,
+`TestResumeWhatIsGone` a file that is gone, and `TestNothingLeftOfDamaged` and
+the other tests in `told_test.go` a client with nothing left to send.
+`TestTemporaryNames`, `TestRenameOnAnotherConnection`, `TestNothingLeftToSend`
+and `TestReadFromUpload` go through a real client.

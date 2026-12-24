@@ -162,8 +162,9 @@ func (w *writer) Close() (err error) {
 			result = "denied"
 		case w.wh.Failed(): // a write failed in the file system: the file is incomplete
 		case err != nil:
-			// An atomic upload is published on close, by the conflict policy.
-			if r, _ := toStatus(err); r == "denied" {
+			// An atomic upload is published on close, by the conflict policy;
+			// one that sent nothing may go on with a file that is not whole.
+			if r, _ := w.h.refuse("fs.upload", w.wh.Path(), err); r == "denied" {
 				result = "denied"
 			}
 		default:

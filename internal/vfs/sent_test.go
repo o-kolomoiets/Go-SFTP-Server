@@ -240,12 +240,17 @@ func TestCleanUpAfterFailure(t *testing.T) {
 			steps []step // of the session that removes
 			other bool   // than the one that uploaded
 			older bool   // it means the older file
+
+			sender, third step // of the one that uploaded, and of a third
 		}{
 			"at once":                      {},
 			"another":                      {other: true},
 			"after a listing":              {steps: []step{lists("/")}, older: true},
 			"another, after a listing":     {steps: []step{lists("/")}, other: true, older: true},
 			"after reading it":             {steps: []step{reads("/x")}, older: true},
+			"another, after reading it":    {steps: []step{reads("/x")}, other: true, older: true},
+			"another, the first read it":   {sender: reads("/x"), other: true, older: true},
+			"a third read it":              {third: reads("/x")},
 			"after two minutes":            {steps: []step{after(2 * time.Minute)}, older: true},
 			"another, after two minutes":   {steps: []step{after(2 * time.Minute)}, other: true, older: true},
 			"after making it a directory":  {steps: []step{makesDir}, older: true},
@@ -262,6 +267,12 @@ func TestCleanUpAfterFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.fail(t, s)
+				if tt.sender != nil {
+					tt.sender(t, s)
+				}
+				if tt.third != nil {
+					tt.third(t, as(t, tbl, "alice", "full"))
+				}
 				if tt.other {
 					s = other
 				}
@@ -1302,6 +1313,20 @@ func TestMeantLatestOfAll(t *testing.T) {
 			map[string]string{"x (1)": ""},
 			nil,
 		},
+		"asked while another sends it again": {
+			atomic,
+			[]on{{c0, sends("first")}, {c2, begins}, {c1, asks(5)}},
+			false, c1,
+			map[string]string{"x": "older", "y": "first"},
+			nil,
+		},
+		"asked after another failed, and nothing was left": {
+			atomic,
+			[]on{{c0, failsMidway}, {c1, asks(5)}},
+			false, c1,
+			map[string]string{"y": "older"},
+			nil,
+		},
 		"listed before it had a name": {
 			atomic,
 			[]on{{c0, begins}, {c0, lists("/")}, {c1, lists("/")}, {c0, ends}},
@@ -1400,6 +1425,121 @@ func TestMeantLatestOfAll(t *testing.T) {
 			[]on{{c0, gone("x")}, {c0, sends("mine")}, {c1, setsTimes}, {c1, sends("another's")}},
 			false, c0,
 			map[string]string{"x (1)": "another's", "y": "mine"},
+			nil,
+		},
+		"it got the name from a temporary file, another sent its own since": {
+			atomic,
+			[]on{{c0, gone("x")}, {c0, sends("mine")}, {c1, sends("another's")}},
+			false, c0,
+			map[string]string{"x (1)": "another's", "y": "mine"},
+			nil,
+		},
+		"a program gave it the name, another sent its own since": {
+			nil,
+			[]on{{c0, sends("mine")}, {c0, moves("x (1)", "x")}, {c1, sends("another's")}},
+			false, c0,
+			map[string]string{"x (1)": "another's", "y": "mine"},
+			nil,
+		},
+		"it had the name, a program put its own there, sent again": {
+			nil,
+			[]on{{c0, gone("x")}, {c0, sends("mine")}, {c0, moves("x", "taken")}, {c0, makes("x", 3)}, {c1, sends("again")}},
+			false, c0,
+			map[string]string{"taken": "mine", "x": "\x00\x00\x00", "y": "again"},
+			nil,
+		},
+		"it moved a file there that went elsewhere and is gone, sent again": {
+			nil,
+			[]on{{c0, func(t *testing.T, s *Session) {
+				t.Helper()
+				if _, err := upload(t, s, "/t", put, "mine"); err != nil {
+					t.Fatal(err)
+				}
+				if m, err := s.Move("/t", "/x", true); err != nil || m.Final != "/x (1)" {
+					t.Fatalf("Move = %+v, %v", m, err)
+				}
+			}}, {c0, gone("x (1)")}, {c1, sends("again")}},
+			false, c0,
+			map[string]string{"x": "older", "y": "again"},
+			nil,
+		},
+		"it failed, and so did another, whose file has no mark": {
+			nil,
+			[]on{{c0, failsMidway}, {c1, breaksOff}, {c1, func(t *testing.T, s *Session) {
+				t.Helper()
+				nextTick(t, t.TempDir()) // the change does not go unnoticed
+				onHost(func(r *os.Root) error {
+					f, err := r.OpenFile("x (2)", os.O_WRONLY, 0)
+					if err != nil {
+						return err
+					}
+					defer f.Close()
+					return removexattr(f, unfinishedAttr)
+				})(t, s)
+			}}},
+			false, c0,
+			map[string]string{"x": "older", "x (2)": "a piece", "y": ""},
+			nil,
+		},
+		"it failed, and another had nothing left to send": {
+			nil,
+			[]on{{c0, failsMidway}, {c1, breaksOff}, {c2, goesOn}},
+			false, c0,
+			map[string]string{"x": "older", "x (1)": "", "y": "a piece"},
+			nil,
+		},
+		"it failed, and another's was continued and broke off": {
+			func(o *MountOptions) { o.Resume = ResumeAppendOnly },
+			[]on{{c0, failsMidway}, {c1, sends("another's")}, {c2, func(t *testing.T, s *Session) {
+				t.Helper()
+				h, err := s.OpenWrite("/x (2)", reput)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.WriteAt([]byte(", more"), h.minOffset); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Close(true); err != nil {
+					t.Fatal(err)
+				}
+			}}},
+			false, c0,
+			map[string]string{"x": "older", "x (2)": "another's, more", "y": ""},
+			nil,
+		},
+		"still running, and listed by another a while ago": {
+			nil,
+			[]on{{c0, begins}, {c1, lists("/")}, {c0, after(2 * time.Minute)}},
+			false, c0,
+			map[string]string{"x": "older", "y": "began first"},
+			nil,
+		},
+		"listed by another before it was sent, a while ago": {
+			nil,
+			[]on{{c0, sends("first")}, {c1, lists("/")}, {c0, sends("second")}, {c0, after(2 * time.Minute)}},
+			false, c0,
+			map[string]string{"x": "older", "x (1)": "first", "y": "second"},
+			nil,
+		},
+		"another listed and then read the older one, a while ago": {
+			nil,
+			[]on{{c0, sends("sent")}, {c1, lists("/")}, {c1, reads("/x")}, {c0, after(2 * time.Minute)}},
+			false, c0,
+			map[string]string{"x (1)": "sent", "y": "older"},
+			nil,
+		},
+		"runs through a temporary file, listed, removed": {
+			atomic,
+			[]on{{c0, begins}, {c0, lists("/")}},
+			true, c0,
+			map[string]string{"x": "older"},
+			ErrAnotherFile,
+		},
+		"the older one read before another upload failed, removed": {
+			nil,
+			[]on{{c0, sends("first")}, {c0, reads("/x")}, {c0, breaksOff}},
+			true, c0,
+			map[string]string{"x": "older", "x (1)": "first"},
 			nil,
 		},
 		"it moved a file there, another sent its own since": {
@@ -1552,6 +1692,18 @@ func TestMeantAfterGivenUp(t *testing.T) {
 		"never closed, given up in vain, sent again": { // rclone before 1.76
 			"upload",
 			[]on{{c0, gone("x")}, {c0, begins}, {c0, removes(ErrDenied)}, {c1, sends("whole")}},
+			map[string]string{"x": "began first", "y": "whole"},
+		},
+		"never closed, given up in vain, sent again itself, listed by another": {
+			"upload",
+			[]on{
+				{c0, gone("x")},
+				{c0, begins},
+				{c0, removes(ErrDenied)},
+				{c0, sends("whole")},
+				{c1, lists("/")},
+				{c0, after(RedirectTTL + time.Second)},
+			},
 			map[string]string{"x": "began first", "y": "whole"},
 		},
 		"never closed, the older one removed on another, sent again": {
@@ -1932,7 +2084,72 @@ func TestMeantAfterTimes(t *testing.T) {
 	}
 }
 
-// What is remembered is bounded: names for a user, and uploads for a name.
+// A client whose connection broke asks on a new one how much of its file has
+// arrived, and is told about the upload that went to another name. When that
+// is all, it renames the name; JSch does not even open the file first.
+func TestMeantAfterAsking(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	const piece, first, old = 7, 11, 5 // the sizes of what breaksOff and begins send, and of the older file
+	aborts := func(t *testing.T, s *Session) {
+		t.Helper()
+		if err := s.openWriter("/x (1)").Close(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opensOnly := func(t *testing.T, s *Session) { // and its connection breaks
+		t.Helper()
+		h, err := s.OpenWrite("/x", winscpResume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(true); err != nil {
+			t.Error(err)
+		}
+	}
+	cuts := onHost(func(r *os.Root) error { return r.WriteFile("x (1)", []byte("a"), 0o600) })
+	for name, tt := range map[string]struct {
+		off   bool              // stat_redirect
+		steps []on              // then the second connection renames x to y
+		want  map[string]string // "x" is "older" at first
+		err   error
+	}{
+		"it broke off":            {false, []on{{c0, breaksOff}, {c1, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"nobody asked":            {false, []on{{c0, breaksOff}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another asked":           {false, []on{{c0, breaksOff}, {c2, asks(piece)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another found it whole":  {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"another broke off":       {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opensOnly}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"another was refused":     {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, cuts}, {c2, opens(winscpResume, ErrPastEnd)}}, map[string]string{"x (1)": "a", "y": "older"}, nil},
+		"another could not go on": {false, []on{{c0, losesBytes}, {c2, asks(lossySize)}, {c0, aborts}, {c2, opens(writeOff, ErrPastEnd)}}, map[string]string{"x (1)": "data", "y": "older"}, nil},
+		"without redirects":       {true, []on{{c0, breaksOff}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"it still runs":           {false, []on{{c0, begins}, {c1, asks(first)}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"asked before it ended":   {false, []on{{c0, begins}, {c1, asks(first)}, {c0, aborts}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"hours ago":               {false, []on{{c0, begins}, {c1, asks(first)}, {c1, after(3 * time.Hour)}}, map[string]string{"x": "older", "y": "began first"}, nil},
+		"asked a while ago":       {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"asked again, too late":   {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, asks(old)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"it listed since":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
+		"listed by another":       {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"sent again since":        {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
+		"asked, then sent again":  {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
+		"it is gone":              {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}}, map[string]string{"x": "older"}, ErrAnotherFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "x"), "older")
+			opts := DefaultMountOptions()
+			opts.StatRedirect = !tt.off
+			conn := play(t, dir, "full", opts, tt.steps)
+			if _, err := conn[c1].Move("/x", "/y", false); !errors.Is(err, tt.err) {
+				t.Errorf("Move = %v, want %v", err, tt.err)
+			}
+			wantFiles(t, dir, tt.want)
+		})
+	}
+}
+
+// What is remembered is bounded: names for a user, and for a name uploads and
+// the sessions that have looked at it.
 func TestSentBounded(t *testing.T) {
 	t.Parallel()
 	tbl, _ := permFixture(t, DefaultMountOptions())
@@ -1963,6 +2180,18 @@ func TestSentBounded(t *testing.T) {
 	sent := a.sentTo(v, "x").list
 	if len(sent) != maxSendings || sent[0].open != open || sent[1].final != "x (7)" || sent[maxSendings-1].final != fmt.Sprintf("x (%d)", maxSendings+5) {
 		t.Errorf("%d uploads of one name: %+v", len(sent), sent)
+	}
+	for range maxSendings + 5 {
+		as(t, tbl, "alice", "full").shown(v, "x") // STAT answers for the file of that name
+	}
+	if looks := a.sentTo(v, "x").looks; len(looks) != 0 {
+		t.Errorf("%d sessions have learned nothing, and are remembered", len(looks))
+	}
+	for range maxSendings + 5 {
+		as(t, tbl, "alice", "full").listed(v, ".")
+	}
+	if looks := a.sentTo(v, "x").looks; len(looks) != maxSendings {
+		t.Errorf("%d sessions are known to have looked", len(looks))
 	}
 	// With too many users, all that is old goes, but nothing that is open.
 	tbl.now = func() time.Time { return time.Now().Add(OwnTTL + time.Minute) }

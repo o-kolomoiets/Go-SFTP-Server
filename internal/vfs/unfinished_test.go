@@ -1510,6 +1510,7 @@ func failWrite(t *testing.T, h *WriteHandle, data string, off int64, landed int)
 	defer func() { h.f = f }()
 	h.begun.Store(true)
 	_, err = h.write([]byte(data), off, new(bool))
+	h.fails(err)
 	return err
 }
 
@@ -1943,6 +1944,8 @@ func TestResumeWhatIsGone(t *testing.T) {
 		"not asked":                  {[]step{goes}, winscpResume, 6, nil},
 		"asked for another":          {[]step{asks("/x"), asks("/other"), goes}, winscpResume, 6, nil},
 		"cut on purpose":             {[]step{asks("/x"), goes}, put, 6, nil},
+		"created, and appended to":   {[]step{asks("/x"), goes}, OpenFlags{Write: true, Creat: true, Excl: true, Append: true}, 6, ErrPastEnd},
+		"created":                    {[]step{asks("/x"), goes}, OpenFlags{Write: true, Creat: true, Excl: true}, 6, nil},
 		"removed itself": {[]step{asks("/x"), func(t *testing.T, s *Session) {
 			t.Helper()
 			if err := s.Remove("/x"); err != nil {
@@ -2120,6 +2123,9 @@ func TestResumeAfterCrash(t *testing.T) {
 				t.Errorf("%s: marked as %q", tt.name, got)
 			}
 			size = tt.cut
+			if fi, err := s.Stat("a.bin"); err != nil || fi.Size() != size { // as reput does
+				t.Errorf("%s: Stat = %v, %v", tt.name, fi, err)
+			}
 		}
 		h, err = s.OpenWrite("a.bin", reput)
 		if err != nil {
@@ -2475,6 +2481,96 @@ func TestMarkBeforeSecondWrite(t *testing.T) {
 	}
 	if got := markOf(t, path); !got.running() || got.user != "alice" {
 		t.Errorf("when the second write is about to change the file: marked as %q", got)
+	}
+}
+
+// A write that comes while another one marks the file waits for the mark: it
+// can be the one that lands, and leave the gap, when gosftpd is killed.
+func TestMarkBeforeOtherWrites(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.bin")
+	h, err := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "upload").OpenWrite("a.bin", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.f.Close() })
+	if _, err := h.WriteAt([]byte("1234"), 0); err != nil {
+		t.Fatal(err)
+	}
+	h.there.mu.Lock() // the mark needs it: the second write stops halfway
+	var writes sync.WaitGroup
+	writes.Go(func() {
+		if _, err := h.WriteAt([]byte("5678"), 4); err != nil {
+			t.Error(err)
+		}
+	})
+	for h.marking.TryLock() {
+		h.marking.Unlock()
+		runtime.Gosched()
+	}
+	writes.Go(func() {
+		if _, err := h.WriteAt([]byte("9012"), 8); err != nil {
+			t.Error(err)
+		}
+	})
+	for range 20 {
+		time.Sleep(time.Millisecond)
+		if h.ahead.Load() {
+			t.Error("the other writes take the file for marked")
+			break
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() != 4 {
+			t.Errorf("a write has landed before the mark: %v, %v", fi, err)
+			break
+		}
+	}
+	h.there.mu.Unlock()
+	writes.Wait()
+	if got := markOf(t, path); !got.running() || !h.ahead.Load() {
+		t.Errorf("then: marked as %q, ahead %v", got, h.ahead.Load())
+	}
+}
+
+// Who renames a file says that it is whole, so nobody goes on with an upload
+// that ended well then, though it could have been one that its client had
+// cancelled. A piece that is only moved stays one.
+func TestResumeAfterRename(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for _, tt := range []struct {
+		name    string
+		upload  func(t *testing.T, s *Session)
+		renamed bool
+		want    error
+	}{
+		{"it ended well", func(t *testing.T, s *Session) {
+			t.Helper()
+			if _, err := upload(t, s, "/x", put, "whole"); err != nil {
+				t.Fatal(err)
+			}
+		}, false, nil},
+		{"it ended well", func(t *testing.T, s *Session) {
+			t.Helper()
+			if _, err := upload(t, s, "/x", put, "whole"); err != nil {
+				t.Fatal(err)
+			}
+		}, true, ErrNotOwnUpload},
+		{"it broke off", func(t *testing.T, s *Session) { t.Helper(); piece(t, s, "/x", "a piece") }, true, nil},
+	} {
+		dir := t.TempDir()
+		tbl := inbox(t, dir, DefaultMountOptions())
+		s := as(t, tbl, "alice", "full")
+		tt.upload(t, s)
+		name := "/x"
+		if tt.renamed {
+			name = "/y"
+			renames(nil)(t, s)
+		}
+		what := fmt.Sprintf("%s, renamed %v", tt.name, tt.renamed)
+		resumes(t, s, name, what, tt.want)
+		resumes(t, as(t, tbl, "alice", "full"), name, what+", on another connection", tt.want)
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -68,15 +67,7 @@ type Session struct {
 	mu      sync.Mutex
 	writers map[string][]*WriteHandle // open uploads by final virtual path
 
-	lastSize atomic.Pointer[toldSize] // see openNew
-}
-
-// toldSize is what the client was told last of a file with data that it did
-// not remove or move itself since.
-type toldSize struct {
-	v    *view
-	rel  string
-	size int64
+	sizes toldSizes // see openNew and nothingSent
 }
 
 // Session starts a session for user with the given grants; the caller must
@@ -325,6 +316,7 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 		// This session's upload through a temporary file (FSTAT on its
 		// handle arrives as a STAT of the name): report the upload.
 		if fi, err := v.root.Lstat(h.rel); err == nil {
+			s.sizes.tell(v, fi.Size(), asked)
 			return namedInfo{fi, filepath.Base(rel)}, nil
 		}
 	}
@@ -334,8 +326,11 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	} else {
 		fi, err = v.root.Stat(rel)
 	}
-	if err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
-		s.lastSize.Store(&toldSize{v: v, rel: asked, size: fi.Size()})
+	switch {
+	case err == nil && fi.Mode().IsRegular():
+		s.sizes.tell(v, fi.Size(), asked, rel)
+	case errors.Is(err, fs.ErrNotExist):
+		s.sizes.forget(v, asked, rel)
 	}
 	return fi, osError(err)
 }
@@ -379,6 +374,7 @@ func (s *Session) ReadDir(vp string) (Lister, error) {
 		l.hide = v.opts().Versions.Dir
 	}
 	s.listed(v, rel)
+	s.sizes.forgetIn(v, rel)
 	return l, nil
 }
 
@@ -490,7 +486,7 @@ func (s *Session) RemoveAt(vp string) (actual string, err error) {
 		return "", osError(err)
 	}
 	s.forget(v, rel)
-	s.lastSize.Store(nil)
+	s.sizes.forget(v, rel)
 	s.hasRemoved(v, asked, rel)
 	if rel != asked {
 		actual = s.virtual(v, rel)
@@ -669,12 +665,17 @@ func (s *Session) Move(src, dst string, posix bool) (Moved, error) {
 		return Moved{}, ErrDenied
 	}
 	uploaded := own && s.arrived(sv, srel, fi)
+	if !uploaded {
+		if err := s.renamesPiece(sv, asked, srel, fi); err != nil {
+			return Moved{}, err
+		}
+	}
 	done := func(rel, conflict string) (Moved, error) {
 		if !uploaded {
 			s.endMark(sv, rel, fi)
 		}
 		s.moveCreated(sv, srel, rel, own, false)
-		s.lastSize.Store(nil)
+		s.sizes.forget(sv, srel, drel, rel)
 		s.movedAway(sv, asked, srel)
 		if fi.IsDir() {
 			s.movedDir(sv, srel)

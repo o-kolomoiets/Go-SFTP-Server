@@ -112,6 +112,8 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 		why = h.startErr
 	case h.failed.Load():
 		why = errWriteFailed
+	default:
+		why = h.nothingSent()
 	}
 	aborted = aborted || why != nil
 	s.t.release(h)

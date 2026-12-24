@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"math"
@@ -105,6 +106,13 @@ func (m mark) fits(fi fs.FileInfo) bool {
 	return fi.Size() >= m.from && fi.ModTime().Sub(m.at).Abs() <= markFits
 }
 
+// crashed reports whether gosftpd or the host stopped while an upload wrote
+// the marked file, which is as that left it: it can have a gap that the client
+// did not make.
+func (m mark) crashed(fi fs.FileInfo) bool {
+	return m.running() && !m.noResume && m.fits(fi)
+}
+
 // markOn returns the mark of f, and whether f has one at all.
 func markOn(f *os.File) (m mark, marked bool) {
 	value, err := getxattr(f, unfinishedAttr)
@@ -167,6 +175,7 @@ func (h *WriteHandle) markAhead() {
 	defer h.marking.Unlock()
 	if !h.ahead.Load() {
 		h.markRunning(false)
+		h.ahead.Store(true) // not before: the writes that see it do not wait
 	}
 }
 
@@ -177,7 +186,6 @@ func (h *WriteHandle) markRunning(gapStays bool) {
 	if h.markDue.Load() == markNever {
 		return
 	}
-	h.ahead.Store(true)
 	stays := gapStays || !h.inOrder()
 	user := h.s.user
 	if !h.owned {
@@ -394,30 +402,29 @@ func (h *WriteHandle) endWhole() {
 	h.broken.Store(true)
 }
 
-// crashed reports whether gosftpd or the host stopped while an upload wrote
-// the file, which is as that left it: it can have a gap that the client did
-// not make.
-func (h *WriteHandle) crashed(now fs.FileInfo) bool {
-	return h.opened.running() && !h.opened.noResume && h.opened.fits(now)
+// gapIn returns where the first gap begins that a crash can have left in the
+// piece f with the mark m: what the file had when its upload began stays.
+func gapIn(f *os.File, m mark, size int64) (gap int64, ok bool) {
+	gap, ok = firstGap(f, m.from, max(size-gapRange, m.from))
+	return gap, ok && gap < size
 }
 
 // cutAtGap ends the piece of an upload that a crash or a power cut stopped
-// in front of a gap: nobody could do it then, as endWhole does. What the
-// file had when that upload began stays. The client may have asked for the
-// file's size before, and would go on where the file ended: its first write
-// is refused then, see checkStart.
+// in front of a gap: nobody could do it then, as endWhole does. The client may
+// have asked for the file's size before, and would go on where the file ended,
+// or take it for whole: see checkStart and nothingSent.
 func (h *WriteHandle) cutAtGap(size int64) (cut bool, err error) {
-	from := h.opened.from
-	gap, ok := firstGap(h.f, from, max(size-gapRange, from))
-	if !ok || gap >= size {
+	gap, ok := gapIn(h.f, h.opened, size)
+	if !ok {
 		return false, nil
 	}
-	keep := max(gap-gapMargin, from)
+	keep := max(gap-gapMargin, h.opened.from)
 	if err := h.f.Truncate(keep); err != nil {
 		return false, osError(err)
 	}
 	h.truncated(keep)
 	h.startMax, h.startErr = keep, ErrCutBack
+	h.s.sizes.shorter(h.v, h.rel, size)
 	h.marking.Lock()
 	defer h.marking.Unlock()
 	if h.opened.user == "" {
@@ -452,4 +459,104 @@ func (h *WriteHandle) checkSize(size int64) error {
 		return h.startErr
 	}
 	return nil
+}
+
+// A client that finds its file at the full size has nothing left to send: it
+// opens the file and closes it, as WinSCP does, and gives it its final name, or
+// only does that. Nobody would look for the gap that a crash has left in the
+// file then, nor notice that the file is gone or became shorter since the
+// client asked for its size: another upload has failed, for one. So these
+// requests are refused as the first write would be.
+
+// nothingSent returns why the client of the upload, which is about to be
+// closed, must not take the file for whole: nil when it has sent something, or
+// the file is what it was told.
+func (h *WriteHandle) nothingSent() error {
+	if h.written.Load() > 0 {
+		h.s.sizes.forget(h.v, h.requested, h.rel)
+		return nil
+	}
+	fi, err := h.f.Stat()
+	if err != nil {
+		return osError(err)
+	}
+	told, ok := h.s.sizes.of(h.v, h.requested, h.rel)
+	if !ok || told <= fi.Size() {
+		return nil // also after the file was cut: the client has asked since
+	}
+	h.s.sizes.shorter(h.v, cmp.Or(h.target, h.rel), told)
+	if errors.Is(h.startErr, ErrCutBack) {
+		return ErrCutBack
+	}
+	return ErrPastEnd
+}
+
+// renamesPiece is nothingSent for a client that renames the file fi at rel,
+// which it calls asked: that says that the file is whole, see endMark. Once
+// the client has learned the size, it can rename the piece as it is: a person
+// may want it out of the way.
+func (s *Session) renamesPiece(v *view, asked, rel string, fi fs.FileInfo) error {
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
+	if told, ok := s.sizes.of(v, asked, rel); ok && told > fi.Size() && s.unfinishedAt(v, rel) {
+		s.sizes.shorter(v, rel, told)
+		return ErrCutBack
+	}
+	return s.missing(v, rel, fi)
+}
+
+// missing returns why the file fi at rel is known to miss bytes in front of its
+// end, or nil. A piece with a gap that a crash has left is cut in front of it
+// first, as the next upload to it would do. One that an upload still writes
+// ends where that has lost bytes, once it ends; else the rest is on its way.
+func (s *Session) missing(v *view, rel string, fi fs.FileInfo) error {
+	for _, w := range s.t.writersOf(fi) {
+		if w.lost.Load() < fi.Size() {
+			return ErrBusy
+		}
+	}
+	if !s.damaged(v, rel) {
+		return nil
+	}
+	f, err := v.root.OpenFile(rel, os.O_WRONLY|oNonblock, 0)
+	if err != nil {
+		return osError(err)
+	}
+	h, now, err := s.resumed(v, &WriteHandle{rel: rel, f: f}, false)
+	switch {
+	case errors.Is(err, ErrBusy):
+		return nil // somebody goes on with it
+	case err != nil:
+		return err
+	}
+	defer h.giveBack()
+	if !h.opened.crashed(now) {
+		return nil
+	}
+	cut, err := h.cutAtGap(now.Size())
+	if cut {
+		return ErrCutBack
+	}
+	return err
+}
+
+// damaged reports whether the file at rel is a piece with such a gap that the
+// user may go on with. It opens the file to read, like notUnfinished.
+func (s *Session) damaged(v *view, rel string) bool {
+	f, err := v.root.OpenFile(rel, os.O_RDONLY|oNonblock, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	m, _ := markOn(f)
+	if !m.crashed(fi) || m.user != s.user && !v.replaces() {
+		return false
+	}
+	_, ok := gapIn(f, m, fi.Size())
+	return ok
 }

@@ -35,11 +35,10 @@ type undecided struct {
 // leavesOpen reports whether an OPEN of rel with the flags fl leaves open
 // what the client is about to do; file is the one it was told about.
 func (v *view) leavesOpen(rel, file string, fl OpenFlags) bool {
-	opts := v.opts()
 	switch {
 	case !fl.Creat, fl.Trunc, fl.Append, fl.Excl:
 		return false
-	case opts.OnConflict == ConflictOverwrite && v.perm.Has(PermOverwrite) && !opts.AtomicUploads:
+	case v.replaces() && !v.opts().AtomicUploads:
 		return false // the file is written in place, at any offset
 	}
 	return v.isFile(rel) || file != rel && v.isFile(file)
@@ -145,6 +144,7 @@ func (h *WriteHandle) decide(off int64) (*WriteHandle, error) {
 	var err error
 	if off == 0 {
 		s.clearRedirect(v, d.requested)
+		s.sizes.forget(v, d.requested, h.rel)
 		u, err = s.openWrite(v, d.requested, d.fl)
 	} else {
 		u, err = s.openWrite(v, h.rel, OpenFlags{Write: true, Append: true})
@@ -218,10 +218,33 @@ func (h *WriteHandle) closeUndecided(aborted bool) error {
 		}
 		return cmp.Or(d.err, u.Close(aborted || d.err != nil))
 	}
-	if d.err == nil && !aborted && h.rel != d.requested {
+	switch {
+	case d.err != nil:
+		return repeated{d.err}
+	case aborted:
+		return nil
+	}
+	if d.err = h.nothingLeft(); d.err == nil && h.rel != d.requested {
 		h.s.goesOn(h.v, d.requested, h.rel)
 	}
 	return d.err
+}
+
+// nothingLeft is nothingSent for a client that has sent nothing at all.
+func (h *WriteHandle) nothingLeft() error {
+	fi, _ := h.v.root.Stat(h.rel)
+	var size int64
+	if fi != nil { // it is not gone
+		size = fi.Size()
+	}
+	if told, ok := h.s.sizes.of(h.v, h.und.requested, h.rel); ok && told > size {
+		h.s.sizes.shorter(h.v, h.rel, told)
+		return ErrPastEnd
+	}
+	if fi == nil {
+		return nil // as when it goes after the CLOSE
+	}
+	return h.s.missing(h.v, h.rel, fi)
 }
 
 // repeated is the answer that an upload was refused with, given once more.

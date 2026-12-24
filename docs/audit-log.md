@@ -96,7 +96,10 @@ refused write (the append-only guard, `max_file_size`, `min_free_space`, or
 not go on) ends with `denied`, after one `fs.denied` with the reason, and so
 does an upload through a temporary file that the
 conflict policy refuses when it is closed (see [Atomic
-uploads](configuration.md#atomic-uploads)); its temporary file is removed.
+uploads](configuration.md#atomic-uploads)); its temporary file is removed. So
+does an upload on which the client sent nothing, because it took the file for
+complete, when that is damaged or gone ([Resuming
+uploads](configuration.md#resuming-uploads)).
 
 The `modify`, `list` and `stat` events are written only on success, so their
 `result` is `ok`: a refused operation is `fs.denied` instead. An operation

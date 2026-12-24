@@ -31,8 +31,9 @@ A file is a user's own unfinished upload when one of these holds:
 2. **The user's entry in memory still holds** (ADR 0010): they uploaded the
    file within `OwnTTL` (1 h) and nobody has changed it since. A client that
    cancels an upload closes the file like one that has sent everything, so a
-   finished upload may be a piece as well. File systems without extended
-   attributes have only this.
+   finished upload may be a piece as well, until its user renames it and says
+   by that that it is not. File systems without extended attributes have only
+   this.
 3. **An upload of theirs still has it open**, as after a connection broke
    that has not timed out here yet. The resume then fails with "file is
    busy", not with a refusal that sends the user away.
@@ -90,8 +91,8 @@ it began.
 - It is removed when an upload of the user to the file ends well, at the first
   write by another user, and when the user renames the file: a client that
   uploads under a temporary name says by that that the file is whole (ADR
-  0017). The entry in memory lets the user continue a renamed piece for an
-  hour.
+  0017). The entry in memory lets the user continue a piece that had broken
+  off before they renamed it, for an hour.
 - It is best effort: an error leaves the file unmarked, and the entry in
   memory decides.
 - Clients cannot reach extended attributes: gosftpd has no request that
@@ -155,6 +156,11 @@ it goes on:
 - **after it has opened the file**, as PuTTY and FileZilla do, with WRITE
   alone. They learn the new size and go on without an error. The first write
   is refused all the same if it begins behind the end.
+
+A client that finds the file at its full size has nothing left to send, and no
+upload goes on. gosftpd then looks for the gap when the client closes the file
+that it has opened, or renames it ([ADR
+0017](0017-what-a-client-means.md#nothing-left-to-send)).
 
 This holds for every user who may continue the file by its mark, and for those
 who may replace it, whoever began it. Before 2026-12-24 it held only for an
@@ -224,8 +230,8 @@ what was sent. Since then, `psftp` has resumed 109 files under three policies,
   there a change by somebody else goes unnoticed within the hour.
 - **A crash near the end of an upload can leave a file of the full size with
   a gap.** OpenSSH then takes it for complete ("destination file same size or
-  larger") and does not resume. Its mark, which still has a time, tells: send
-  the file again, or compare checksums.
+  larger"), and neither opens nor renames it, so nothing is refused. Its mark,
+  which still has a time, tells: send the file again, or compare checksums.
 - A gap goes unnoticed when a power cut lost more than 64 MiB of what was
   written last, when the missing write covered no whole block of the file
   system (usually 4 KiB, on ZFS 128 KiB or more), and on a file system that

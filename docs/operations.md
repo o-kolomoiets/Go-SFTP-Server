@@ -214,9 +214,12 @@ After a SIGKILL or a crash of gosftpd, or a power cut:
   has the reason, "the end of this unfinished upload was damaged and is cut
   off now; resume it again"), and the second goes on from where the file is
   whole. WinSCP needs a second attempt, too;
-- a file may have its full size and still miss such a part. OpenSSH then
-  sends nothing ("destination file same size or larger"): send the file
-  again with `put`, or compare its checksum with the original's;
+- a file may have its full size and still miss such a part. gosftpd finds
+  that out when a client opens the file to go on with it, as WinSCP does, or
+  renames it, as programs do that upload under a temporary name: it cuts the
+  file and refuses the request with the same reason. OpenSSH does neither
+  ("destination file same size or larger"): send the file again with `put`, or
+  compare its checksum with the original's;
 - after a power cut, compare the finished file's checksum with the
   original's: the disk may have lost more than gosftpd can find.
 
