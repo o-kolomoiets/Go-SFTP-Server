@@ -364,12 +364,12 @@ gosftpd remembers it instead:
 - **The same goes for the user's other connections**, for a minute after the
   upload: rclone uploads on one connection and renames on another. A client
   that asks for the size of the name and is told that of the upload
-  ([`stat_redirect`](#upload-conflicts)) means that file from then on, even
-  if its upload broke off: JSch, which connects again and finds the file
-  complete, only renames it. After an upload that broke off, only a listing
-  on its own connection changes that. A person with the same account who
-  renames the older file within this minute, and has not listed the directory
-  since the upload, moves the newer one as well.
+  ([`stat_redirect`](#upload-conflicts)) means that file until it asks again
+  and is told otherwise, even if its upload broke off: JSch, which connects
+  again and finds the file complete, only renames it. When the upload broke
+  off, a listing on another connection does not change that. A person with the
+  same account who renames the older file within this minute, and has not
+  listed the directory since the upload, moves the newer one as well.
 - **A piece does not get the final name when there is a whole file.** If the
   file that has the name, or that the client was told about, is known not to be
   whole, because its upload broke off, was refused or still runs, a RENAME
@@ -444,7 +444,8 @@ With `own`, the default, a file is a user's own unfinished upload when
   since and gosftpd was not restarted: a client that cancels an upload closes
   the file like one that has sent all of it, and a server cannot tell them
   apart. An upload that had broken off before its user renamed the file can be
-  continued under the new name as well, for an hour.
+  continued under the new name as well, for an hour, if gosftpd had noticed by
+  then that the connection was gone.
 
 A connection that breaks after the last byte and before the client closes the
 file leaves a whole file that counts as unfinished. Its user can continue it,

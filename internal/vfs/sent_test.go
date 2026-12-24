@@ -1087,6 +1087,19 @@ func TestMeantLatestOfAll(t *testing.T) {
 			}
 		}
 	}
+	makesLonger := func(t *testing.T, s *Session) { // goes on with the file, sets its size, and breaks off
+		t.Helper()
+		h, err := s.OpenWrite("/x", writeOff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.truncate(9); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, tt := range map[string]struct {
 		opts   func(*MountOptions)
 		steps  []on
@@ -1133,6 +1146,13 @@ func TestMeantLatestOfAll(t *testing.T) {
 		"sent again after both were taken": {
 			nil,
 			[]on{{c0, sends("first")}, {c0, gone("x", "x (1)")}, {c1, sends("again")}},
+			false, c0,
+			map[string]string{"y": "again"},
+			nil,
+		},
+		"sent again after both were taken, hours ago": {
+			nil,
+			[]on{{c0, sends("first")}, {c0, gone("x", "x (1)")}, {c1, sends("again")}, {c0, after(3 * time.Hour)}},
 			false, c0,
 			map[string]string{"y": "again"},
 			nil,
@@ -1252,6 +1272,13 @@ func TestMeantLatestOfAll(t *testing.T) {
 			}}},
 			false, c0,
 			map[string]string{"x": "older", "y": "sent, more"},
+			nil,
+		},
+		"made longer on another connection that broke off, removed": {
+			nil,
+			[]on{{c0, sends("whole")}, {c1, makesLonger}},
+			true, c1,
+			map[string]string{"x": "older"},
 			nil,
 		},
 		"it failed two minutes ago": {
@@ -2147,7 +2174,18 @@ func TestMeantAfterAsking(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	sendsNothing := func(t *testing.T, s *Session) { // as its connection breaks at once
+		t.Helper()
+		h, err := s.OpenWrite("/x", put)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(true); err != nil {
+			t.Error(err)
+		}
+	}
 	cuts := onHost(func(r *os.Root) error { return r.WriteFile("x (1)", []byte("a"), 0o600) })
+	getsTheName := onHost(func(r *os.Root) error { return r.Rename("x (1)", "x") })
 	for name, tt := range map[string]struct {
 		off   bool              // stat_redirect
 		steps []on              // then the second connection renames x to y
@@ -2155,6 +2193,7 @@ func TestMeantAfterAsking(t *testing.T) {
 		err   error
 	}{
 		"it broke off":              {false, []on{{c0, breaksOff}, {c1, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"a whole one before it":     {false, []on{{c0, sends("whole")}, {c0, breaksOff}, {c1, asks(piece)}}, map[string]string{"x": "older", "x (1)": "whole", "y": "a piece"}, nil},
 		"nobody asked":              {false, []on{{c0, breaksOff}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
 		"another asked":             {false, []on{{c0, breaksOff}, {c2, asks(piece)}}, map[string]string{"x (1)": "a piece", "y": "older"}, nil},
 		"another found it whole":    {false, []on{{c0, breaksOff}, {c2, asks(piece)}, {c2, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
@@ -2180,6 +2219,15 @@ func TestMeantAfterAsking(t *testing.T) {
 		"sent again since":          {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
 		"asked, then sent again":    {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
 		"it is gone":                {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}}, map[string]string{"x": "older"}, ErrAnotherFile},
+		"gone, sent again before":   {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x (1)")}, {c2, sends("another")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "another"}, nil},
+		"it runs, sent again":       {false, []on{{c0, begins}, {c1, asks(first)}, {c2, sends("whole")}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "x (1)": "began first", "y": "whole"}, nil},
+		"another got the name":      {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x")}, {c2, sends("another")}, {c1, after(3 * time.Hour)}}, map[string]string{"x (1)": "a piece", "y": "another"}, nil},
+		"whole, another got it":     {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x")}, {c2, sends("another")}, {c1, after(3 * time.Hour)}}, map[string]string{"x (1)": "whole", "y": "another"}, nil},
+		"gone, another got it":      {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x", "x (1)")}, {c2, sends("another")}, {c1, after(3 * time.Hour)}}, map[string]string{"y": "another"}, nil},
+		"another had got it before": {false, []on{{c0, sends("whole")}, {c2, gone("x")}, {c2, sends("another")}, {c0, sends("again")}, {c1, asks(whole)}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "another", "x (1)": "whole", "y": "again"}, nil},
+		"then there is none":        {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x")}, {c1, after(2 * time.Minute)}, {c1, findsNone}}, map[string]string{"x (1)": "a piece"}, fs.ErrNotExist},
+		"none, then a new one":      {false, []on{{c0, sendsNothing}, {c2, gone("x")}, {c1, findsNone}, {c2, makes("x", 1)}}, map[string]string{"y": "\x00"}, nil},
+		"it got the name":           {false, []on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, getsTheName}, {c2, sends("another")}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "another", "y": "whole"}, nil},
 		"opened it later":           {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
 		"found it whole later":      {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}, {c2, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
 		"broke off later":           {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opensOnly}}, map[string]string{"x": "older", "y": "a piece"}, nil},
@@ -2202,6 +2250,62 @@ func TestMeantAfterAsking(t *testing.T) {
 				t.Errorf("Move = %v, want %v", err, tt.err)
 			}
 			wantFiles(t, dir, tt.want)
+		})
+	}
+}
+
+// A session that was told about somebody else's file means that one, though the
+// user has sent another file that had the name before.
+func TestMeantIsAnothers(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for name, last := range map[string][]on{
+		"it asked":                        {{c1, asks(3)}},
+		"it asked, and had nothing to do": {{c1, asks(3)}, {c1, opens(winscpResume, nil)}},
+		"it opened it first":              {{c1, opens(writeOff, nil)}},
+	} {
+		dir := t.TempDir()
+		mustWrite(t, filepath.Join(dir, "x"), "older")
+		steps := []on{
+			{c0, sends("first")},
+			{c2, gone("x")},
+			{c2, breaksOff},
+			{c0, sends("whole")},
+			{c2, gone("x")},
+			{c2, makes("x", 3)},
+			{c1, after(2 * time.Minute)},
+		}
+		conn := play(t, dir, "full", anyFile(), append(steps, last...))
+		if _, err := conn[c1].Move("/x", "/y", false); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		t.Log(name)
+		wantFiles(t, dir, map[string]string{"x (1)": "first", "x (2)": "whole", "y": "\x00\x00\x00"})
+	}
+}
+
+// A client that is told that there is no such file creates it, and may leave it
+// empty, as touch and flock do on sshfs. That an upload to the name went
+// elsewhere before does not matter.
+func TestCreatesWhatIsGone(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	for name, tt := range map[string]struct {
+		first  []on
+		copied string
+	}{
+		"it sent a copy":         {[]on{{c1, sends("whole")}, {c1, asks(5)}}, "whole"},
+		"it was told of a copy":  {[]on{{c0, sends("whole")}, {c1, asks(5)}}, "whole"},
+		"it was told of a piece": {[]on{{c0, breaksOff}, {c1, asks(7)}}, "a piece"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "x"), "older")
+			play(t, dir, "upload", DefaultMountOptions(), append(tt.first,
+				on{c2, gone("x")}, on{c1, after(2 * time.Minute)},
+				on{c1, findsNone}, on{c1, opens(winscpResume, nil)}, on{c1, asks(0)}))
+			wantFiles(t, dir, map[string]string{"x": "", "x (1)": tt.copied})
 		})
 	}
 }
@@ -2361,7 +2465,7 @@ func TestSentBounded(t *testing.T) {
 		t.Errorf("%d uploads of one name: %+v", len(sent), sent)
 	}
 	for range maxSendings + 5 {
-		as(t, tbl, "alice", "full").answered(v, "x", "x") // STAT answered for the file of that name
+		as(t, tbl, "alice", "full").answered(v, "x", "x", nil) // STAT answered for the file of that name
 	}
 	if looks := a.sentTo(v, "x").looks; len(looks) != 0 {
 		t.Errorf("%d sessions have learned nothing, and are remembered", len(looks))

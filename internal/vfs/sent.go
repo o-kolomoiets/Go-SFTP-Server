@@ -3,6 +3,7 @@
 package vfs
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -121,10 +122,16 @@ func (n *sent) add(e *sending) {
 	n.list = append(n.list, e)
 }
 
-// answers notes that the session has got an answer about file by the name.
-func (n *sent) answers(session uint64, file string) {
+// under returns the last of what was sent that went to file, or nil.
+func (n *sent) under(file string) *sending {
+	return n.latest(func(e *sending) bool { return e.final == file })
+}
+
+// answers notes that the session has got an answer by the name about e or, if
+// that is nil, about another file or none.
+func (n *sent) answers(session uint64, e *sending) {
 	var told uint64
-	if e := n.latest(func(e *sending) bool { return e.final == file }); e != nil {
+	if e != nil {
 		told = e.began
 	}
 	if told != 0 || n.toldOf(session) != 0 {
@@ -426,7 +433,7 @@ func (s *Session) usedUp(v *view, asked string) {
 	st.redirects.delete(k)
 	if n, _ := st.sent.get(k); n != nil {
 		if n.without(asked, func(e *sending) bool { return e.session == s.id && !e.nameless() }) {
-			n.answers(s.id, asked)
+			n.answers(s.id, nil)
 		} else {
 			st.sent.delete(k)
 		}
@@ -565,13 +572,14 @@ func (n *sent) latest(f func(*sending) bool) *sending {
 	return nil
 }
 
-// whole reports whether e is all that its client has to send, as far as the
-// session can know: it ended well, and nobody has begun to go on with the file.
-// An upload of the session itself may still run.
-func (s *Session) whole(v *view, e *sending) bool {
+// whole reports whether e, which was sent to rel, is all that its client has to
+// send, as far as the session can know: it ended well, and nobody has begun to
+// go on with the file. An upload of the session itself may still run. One that
+// got the name itself counts as long as it has it.
+func (s *Session) whole(v *view, e *sending, rel string) bool {
 	mine := e.session == s.id
 	switch {
-	case e.failed, !e.lasts(s.t.now(), mine), !e.there(v):
+	case e.failed, e.final != rel && !e.lasts(s.t.now(), mine), !e.there(v):
 		return false
 	case e.open != nil:
 		return mine
@@ -584,10 +592,11 @@ func (s *Session) whole(v *view, e *sending) bool {
 // given up or is gone, what was sent again since. own reports that it has sent
 // something. For a session that has not, the name stands for the user's last
 // upload to it as long as for STAT: rclone uploads on one connection and moves
-// on another. One that has failed, or still runs, counts for a session that
-// has asked, until the user has sent a whole one: when a client finds its file
-// at the full size on a new connection, it has nothing to send, and JSch does
-// not even open the file.
+// on another. One that the session was told about when it asked counts longer,
+// also if it has failed or still runs: when a client finds its file at the full
+// size on a new connection, it has nothing to send, and JSch does not even open
+// the file. That ends once the user has sent another one that got the name, or
+// a whole one while this one is not whole or gone.
 func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
 	now := s.t.now()
 	if e = n.latest(func(e *sending) bool { return e.session == s.id && !e.nameless() }); e != nil {
@@ -599,7 +608,7 @@ func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
 			since = n.gave
 		}
 		if since != 0 {
-			if again := n.latest(func(e *sending) bool { return e.began > since && s.whole(v, e) }); again != nil {
+			if again := n.latest(func(e *sending) bool { return e.began > since && s.whole(v, e, rel) }); again != nil {
 				return again, true
 			}
 		}
@@ -611,10 +620,12 @@ func (s *Session) meant(v *view, n *sent, rel string) (e *sending, own bool) {
 	e = n.latest(func(e *sending) bool {
 		return e.began == told || (e.final == rel || e.open == nil && !e.failed) && !now.After(e.ended.Add(RedirectTTL))
 	})
-	if e != nil && e.began == told && e.failed {
-		if again := n.latest(func(o *sending) bool { return o.over > told && s.whole(v, o) }); again != nil {
-			e = again
-		}
+	if e != nil && e.began == told {
+		part := e.failed || e.open != nil || !e.there(v) && !e.at(v, rel)
+		again := n.latest(func(o *sending) bool {
+			return (part && o.over > told || o.final == rel && o.began > told) && s.whole(v, o, rel)
+		})
+		e = cmp.Or(again, e)
 	}
 	return e, false
 }
@@ -654,9 +665,9 @@ func (s *Session) moves(v *view, rel string) (string, error) {
 	if !s.unfinishedAt(v, rel) {
 		return rel, nil
 	}
-	piece := n.latest(func(e *sending) bool { return e.final == rel })
+	piece := n.under(rel)
 	since := n.latest(func(e *sending) bool {
-		return (piece == nil || e.over == 0 || e.over > piece.began) && s.whole(v, e)
+		return (piece == nil || e.over == 0 || e.over > piece.began) && s.whole(v, e, rel)
 	})
 	if since != nil {
 		return since.final, nil

@@ -95,8 +95,10 @@ it began.
   off before they renamed it, for an hour.
 - The connection of the upload may have broken without gosftpd knowing it yet,
   when its user renames the file on a new one. The mark goes then as well, and
-  does not come back when the old connection ends, unless that has written to
-  the file since or had lost bytes of it.
+  comes back only if more writes arrive on the old one. So nobody may go on
+  with a piece that is renamed that early. The mark stays when gosftpd knows
+  that the file lacks bytes: a write was lost or refused, or there is a gap in
+  front of its end.
 - It is best effort: an error leaves the file unmarked, and the entry in
   memory decides.
 - Clients cannot reach extended attributes: gosftpd has no request that

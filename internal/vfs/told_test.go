@@ -86,6 +86,14 @@ func asks(want int64) step {
 	}
 }
 
+// findsNone asks for the file, which is not there.
+func findsNone(t *testing.T, s *Session) {
+	t.Helper()
+	if fi, err := s.Lstat("/x"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lstat = %v, %v", fi, err)
+	}
+}
+
 // opens opens the file and closes it, and does something in between.
 func opens(fl OpenFlags, want error, between ...step) step {
 	return func(t *testing.T, s *Session) {
@@ -144,6 +152,20 @@ func asksAnother(t *testing.T, s *Session) {
 	t.Helper()
 	if _, err := s.Stat("/other"); err != nil {
 		t.Error(err)
+	}
+}
+
+// asksMany asks for the sizes of so many other files that those told before are
+// forgotten, but for the outdated ones.
+func asksMany(t *testing.T, s *Session) {
+	t.Helper()
+	for i := range maxLast {
+		name := fmt.Sprintf("one of many %d", i)
+		makes(name, 1)(t, s)
+		if _, err := s.Stat("/" + name); err != nil {
+			t.Error(err)
+		}
+		deletes(name)(t, s)
 	}
 }
 
@@ -327,6 +349,10 @@ func TestRenamesWhatIsNotDamaged(t *testing.T) {
 	}{
 		"another user's":                         {ConflictRename, "bob", nil, damagedSize, nil},
 		"another user's, and bob may replace it": {ConflictOverwrite, "bob", nil, soundSize, ErrCutBack},
+		"nobody's, and alice may replace it": {
+			ConflictOverwrite, "alice",
+			marked(func(m mark) string { m.user = ""; return m.String() }), soundSize, ErrCutBack,
+		},
 		"nobody may go on with it": {
 			ConflictRename, "alice",
 			marked(func(m mark) string { m.noResume = true; return m.String() }), damagedSize, nil,
@@ -364,6 +390,7 @@ func TestRenamesWhatIsNotDamaged(t *testing.T) {
 				tt.first(t, s)
 			}
 			if renames(tt.err)(t, s); tt.err != nil {
+				renames(tt.err)(t, s) // it has learned nothing
 				asks(tt.want)(t, s)
 				renames(nil)(t, s)
 			}
@@ -655,7 +682,7 @@ func TestNothingLeftCutMeanwhile(t *testing.T) {
 				{c1, asks(full)},
 				{c0, ends},
 				{c1, renames(ErrCutBack)},
-				{c1, asksAnother},
+				{c1, asksMany},
 				{c1, renames(ErrCutBack)},
 				{c1, asks(cut)},
 				{c1, renames(nil)},
@@ -674,11 +701,10 @@ func TestNothingLeftCutMeanwhile(t *testing.T) {
 			t.Run(string(policy)+", "+name, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				mustWrite(t, filepath.Join(dir, "other"), "")
 				opts := DefaultMountOptions()
 				opts.OnConflict = policy
 				play(t, dir, "full", opts, steps)
-				checkSizes(t, dir, map[string]int64{"y": cut, "other": 0})
+				checkSizes(t, dir, map[string]int64{"y": cut})
 			})
 		}
 	}
@@ -851,13 +877,13 @@ func TestNothingLeftButGone(t *testing.T) {
 				}
 			}, deletes("x"), opens(winscpResume, nil)}, map[string]int64{"x": 0},
 		},
-		"another program has written a shorter one, and it asks for another file": {
-			[]step{asks(4), makes("x", 2), makes("other", 1), opens(winscpResume, ErrPastEnd), asksAnother, opens(winscpResume, ErrPastEnd)},
-			map[string]int64{"x": 2, "other": 1},
+		"another program has written a shorter one, and it asks for many others": {
+			[]step{asks(4), makes("x", 2), opens(winscpResume, ErrPastEnd), asksMany, opens(winscpResume, ErrPastEnd)},
+			map[string]int64{"x": 2},
 		},
-		"goes on with APPEND, and asks for another file": {
-			[]step{asks(4), deletes("x"), makes("other", 1), opens(reput, ErrPastEnd), asksAnother, opens(winscpResume, ErrPastEnd)},
-			map[string]int64{"other": 1},
+		"goes on with APPEND, and asks for many others": {
+			[]step{asks(4), deletes("x"), opens(reput, ErrPastEnd), asksMany, opens(winscpResume, ErrPastEnd)},
+			map[string]int64{},
 		},
 		"another program has written a longer one": {
 			[]step{asks(4), makes("x", 5), opens(winscpResume, nil)},

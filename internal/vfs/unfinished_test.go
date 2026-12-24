@@ -2348,7 +2348,7 @@ func TestResumeWithoutAppendAfterCrash(t *testing.T) {
 		}
 		left := mark{user: "alice", size: cut}
 		if way.older {
-			left = mark{}
+			left.user = ""
 		}
 
 		s, path := crashed()
@@ -2670,23 +2670,40 @@ func TestRenameWhileOldConnectionLasts(t *testing.T) {
 			t.Fatal("the write did not fail")
 		}
 	}
+	refused := func(t *testing.T, h *WriteHandle) {
+		t.Helper()
+		if _, err := h.WriteAt([]byte("too much"), 20); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("a write beyond max_file_size: %v", err)
+		}
+	}
+	leavesGap := func(t *testing.T, h *WriteHandle) {
+		t.Helper()
+		if _, err := h.WriteAt([]byte("."), 17); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, tt := range map[string]struct {
-		before func(t *testing.T, h *WriteHandle)
+		before func(t *testing.T, h *WriteHandle) // it lacks bytes since, and gosftpd knows
 		by     string                             // who renames it
 		then   func(t *testing.T, h *WriteHandle) // before the old connection ends
 		want   mark
 		piece  bool // it can be continued
 	}{
-		"by a new connection":      {nil, "alice", nil, mark{}, false},
-		"which goes on after that": {nil, "alice", writes, mark{user: "alice", size: 18}, true},
-		"which has lost the rest":  {fails, "alice", nil, mark{user: "alice", size: 9}, true},
-		"by another user":          {nil, "bob", nil, mark{user: "alice", size: 9}, true},
-		"by itself":                {nil, "", nil, mark{user: "alice", size: 9}, true},
+		"by a new connection":         {nil, "alice", nil, mark{}, false},
+		"which goes on after that":    {nil, "alice", writes, mark{user: "alice", size: 18}, true},
+		"which is refused more later": {nil, "alice", refused, mark{user: "alice", size: 9}, true},
+		"which has lost the rest":     {fails, "alice", nil, mark{user: "alice", size: 9}, true},
+		"which was refused the rest":  {refused, "alice", nil, mark{user: "alice", size: 9}, true},
+		"which has left a gap":        {leavesGap, "alice", nil, mark{user: "alice", size: 18, noResume: true}, false},
+		"by another user":             {nil, "bob", nil, mark{user: "alice", size: 9}, true},
+		"by itself":                   {nil, "", nil, mark{user: "alice", size: 9}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			tbl := inbox(t, dir, DefaultMountOptions())
+			opts := DefaultMountOptions()
+			opts.MaxFileSize = 20
+			tbl := inbox(t, dir, opts)
 			old := as(t, tbl, "alice", "full")
 			h := killed(t, old, "/x", sent[:3])
 			if _, err := h.WriteAt([]byte(sent[3:]), 3); err != nil {
@@ -2699,15 +2716,15 @@ func TestRenameWhileOldConnectionLasts(t *testing.T) {
 			if tt.by != "" {
 				by = as(t, tbl, tt.by, "full")
 			}
-			asks(int64(len(sent)))(t, by)
 			renames(nil)(t, by)
 			path := filepath.Join(dir, "y")
-			if got := markOf(t, path); (got == mark{}) != (tt.by == "alice") {
+			if got := markOf(t, path); (got == mark{}) != (tt.by == "alice" && tt.before == nil) {
 				t.Errorf("renamed: marked as %q", got)
 			}
 			if tt.then != nil {
+				written := h.Written()
 				tt.then(t, h)
-				if got := markOf(t, path); !got.running() || got.user != "alice" {
+				if got := markOf(t, path); h.Written() > written && (!got.running() || got.user != "alice") {
 					t.Errorf("written to since: marked as %q", got)
 				}
 			}
@@ -2730,27 +2747,75 @@ func TestRenameWhileOldConnectionLasts(t *testing.T) {
 	}
 }
 
-// And nobody takes it for a piece meanwhile, whose user would mean the newer
-// file by its name.
+// And nobody takes it for a piece meanwhile or later, whose user would mean the
+// newer file by its name, unless gosftpd knows that it lacks bytes.
 func TestRenamedWhileOldConnectionLasts(t *testing.T) {
 	t.Parallel()
-	for _, renamed := range []bool{true, false} {
-		dir := t.TempDir()
-		tbl := inbox(t, dir, DefaultMountOptions())
-		old, s := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
-		want := map[string]string{"y": "newer", "x": "all of it"}
-		killed(t, old, "/x", "all of it")
-		if renamed {
-			want = map[string]string{"y": "all of it", "x (1)": "newer"}
-			movesTo("/z")(t, s)
-			if _, err := s.Move("/z", "/x", false); err != nil {
-				t.Fatal(err)
-			}
+	needMarks(t)
+	const whole, holed = "all of it", "all of it\x00\x00\x00."
+	for name, tt := range map[string]struct {
+		sent    string
+		renamed bool
+		want    map[string]string
+	}{
+		"renamed":             {whole, true, map[string]string{"y": whole, "x (1)": "newer"}},
+		"not renamed":         {whole, false, map[string]string{"y": "newer", "x": whole}},
+		"renamed, with a gap": {holed, true, map[string]string{"y": "newer", "x": holed}},
+	} {
+		for _, ended := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ended %v", name, ended), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				tbl := inbox(t, dir, DefaultMountOptions())
+				old, s := as(t, tbl, "alice", "full"), as(t, tbl, "alice", "full")
+				name := "/x"
+				if tt.renamed {
+					name = "/x.part"
+				}
+				h := killed(t, old, name, whole)
+				if tt.sent == holed {
+					if _, err := h.WriteAt([]byte("."), 12); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tt.renamed {
+					if _, err := s.Move(name, "/x", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if ended {
+					if err := h.Close(true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sends("newer")(t, s)
+				lists("/")(t, s) // it sees both
+				movesTo("/y")(t, s)
+				wantFiles(t, dir, tt.want)
+			})
 		}
-		sends("newer")(t, s)
-		lists("/")(t, s) // it sees both
-		movesTo("/y")(t, s)
-		wantFiles(t, dir, want)
+	}
+}
+
+// When gosftpd is killed then, the next one looks for the gap.
+func TestRenamedWithGapThenKilled(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	needGaps(t)
+	dir := t.TempDir()
+	tbl := inbox(t, dir, DefaultMountOptions())
+	h, err := as(t, tbl, "alice", "full").OpenWrite("/z", put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.f.Close() })
+	writeParts(t, h, []part{{0, soundSize + gapMargin}, {soundSize + gapMargin + 1<<18, damagedSize}})
+	if _, err := as(t, tbl, "alice", "full").Move("/z", "/x", false); err != nil {
+		t.Fatal(err)
+	}
+	s := as(t, inbox(t, dir, DefaultMountOptions()), "alice", "full")
+	for _, do := range []step{asks(damagedSize), opens(winscpResume, ErrCutBack), asks(soundSize)} {
+		do(t, s)
 	}
 }
 

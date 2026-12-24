@@ -225,15 +225,25 @@ func (h *WriteHandle) ended(finished bool) {
 func (h *WriteHandle) renamed() {
 	h.marking.Lock()
 	defer h.marking.Unlock()
+	if h.lacks() {
+		return // it is not
+	}
 	h.unmark()
 	h.ahead.Store(false) // if the client writes on, it marks the file again
 	h.renamedAt.Store(h.written.Load() + 1)
 }
 
 // renamedWhole reports whether the user has done so, and nothing was written to
-// the file, or lost, since.
+// the file since, or did not get into it.
 func (h *WriteHandle) renamedWhole() bool {
-	return h.renamedAt.Load() == h.written.Load()+1 && h.lost.Load() == math.MaxInt64
+	return h.renamedAt.Load() == h.written.Load()+1 && !h.lacks()
+}
+
+// lacks reports whether bytes that the client sent are known to be missing in
+// the file: in front of its end, or because a write was refused.
+func (h *WriteHandle) lacks() bool {
+	size, whole, _ := h.there.ends()
+	return whole < size || h.lost.Load() != math.MaxInt64 || h.Refused()
 }
 
 // mark marks the file; h.marking is held.
@@ -461,11 +471,7 @@ func (h *WriteHandle) cutAtGap(size int64) (cut bool, err error) {
 	h.s.sizes.shorter(h.v, h.rel, size)
 	h.marking.Lock()
 	defer h.marking.Unlock()
-	if h.opened.user == "" {
-		h.unmark()
-	} else {
-		h.mark(mark{user: h.opened.user, size: keep})
-	}
+	h.mark(mark{user: h.opened.user, size: keep})
 	return true, nil
 }
 

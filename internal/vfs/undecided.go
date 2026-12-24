@@ -5,6 +5,7 @@ package vfs
 import (
 	"cmp"
 	"errors"
+	"io/fs"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -39,9 +40,12 @@ func (v *view) leavesOpen(fl OpenFlags) bool {
 	return fl.Creat && !fl.Trunc && !fl.Append && !fl.Excl && (!v.replaces() || v.opts().AtomicUploads)
 }
 
-func (v *view) isFile(rel string) bool {
-	fi, err := v.root.Stat(rel)
-	return err == nil && fi.Mode().IsRegular()
+// regular returns the regular file at rel, or nil.
+func (v *view) regular(rel string) fs.FileInfo {
+	if fi, err := v.root.Stat(rel); err == nil && fi.Mode().IsRegular() {
+		return fi
+	}
+	return nil
 }
 
 // openUndecided returns the handle of an upload to rel whose first write
@@ -49,7 +53,8 @@ func (v *view) isFile(rel string) bool {
 // whose size the client was told. What no first write could make right is
 // refused now.
 func (s *Session) openUndecided(v *view, rel, file string, fl OpenFlags) (*WriteHandle, error) {
-	if v.isFile(rel) {
+	cur := v.regular(rel)
+	if cur != nil {
 		if err := v.mayReplace(rel); err != nil && !s.mayResume(v, file) {
 			return nil, err
 		}
@@ -59,7 +64,7 @@ func (s *Session) openUndecided(v *view, rel, file string, fl OpenFlags) (*Write
 	h.virtual = s.virtual(v, file)
 	h.key = h.virtual
 	s.addWriter(h)
-	s.answered(v, rel, file)
+	s.answered(v, rel, file, cur)
 	return h, nil
 }
 

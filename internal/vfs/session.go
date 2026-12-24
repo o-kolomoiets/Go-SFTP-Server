@@ -329,9 +329,10 @@ func (s *Session) stat(vp string, lstat bool) (fs.FileInfo, error) {
 	switch {
 	case err == nil && fi.Mode().IsRegular():
 		s.sizes.tell(v, fi.Size(), asked, rel)
-		s.answered(v, asked, rel)
+		s.answered(v, asked, rel, fi)
 	case errors.Is(err, fs.ErrNotExist):
 		s.sizes.forget(v, asked, rel)
+		s.answered(v, asked, "", nil)
 	}
 	return fi, osError(err)
 }
@@ -604,7 +605,7 @@ func (s *Session) SetstatAt(vp string, a Attrs) (c Changed, err error) {
 		s.refreshCreated(v, rel)
 	}
 	if rel != named {
-		s.answered(v, named, rel)
+		s.answered(v, named, rel, nil)
 	}
 	fi, err := v.root.Lstat(rel)
 	if err == nil {

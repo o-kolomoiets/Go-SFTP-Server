@@ -243,8 +243,8 @@ finished files, a systemd unit of your own, or a script that runs
     on with the copy.
   - A client that went on with a file which was gone by then, because a hook
     had moved it or somebody had deleted it, got a new file that began with
-    zeros. It is told now, and nothing of that file stays. With `on_conflict =
-    "overwrite"` it could also leave zeros in a file that had become shorter.
+    zeros. It is told now, and nothing of that file stays. It could also leave
+    zeros in a file that had become shorter, with `on_conflict = "overwrite"`.
   - What a client sent right after it had changed the size of the file it was
     uploading could be cut off again.
 - A client that read from a file which it had opened for reading and writing,

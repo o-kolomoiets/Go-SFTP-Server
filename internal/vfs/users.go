@@ -4,6 +4,7 @@ package vfs
 
 import (
 	"cmp"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -367,15 +368,21 @@ func (s *Session) shown(v *view, rel string) string {
 	return cmp.Or(t.redirected(s.user, userKey{v.m.dir, rel}), rel)
 }
 
-// answered notes that the session has got an answer about file by the name
-// rel: the size of the file, or a handle to go on with it.
-func (s *Session) answered(v *view, rel, file string) {
+// answered notes that the session has got an answer by the name rel: the size of
+// file, or a handle to go on with it, or that there is none, if file is "". cur
+// is the file, for another one can have got the name rel since the user has
+// sent something there.
+func (s *Session) answered(v *view, rel, file string, cur fs.FileInfo) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
 	if st := t.lookup(s.user); st != nil {
 		if n, _ := st.sent.get(userKey{v.m.dir, rel}); n != nil {
-			n.answers(s.id, file)
+			e := n.under(file)
+			if file == "" || file == rel && e != nil && !e.is(cur) {
+				e = nil
+			}
+			n.answers(s.id, e)
 		}
 	}
 }

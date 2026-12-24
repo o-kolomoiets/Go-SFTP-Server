@@ -113,7 +113,8 @@ would refuse the first write, when the file has such a gap, which is cut then
 again"), when an upload that still runs has lost bytes of it ("file is busy"),
 and when it is gone or shorter than this session was told last ("the file
 ends before the place where this upload goes on; resume it again"). The RENAME
-of an unfinished upload is refused for the same reasons, under every `resume`.
+of an unfinished upload is refused for the same reasons, under every `resume`;
+one that is shorter than the client was told always counts as damaged then.
 
 It is refused each time until the client can know better: it has asked for the
 size of that file again, listed the directory, or connected anew. Then a
@@ -164,24 +165,31 @@ connection, and sets the times of the file and moves it on any other. STAT and
 SETSTAT answer for the same file meanwhile (`stat_redirect`). There is one
 exception: when a session asks for the size of the name, and the answer is
 about an upload that went elsewhere, the session means that upload from then
-on, also when it failed or still runs, until gosftpd answers a request by the
-name for another file. A client that finds its file complete on a new
-connection has nothing left to send, and JSch then renames it without opening
-it. A handle to go on with the file and a SETSTAT are such answers as well, but
-only if they were not refused. What the user has sent to the name since, and
-ended well, still comes first for 60 seconds, and for an hour if the upload
-that the session was told about had failed.
+on, also when it failed or still runs, until the answer to a request by the
+name is about another file, or that there is none. A client that finds its file
+complete on a new connection has nothing left to send, and JSch then renames it
+without opening it. A handle to go on with the file is such an answer as well,
+and so is a SETSTAT that went elsewhere, but only if they were not refused. What
+the user has sent to the name since, and ended well, still comes first for 60
+seconds, for an hour if the upload that the session was told about has failed,
+still runs or is gone, and for as long as it has the name itself.
 
 **An OPEN with WRITE and CREAT alone goes on with the file that the session was
 told about**, though the redirect may have ended since, or lead to a newer
 upload: WinSCP asks for the size before it opens the file, and may ask its user
 in between whether to go on. That ends once the session has sent something to
-the name itself, or may know both files (see below). Every other OPEN that goes
-on with a file, and SETSTAT, go where STAT leads now. OpenSSH opens the file
-right after its question. PuTTY and FileZilla open it with WRITE alone, before
-they ask, and what they were told earlier can be about another version:
-FileZilla checks every file that it has sent, and goes on with a broken upload
-on any connection that it has left.
+the name itself, has listed the directory or has read the older file. An answer
+about the file that has the name itself is noted only if the user has sent that
+file, and something else that went elsewhere. If it was not noted, and another
+connection sends the name before the OPEN, that leads to the newer upload, and
+what the client sends from the end of the older one on is refused, unless both
+are equally long.
+
+Every other OPEN that goes on with a file, and SETSTAT, go where STAT leads now.
+OpenSSH opens the file right after its question. PuTTY and FileZilla open it
+with WRITE alone, before they ask, and what they were told earlier can be about
+another version: FileZilla checks every file that it has sent, and goes on with
+a broken upload on any connection that it has left.
 
 A RENAME of the name moves that file and not the older one, unless the client
 may know both, because it has listed the directory or read the older one since:

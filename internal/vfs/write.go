@@ -545,7 +545,7 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	}
 
 	if v.leavesOpen(fl) {
-		if file := s.lastTold(v, rel); v.isFile(rel) || file != rel && v.isFile(file) {
+		if file := s.lastTold(v, rel); v.regular(rel) != nil || file != rel && v.regular(file) != nil {
 			return s.openUndecided(v, rel, file, fl)
 		}
 	}
@@ -566,7 +566,7 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 	if fl.Trunc || fl.Excl {
 		s.sizes.forget(v, rel, h.rel) // the client does not go on with a file
 	} else {
-		s.answered(v, rel, file)
+		s.answered(v, rel, file, h.ino)
 	}
 	return s.start(v, rel, h)
 }
