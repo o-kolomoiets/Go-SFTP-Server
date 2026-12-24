@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -783,6 +784,10 @@ func (t *Table) Mounts() []*Mount { return slices.Clone(t.mounts) }
 
 // Mount returns the mount called name, or nil.
 func (t *Table) Mount(name string) *Mount { return t.byName[name] }
+
+// Unavailable returns the names of the configured mounts that t does not
+// serve, sorted.
+func (t *Table) Unavailable() []string { return slices.Sorted(maps.Keys(t.missing)) }
 
 // Reopened returns the mounts of a table from Reload whose path names
 // another directory than in the table Reload was called on, such as a disk

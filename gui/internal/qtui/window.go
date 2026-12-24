@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -109,14 +110,20 @@ type Window struct {
 	shown    supervisor.Details // the connection details shown
 	who      []string           // who is connected, as last shown
 	quitDone bool               // quit once gosftpd has exited
-	// has is what the people connected could do when they connected, by
-	// connection: folder name to permissions.
-	has map[string]map[string]string
-	// pending are the settings that apply only once gosftpd starts again.
-	// The window restarts it once nobody is connected. held is set after
-	// an error, until the next change: then only Restart now does.
-	pending []string
-	held    bool
+	// serves is what gosftpd serves since it read a configuration last, for
+	// the reads'th time (Snapshot.Reloads), and before what it did until
+	// then. Once nobody is connected, the window restarts it for what waits
+	// for that. held is set after an error, until the next change: then only
+	// Restart now does.
+	serves, before served
+	reads          int
+	held           bool
+	// unread is why gosftpd has not read the configuration as it is now, and
+	// retell is set once the status said so, until it says that it has.
+	unread unread
+	retell bool
+	// has is what the people connected got, by connection.
+	has map[string]grant
 	// hurry ends the wait of a restart under way when it is closed; nil
 	// when there is none, or it was closed.
 	hurry chan struct{}
@@ -136,13 +143,10 @@ type Window struct {
 	// last began at checked.
 	checking bool
 	checked  time.Time
-	// told are the folders that cannot be shared now that the status told
-	// of. A change that finds another one says nothing of it: the next look
-	// does.
-	told app.Unshared
-	// unread is what a look had to say when gosftpd refused to look too,
-	// which said something else, "" once it did.
-	unread string
+	// told is what the status told last of the folders that are not simply
+	// shared, by name. A change that finds another one says nothing of it:
+	// the next look does.
+	told map[string]standing
 	// lost is the control that gets the focus back, nil for none, and
 	// keeping is set while keepFocus runs.
 	lost    *lostFocus
@@ -387,7 +391,7 @@ func (w *Window) Show() {
 			case w.opts.StartSharing:
 				w.startSharing()
 			case len(cur.Missing) > 0:
-				w.setStatus(w.tellOf(cur.Unshared, cur.Missing))
+				w.setStatus(w.tellOf(cur.Unshared))
 			default:
 				w.setStatus("Press Start sharing to share these folders again.")
 			}
@@ -414,7 +418,8 @@ func (w *Window) show(cur app.Current) {
 		w.port.SetValue(cur.Port())
 	}
 	w.cur = cur
-	w.told = app.Unshared{Missing: common(w.told.Missing, cur.Missing), Closed: common(w.told.Closed, cur.Missing)}
+	others := w.app.Replaced()
+	maps.DeleteFunc(w.told, func(name string, _ standing) bool { return w.standing(name, others) == isShared })
 	w.showConfig()
 }
 
@@ -582,14 +587,15 @@ func (w *Window) startSharing() {
 // next look would tell of it instead of the error.
 func (w *Window) startFailed(err error, before, warnings string) {
 	fail := func(summary, more string) {
-		if others := w.app.Replaced(w.cur.Missing); len(others) > 0 {
-			summary = strings.TrimSuffix(summary, ".") + ". " + replaced(others, false)
+		if others := w.app.Replaced(); len(others) > 0 {
+			summary = strings.TrimSuffix(summary, ".") + ". " + replaced(others, sharedLater)
+			w.app.Told(others)
 		}
 		w.fail(before+summary, more)
 	}
 	if me, ok := errors.AsType[*app.MissingError](err); ok {
 		before = cmp.Or(before, "Sharing did not start. ")
-		fail(w.tellOf(me.Unshared, me.Missing), warnings)
+		fail(w.tellOf(me.Unshared), warnings)
 		return
 	}
 	if _, ok := errors.AsType[*supervisor.VersionError](err); ok {
@@ -631,14 +637,17 @@ func joinNonEmpty(parts ...string) string {
 // without the person added next would mislead.
 func (w *Window) started(d supervisor.Details, user, msg string) {
 	w.showDetails(d, user)
-	w.who, w.has, w.pending, w.held, w.unread = nil, nil, nil, false, ""
+	w.who, w.has, w.held, w.unread, w.retell, w.told = nil, nil, false, unread{}, false, nil
+	w.serves, w.reads = served{cur: w.cur}, w.snap.Reloads
+	w.before = w.serves
 	w.connected.SetText("Nobody is connected.")
 	w.setState(sharing)
 	if msg == "" {
 		msg = fmt.Sprintf("Sharing on port %d. Send the connection details to the people who connect.", d.Port)
 	}
-	if names := w.app.Replaced(nil); len(names) > 0 {
-		msg += " " + replaced(names, true)
+	if names := w.app.Replaced(); len(names) > 0 {
+		msg += " " + replaced(names, sharedNow)
+		w.app.Told(names)
 	}
 	w.setStatus(msg)
 	w.showMore(joinNonEmpty(w.note, strings.Join(w.app.LogTail(), "\n")))
@@ -704,7 +713,8 @@ func (w *Window) exited() {
 		return // the exit of the server Restart replaces: restarted reports
 	}
 	err := w.app.Exited()
-	w.who, w.has, w.pending, w.held = nil, nil, nil, false
+	w.who, w.has, w.held, w.unread, w.retell = nil, nil, false, unread{}, false
+	w.serves, w.before = served{}, served{}
 	w.setState(idle)
 	if err != nil {
 		// Also on stderr: a window closed to quit is gone before anyone

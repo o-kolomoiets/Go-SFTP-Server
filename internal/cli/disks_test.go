@@ -97,20 +97,20 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 	disks := newHungDisks()
 	ts := startRunWith(t, disks.in, "serve", "--allow-root", "--config", path)
 	admin := "http://" + regexp.MustCompile(`metrics: http://(127\.0\.0\.1:\d+)/metrics`).FindStringSubmatch(ts.stderr.String())[1]
-	// reload has the configuration read again; want are what the log says
-	// about it, and how many mounts are unavailable.
-	reload := func(want string, unavailable float64) map[string]any {
+	// reload has the configuration read again; want is what the log says
+	// about it, and unavailable names the mounts that are not served.
+	reload := func(want string, unavailable ...string) map[string]any {
 		t.Helper()
 		before := len(ts.stderr.String())
 		ev := ts.reload(t, ts.stdout.String)
-		if ev["result"] != "ok" || ev["restart_required"] != nil {
-			t.Errorf("server.reload = %v", ev)
+		if names, _ := ev["mounts_unavailable"].(string); ev["result"] != "ok" || ev["restart_required"] != nil || names != strings.Join(unavailable, ",") {
+			t.Errorf("server.reload = %v, want mounts_unavailable %q", ev, unavailable)
 		}
 		if log := ts.stderr.String()[before:]; !strings.Contains(log, want) {
 			t.Errorf("no %q in the log:\n%s", want, log)
 		}
-		if v, ok := metric(t, admin, "gosftpd_mounts_unavailable"); !ok || v != unavailable {
-			t.Errorf("mounts_unavailable = %v, want %v", v, unavailable)
+		if v, ok := metric(t, admin, "gosftpd_mounts_unavailable"); !ok || int(v) != len(unavailable) {
+			t.Errorf("gosftpd_mounts_unavailable = %v, want %q", v, unavailable)
 		}
 		return ev
 	}
@@ -142,17 +142,17 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 		t.Fatal(err)
 	}
 	write(true, "data", "nas")
-	if ev := reload("mounts.nas.path: "+filepath.Join(dir, "nas")+" does not answer; the mount stays as it was", 0); ev["disconnected"] != 1.0 {
+	if ev := reload("mounts.nas.path: " + filepath.Join(dir, "nas") + " does not answer; the mount stays as it was"); ev["disconnected"] != 1.0 {
 		t.Errorf("bob is still connected: %v", ev)
 	}
 	reads("nas")
 
 	disks.hang("new")
 	write(true, "data", "nas", "new")
-	unavailable := func(name string) string {
+	noAnswer := func(name string) string {
 		return `mount \"` + name + `\" is unavailable: ` + filepath.Join(dir, name) + " does not answer: "
 	}
-	reload(unavailable("new"), 1)
+	reload(noAnswer("new"), "new")
 	reads("data")
 	n := len(events(t, ts.stdout.String(), "server.reload"))
 	disks.answer("new")
@@ -160,18 +160,21 @@ access = { `+strings.Join(mounts, ` = "full", `)+` = "full" }
 		v, _ := metric(t, admin, "gosftpd_mounts_unavailable")
 		return len(events(t, ts.stdout.String(), "server.reload")) == n+1 && v == 0
 	})
+	if ev := events(t, ts.stdout.String(), "server.reload")[n]; ev["trigger"] != "disk" || ev["mounts_unavailable"] != nil {
+		t.Errorf("server.reload = %v, though every mount is served", ev)
+	}
 	reads("new")
 
 	// Taken out of the configuration, it is open for alice's connection
 	// only: put back, it is left out.
 	write(true, "data")
-	reload("configuration reloaded", 0)
+	reload("configuration reloaded")
 	write(true, "data", "nas")
-	reload(unavailable("nas"), 1)
+	reload(noAnswer("nas"), "nas")
 	stays.Close()
 	// Taken out again, nothing waits for its disk.
 	write(true, "data")
-	reload("configuration reloaded", 0)
+	reload("configuration reloaded")
 	n = len(events(t, ts.stdout.String(), "server.reload"))
 	disks.answer("nas")
 	time.Sleep(100 * time.Millisecond)

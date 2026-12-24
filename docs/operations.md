@@ -43,6 +43,10 @@ is missing or that this user may not open, a disk that is not mounted under
 answer](#a-disk-that-does-not-answer)) is an error there, while a reload
 serves without that mount until a later reload finds it usable.
 
+Add gosftpd's user to a group, for example to let it into a directory, and
+the check says OK, but a reload still says `permission denied`: a running
+process keeps the groups that it started with. That takes a restart.
+
 `systemctl reload` succeeds even when the reload failed
 ([install.md](install.md#the-result-of-a-reload)). The `Status:` line of
 `systemctl status gosftpd` says what happened:

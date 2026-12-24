@@ -176,6 +176,9 @@ of your own, or a script that runs `gosftpd init --force`.
   `shutdown_timeout` was over.
 - With `server.landlock = "off"` the operational log says `landlock: not
   applied`, not only `server.start` in the audit log.
+- `server.reload` in the audit log says which mounts gosftpd does not serve
+  since that reload (`mounts_unavailable`), such as one whose directory is
+  gone. Only the operational log did.
 - A wrong command line names the help of the command that was run (`Run
   'gosftpd user add --help' for usage.`), not only `gosftpd --help`. The next
   steps that `gosftpd init` prints work as they are when a path needs quotes,
@@ -234,9 +237,10 @@ of your own, or a script that runs `gosftpd init --force`.
   opened.
 - With Landlock, a reload that found a file or a mount in a directory that
   gosftpd may no longer search said that it is "outside the Landlock ruleset
-  applied at start", and named it in `restart_required`. A restart does not
-  help there: such a mount keeps gosftpd from starting. Now it says
-  `permission denied` only.
+  applied at start", and named it in `restart_required`. But the directory's
+  permissions keep gosftpd out, not Landlock, and while they do, such a mount
+  keeps it from starting too. Now it says `permission denied` only, and a new
+  `audit.output` there fails the reload, as without Landlock.
 - With the audit log on stdout, the default, the next event killed the
   server once the program reading its stdout had gone, as after `gosftpd
   serve … | head`. Now writing the event fails, and `audit.on_error` says

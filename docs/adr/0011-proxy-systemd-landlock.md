@@ -560,9 +560,11 @@ directory rule's recorded path is the resolved path or an ancestor of it
 and still has its recorded (device, inode); in both cases with the rights
 the use needs. A path that does not exist is skipped (the next reload
 checks it once it exists), and so is one in a directory that may not be
-searched: Landlock never denies that, the directory's permissions do, and
-gosftpd might not even start again. One that exists but cannot be resolved
-for another reason is not covered.
+searched: Landlock never denies that, the directory's permissions do. A
+restart helps there only when gosftpd's user was given a group since the
+start, which a process does not notice; else gosftpd would not even start
+again. One that exists but cannot be resolved for another reason is not
+covered.
 
 - A new or moved mount that is not covered is left out as unavailable,
   with `restart_required` naming `mounts.NAME.path`. A mount whose

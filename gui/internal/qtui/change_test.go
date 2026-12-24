@@ -7,6 +7,7 @@ package qtui
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,8 +41,8 @@ func TestNarrows(t *testing.T) {
 	}
 }
 
-// Who keeps an access they have no more, and who has one only later, for
-// the changes that take or give any.
+// Who keeps something they would not get any more, and who gets something
+// only later, for the changes that take or give any.
 func TestKeepersAndGain(t *testing.T) {
 	in, docs := supervisor.Folder{Name: "In"}, supervisor.Folder{Name: "Docs"}
 	readOnly := in
@@ -49,58 +50,69 @@ func TestKeepersAndGain(t *testing.T) {
 	config := func(byHand []string, folders []supervisor.Folder, status string, access map[string]string) served {
 		return served{cur: app.Current{ByHand: byHand, Settings: supervisor.Settings{Folders: folders}, People: []supervisor.Person{{Name: "amy", Status: status, Access: access}}}}
 	}
+	dir := func() fs.FileInfo {
+		fi, err := os.Stat(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	docs1, docs2 := dir(), dir()
+	at := func(v served, dir fs.FileInfo) served {
+		v.cur.Dirs = map[string]fs.FileInfo{"Docs": dir}
+		return v
+	}
 	waiting := func(v served, keys ...string) served { v.pending = keys; return v }
-	missing := func(v served, names ...string) served { v.cur.Missing = names; return v }
+	missing := func(v served, names ...string) served { v.unavailable = names; return v }
+	shut := func(v served, names ...string) served { v.cur.Shut, v.shut = names, names; return v }
 	two := []supervisor.Folder{in, docs}
 	both := map[string]string{"In": "upload", "Docs": "read"}
 	all := config(nil, two, "active", both)
 	one := config(nil, two, "active", map[string]string{"In": "upload"})
-	connected := func(before, now served) *Window { // amy, twice, since before
-		had1, _ := before.to("amy")
-		had2, _ := before.to("amy")
-		return &Window{
-			cur: now.cur, pending: now.pending, who: []string{"amy"}, has: map[string]map[string]string{"c1": had1, "c2": had2},
-			snap: app.Snapshot{Connected: []supervisor.Session{{ConnID: "c1", User: "amy"}, {ConnID: "c2", User: "amy"}}},
-		}
-	}
 	for _, tc := range []struct {
-		what        string
-		before, now served
-		keep, gain  bool
+		what             string
+		got, before, now served // what amy got as they connected, before the change, and after it
+		keep, gain       bool
 	}{
-		{"nothing", all, all, false, false},
-		{"less access", all, config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
-		{"more access", all, config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
-		{"a folder taken away", all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
-		{"a folder made read-only", all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
-		{"disabled", all, config(nil, two, "disabled", both), false, false}, // the reload ends it
-		{"disabled, and the reload ends nothing", all, config([]string{"reload.disconnect_removed_users"}, two, "disabled", both), true, false},
-		{"another folder", one, all, false, true},
-		{"another folder, shared only after a restart", one, waiting(all, "mounts.Docs.path"), false, false},
-		{"uploads, let only after a restart", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), waiting(all, "mounts.In.read_only"), false, false},
-		{"a folder that went missing", all, missing(all, "Docs"), true, false},
-		{"a folder that is back", missing(all, "Docs"), all, false, true},
-		{"another setting that waits", all, waiting(all, "metrics.listen"), false, false},
+		{"nothing", all, all, all, false, false},
+		{"less access", all, all, config(nil, two, "active", map[string]string{"In": "read", "Docs": "read"}), true, true},
+		{"more access", all, all, config(nil, two, "active", map[string]string{"In": "full", "Docs": "read"}), false, true},
+		{"a folder taken away", all, all, config(nil, []supervisor.Folder{docs}, "active", map[string]string{"Docs": "read"}), true, false},
+		{"a folder made read-only", all, all, config(nil, []supervisor.Folder{readOnly, docs}, "active", both), true, false},
+		{"disabled", all, all, config(nil, two, "disabled", both), false, false}, // the reload ends it
+		{"disabled, and the reload ends nothing", all, all, config([]string{"reload.disconnect_removed_users"}, two, "disabled", both), true, false},
+		{"another folder", one, one, all, false, true},
+		{"another folder, shared only after a restart", one, one, missing(waiting(all, "mounts.Docs.path"), "Docs"), false, false},
+		{"uploads, let only after a restart", config(nil, []supervisor.Folder{readOnly, docs}, "active", both), config(nil, []supervisor.Folder{readOnly, docs}, "active", both), waiting(all, "mounts.In.read_only"), false, false},
+		{"a folder that went missing", all, all, missing(all, "Docs"), true, false},
+		{"a folder that is back", missing(all, "Docs"), missing(all, "Docs"), all, false, true},
+		{"a folder that is back, and was never gone for them", all, missing(all, "Docs"), all, false, false},
+		{"a folder where they got nothing", shut(all, "Docs"), shut(all, "Docs"), shut(all, "Docs"), false, false},
+		{"a folder where nobody gets anything now", all, all, shut(all, "Docs"), true, false},
+		{"another setting that waits", all, all, waiting(all, "metrics.listen"), false, false},
+		{"a folder that is back, told before", missing(all, "Docs"), all, all, false, false},
+		{"another directory", at(all, docs1), at(all, docs1), at(all, docs2), true, false},
+		{"another directory, of no use to them", at(one, docs1), at(one, docs1), at(one, docs2), false, false},
+		{"the first directory again", at(all, docs1), at(all, docs2), at(all, docs1), false, false},
+		{"a directory that no look tells", at(all, docs1), at(all, docs1), at(all, nil), false, false},
 	} {
-		w := connected(tc.before, tc.now)
+		got, _ := tc.got.grant("amy")
+		w := &Window{cur: tc.now.cur, serves: tc.now, who: []string{"amy"}, has: map[string]grant{"c1": got, "c2": got}}
+		for _, id := range []string{"c1", "c2"} { // twice
+			w.snap.Connected = append(w.snap.Connected, supervisor.Session{ConnID: id, User: "amy", Without: slices.Concat(tc.got.unavailable, tc.got.shut)})
+		}
 		if got := slices.Equal(w.keepers(), []string{"amy"}); got != tc.keep {
 			t.Errorf("%s: keepers %q", tc.what, w.keepers())
 		}
-		if got := slices.Equal(w.gain(tc.before), []string{"amy"}); got != tc.gain {
-			t.Errorf("%s: gain %q", tc.what, w.gain(tc.before))
+		if got := slices.Equal(w.gain(tc.before, nil), []string{"amy"}); got != tc.gain {
+			t.Errorf("%s: gain %q", tc.what, w.gain(tc.before, nil))
 		}
-	}
-
-	// When another folder takes the place of Docs, whoever may use Docs keeps
-	// the one before.
-	for _, tc := range []struct {
-		before served
-		keep   bool
-	}{{all, true}, {one, false}} {
-		w := connected(tc.before, tc.before)
-		w.keepBefore([]string{"Docs"})
-		if got := w.keepers(); slices.Equal(got, []string{"amy"}) != tc.keep {
-			t.Errorf("another Docs: keepers %q, want amy: %v", got, tc.keep)
+		// Docs is back, after the status told of it: only for whoever did not
+		// have it all the time.
+		_, had := got.less(slices.Concat(tc.got.unavailable, tc.got.shut)).access["Docs"]
+		now, _ := w.now().to("amy")
+		if got, want := len(w.gain(tc.before, []string{"Docs"})) > 0, tc.gain || !had && now.access["Docs"] != ""; got != want {
+			t.Errorf("%s, and Docs is back: gain %v, want %v", tc.what, got, want)
 		}
 	}
 }
@@ -263,7 +275,7 @@ func TestChangedAfterExit(t *testing.T) {
 			t.Errorf("details: %q", w.more.ToPlainText())
 		}
 		w.changed("Added bob.", served{}, app.Change{ReloadFailed: "config", ReloadDetail: "ERROR no"}, nil, false)
-		if s := w.status.Text(); s != "Error: Added bob. But gosftpd refused to read its configuration (config), and shares as before: this applies when sharing starts again." || w.more.ToPlainText() != "ERROR no" {
+		if s := w.status.Text(); s != "Error: Added bob. But gosftpd refused to read its configuration (config), and shares as before until it can." || w.more.ToPlainText() != "ERROR no" {
 			t.Errorf("status after a reload that failed: %q", s)
 		}
 		// After an error in gosftpd nobody knows what it serves with.

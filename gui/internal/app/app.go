@@ -64,17 +64,22 @@ type App struct {
 	// having been asked to; itselfFrom is logSeq when that began.
 	itself     bool
 	itselfFrom int
-	// seen is what the last look found where a folder should be, by path:
-	// nil for nothing. shared is what of it gosftpd opened (Look). known is
-	// the last directory there that could be shared, also while it is gone
-	// or closed, and replaced what Replaced has not told yet.
-	seen, shared, known map[string]fs.FileInfo
-	replaced            []string
-	// stale is set once a look found another directory than gosftpd opened,
-	// until gosftpd looks again. It refused to when refused is not nil, and
-	// does not before that reports another configuration.
-	stale   bool
+	// seen is what the last look found where a folder should be, by path,
+	// and asked what it was when gosftpd was last asked to look too: nil once
+	// a look found something else, for which it has to be asked again. It had
+	// read its configuration askedAt times then (Activity.Reloads). It says
+	// which folders it does not share (Activity.Unavailable): disputed is what
+	// it was asked again for because it said otherwise.
+	seen, asked, disputed map[string]*look
+	askedAt               int
+	// refused is set when gosftpd did not use the configuration then. It
+	// does not before that reports another one.
 	refused func() bool
+	// known is the directory that is shared as the folder there, also while
+	// it is gone or closed, and replaced are the folders where the last look
+	// found another one (Replaced).
+	known    map[string]fs.FileInfo
+	replaced []supervisor.Folder
 
 	// changeMu runs one change of the configuration at a time.
 	changeMu sync.Mutex
@@ -114,6 +119,7 @@ type Current struct {
 	// Drop is set for a change whose person agreed to lose ByHand with it.
 	Drop bool
 	Unshared
+	Dirs   map[string]fs.FileInfo // the directories of the folders, as Found has them
 	People []supervisor.Person
 }
 
@@ -174,7 +180,7 @@ func (a *App) Load(ctx context.Context) (Current, error) {
 	_, _ = a.Poll()
 	a.forgetOthers(s.Folders)
 	found := a.Look(s.Folders)
-	return Current{Configured: true, Settings: s, ByHand: byHand, Unshared: found.Unshared, People: ps}, nil
+	return Current{Configured: true, Settings: s, ByHand: byHand, Unshared: found.Unshared, Dirs: found.Dirs, People: ps}, nil
 }
 
 // Form is what the person filled in to share.
@@ -396,9 +402,9 @@ func (a *App) Start(ctx context.Context, waiting func(pid int)) (supervisor.Deta
 	// sessions follow, and may come before Start returns.
 	a.mu.Lock()
 	a.logTail, a.warnings, a.reloaded, a.itself = nil, nil, false, false
-	a.opensLocked()
 	_ = a.pollLocked()
 	a.activity.Exited()
+	a.asksLocked()
 	a.mu.Unlock()
 	srv, err := a.G.Start(ctx, a.log)
 	if err != nil {
@@ -636,6 +642,11 @@ func (a *App) pollLocked() error {
 	}
 	for _, e := range events {
 		a.activity.Apply(e)
+		if e.Name == "server.reload" && e.Result != "ok" && a.srv != nil && a.refused == nil {
+			// Nobody waits for the answer: gosftpd reads by itself, or was
+			// slow. It is asked again, which says what is wrong.
+			a.refused = func() bool { return true }
+		}
 	}
 	return err
 }

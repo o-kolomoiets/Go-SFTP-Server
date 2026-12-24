@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 )
 
 // Layout is the state directory: the files of the gosftpd the GUI runs
@@ -52,33 +54,31 @@ func (l Layout) Ensure() error {
 	return os.Chmod(l.Dir, 0o700) //nolint:gosec // G302: a directory needs the x bit
 }
 
-// sum is a digest of the configuration and the people's files: a change
-// that failed left them alone if it is the same as before.
-func (l Layout) sum() ([sha256.Size]byte, error) {
-	files, err := filepath.Glob(filepath.Join(l.UsersDir(), "*.toml"))
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
+// sum is a digest of the configuration and the people's files as gosftpd
+// finds them: what they hold, or why they cannot be read, and whose they
+// are and who may write to them, for which it refuses one too. It takes
+// no notice of the names in users.d/ that gosftpd does not read: those with
+// a dot in front, such as the lock of an editor.
+func (l Layout) sum() [sha256.Size]byte {
+	files, _ := filepath.Glob(filepath.Join(l.UsersDir(), "*.toml"))
+	files = slices.DeleteFunc(files, func(f string) bool { return strings.HasPrefix(filepath.Base(f), ".") })
 	h := sha256.New()
 	for _, f := range append([]string{l.Config()}, files...) {
 		data, err := os.ReadFile(f)
-		if err != nil {
-			return [sha256.Size]byte{}, err
+		fmt.Fprintf(h, "%q %d %v", f, len(data), err)
+		if fi, err := os.Stat(f); err == nil {
+			fmt.Fprintf(h, " %v %d", fi.Mode(), owner(fi))
 		}
-		fmt.Fprintf(h, "%q %d\n", f, len(data))
-		h.Write(data)
+		h.Write(append([]byte{'\n'}, data...))
 	}
-	return [sha256.Size]byte(h.Sum(nil)), nil
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // Changed returns a function that reports whether the configuration or a
-// person's file differs from what it was at this call, or cannot be read.
+// person's file is another one than at this call.
 func (l Layout) Changed() func() bool {
-	before, err := l.sum()
-	return func() bool {
-		after, err2 := l.sum()
-		return err != nil || err2 != nil || before != after
-	}
+	before := l.sum()
+	return func() bool { return l.sum() != before }
 }
 
 // Exists reports whether the configuration was written: whether the GUI

@@ -1093,16 +1093,19 @@ the checks succeed does gosftpd switch:
   `mounts.NAME.read_only`, `mounts.NAME.create`, `audit.output`, `hooks`, or
   the key of a file); an include file, a revocation list or the configuration
   file itself fails the reload. Every such error in the log adds "outside the
-  Landlock ruleset applied at start; restart gosftpd".
+  Landlock ruleset applied at start; restart gosftpd". What lies in a
+  directory that gosftpd may not search is not among them: there the
+  directory's permissions deny it, and the log says `permission denied` only.
 
 Problems that concern one user or one mount do not stop a reload: an
 `authorized_keys_file` that is missing, unsafe, empty or not a regular file
 gives that user no keys (so deleting the file, or linking it to `/dev/null`,
 revokes them), and a mount that fails its checks (a disk that is not
-mounted with `require_mountpoint`, a missing directory, a missing `--dir`)
-is unavailable until the next reload. A mount whose disk does not answer
-stays as it was, or is left out when it is new, and gosftpd reloads once
-more by itself when the disk answers ([A disk that does not
+mounted with `require_mountpoint`, a missing directory, one that gosftpd may
+not open, a missing `--dir`) is unavailable until the next reload; the audit
+log's `server.reload` names it in `mounts_unavailable`. A mount whose disk
+does not answer stays as it was, or is left out when it is new, and gosftpd
+reloads once more by itself when the disk answers ([A disk that does not
 answer](operations.md#a-disk-that-does-not-answer)). Only a pipe, such as
 that of `--authorized-keys <(...)`, which can be read once, keeps the keys
 read from it before. Likewise a missing or unsafe `auth.trusted_user_ca_keys_file`
@@ -1110,8 +1113,9 @@ trusts no CA. The revocation list is the exception: a
 `revoked_keys_file` that cannot be read or parsed fails the reload, since
 reading less of it would un-revoke keys.
 Anything else (a syntax error, an invalid value, an unsafe configuration
-file) keeps the running configuration; the error goes to the log, and the
-audit log gets `server.reload` with `"result":"error"`. Only a bug in gosftpd
+file, a new `audit.output` that cannot be opened) keeps the running
+configuration; the error goes to the log, and the audit log gets
+`server.reload` with `"result":"error"`. Only a bug in gosftpd
 (`"reason":"internal"`) can stop a reload half way: the log then says that some
 of the new settings may be in use, and to reload again or restart gosftpd.
 

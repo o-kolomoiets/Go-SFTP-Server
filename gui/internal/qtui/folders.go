@@ -5,7 +5,6 @@
 package qtui
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -135,12 +134,47 @@ func (w *Window) setUnshared(u app.Unshared) {
 	w.updateEnabled()
 }
 
+// standing is how it stands with a folder.
+type standing int
+
+const (
+	isShared    standing = iota // gosftpd shares it, or does once it starts
+	isMissing                   // it is not there
+	isClosed                    // this user may not open it, and so it cannot be shared
+	isReachable                 // nor this one, but people reach files in it all the same
+	isAnother                   // another directory took its place (Replaced)
+)
+
+// standing is how it stands with the folder named name; others are those
+// where another directory took the place.
+func (w *Window) standing(name string, others []string) standing {
+	switch u := w.cur.Unshared; {
+	case slices.Contains(u.Reachable, name):
+		return isReachable
+	case slices.Contains(u.Closed, name):
+		return isClosed
+	case slices.Contains(u.Missing, name):
+		return isMissing
+	case slices.Contains(others, name):
+		return isAnother
+	}
+	return isShared
+}
+
+// allShared reports whether nothing is to be told of any folder.
+func (w *Window) allShared() bool {
+	return len(w.cur.Missing) == 0 && len(w.app.Replaced()) == 0
+}
+
 // tellOf marks the folders that cannot be shared now, and returns what the
-// status has to say of those of names.
-func (w *Window) tellOf(u app.Unshared, names []string) string {
+// status has to say of them.
+func (w *Window) tellOf(u app.Unshared) string {
 	w.setUnshared(u)
-	w.told = u
-	return cannotShare(w.cur.Settings.Folders, u, names)
+	w.told = map[string]standing{}
+	for _, name := range u.Missing {
+		w.told[name] = w.standing(name, nil)
+	}
+	return cannotShare(w.cur.Settings.Folders, u, u.Missing)
 }
 
 // cannotShare says why the folders of names, which are among those of u,
@@ -210,17 +244,24 @@ func them(names []string) string {
 	return "them"
 }
 
+// When the directory is shared that took the place of a folder: "" for when
+// gosftpd reads its configuration again.
+const (
+	sharedNow   = " shared instead"
+	sharedLater = " shared when you start sharing"
+)
+
 // replaced says that other directories stand where the folders of names
-// were; sharing is whether those are shared already.
-func replaced(names []string, sharing bool) string {
-	text, that := names[0]+" is another folder now, of the same name and place: ", "that one is"
+// were, and when those are shared.
+func replaced(names []string, when string) string {
+	text, that := names[0]+" is another folder now, of the same name and place", "that one is"
 	if len(names) > 1 {
-		text, that = listed(names)+" are other folders now, of the same names and places: ", "those are"
+		text, that = listed(names)+" are other folders now, of the same names and places", "those are"
 	}
-	if !sharing {
-		return text + that + " shared when you start sharing."
+	if when != "" {
+		text += ": " + that + when
 	}
-	return text + that + " shared instead."
+	return text + "."
 }
 
 // there says that the folders of names are back.
@@ -695,64 +736,129 @@ func (w *Window) checkFolders() {
 	})
 }
 
-// foldersChecked shows which folders are missing now, and tells of those
-// that it has not told of (told), and that are there again or are others
-// now. While sharing, it has gosftpd look too.
+// foldersChecked shows which folders are missing now, and says what is new
+// about them. While sharing, it has gosftpd look too when that finds
+// something else than when it did last.
 func (w *Window) foldersChecked(found app.Found) {
 	if !reflect.DeepEqual(w.cur.Unshared, found.Unshared) {
 		w.setUnshared(found.Unshared)
 	}
-	gone, back, closed := without(found.Missing, w.told.Missing), without(w.told.Missing, found.Missing), w.told.Closed
-	others := w.app.Replaced(found.Missing)
-	same := len(gone)+len(back)+len(without(found.Closed, closed))+len(without(closed, found.Closed)) == 0
-	if same && len(others) == 0 && !found.Stale {
-		return
+	w.cur.Dirs = found.Dirs
+	switch {
+	case w.state == sharing && found.Stale:
+		w.do(change{look: true, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return w.app.Recheck(ctx) }})
+	case w.unread != unread{}: // gosftpd still has the ones of before
+		if news := w.news(false); news != "" {
+			w.fail(news+" But "+w.unread.why, w.unread.more)
+		}
+	default:
+		w.serves.cur.Dirs = found.Dirs
+		var c app.Change
+		if !w.retell { // else the details are those of an error that is no more
+			c.Warnings = w.more.ToPlainText()
+		}
+		w.tell(w.now(), c)
 	}
-	w.told = found.Unshared
-	w.keepBefore(others)
-	reload := w.state == sharing && (found.Stale || len(back) > 0)
-	back = without(back, others) // which says more
-	var said []string
-	if opened := common(back, closed); len(opened) > 0 {
-		said = append(said, "You may open "+folderNamed(opened)+" again.")
-	}
-	if back := without(back, closed); len(back) > 0 {
-		said = append(said, there(back))
-	}
-	if len(others) > 0 {
-		said = append(said, replaced(others, w.state == sharing))
-	}
-	if !same && len(gone) == 0 && len(said) == 0 { // a disk that gave no answer has given one
-		gone = found.Missing
-	}
-	if len(gone) > 0 {
-		said = append(said, cannotShare(w.cur.Settings.Folders, found.Unshared, gone))
-	}
-	if w.state == idle && len(found.Missing) == 0 {
-		said = append(said, "Press Start sharing to share these folders again.")
-	}
-	done := strings.Join(said, " ")
-	if done == "" { // only gosftpd has to look again
-		done = cmp.Or(w.unread, w.status.Text())
-	}
-	if reload {
-		w.unread = done
-		w.do(change{done: done, run: func(ctx context.Context, _ app.Current) (app.Change, error) { return w.app.Recheck(ctx) }})
-		return
-	}
-	w.setStatus(done)
 }
 
-// keepBefore notes that everyone who is connected keeps the directories
-// that others took the place of, as the folders of names (keepers).
-func (w *Window) keepBefore(names []string) {
-	for _, access := range w.has {
-		for _, name := range names {
-			if _, ok := access[name]; ok {
-				access[name] = "the one before"
-			}
+// looked says what is new about the folders once gosftpd was asked to look
+// too: before is what it served until then.
+func (w *Window) looked(before served, c app.Change, err error) {
+	was := w.unread
+	w.heard(c)
+	w.updateEnabled()
+	unknown := !c.Reloaded && unreadBy(c) == unread{}
+	if unknown && err != nil {
+		w.unread, w.retell = unread{"gosftpd could not be asked to look too: " + summary(err), commandOf(err)}, true
+	}
+	switch {
+	case w.state != sharing || unknown && err == nil:
+		// gosftpd stopped, or stops, which the status says. The next look
+		// tells the rest.
+	case w.unread != unread{}:
+		text := w.news(false)
+		switch {
+		case text != "":
+			text += " But " + w.unread.why
+		case w.unread != was: // it was asked again, and refused for something else
+			text = strings.Replace(w.unread.why, "an error", "An error", 1)
+		default:
+			return
+		}
+		w.fail(text, joinNonEmpty(w.unread.more, c.Warnings))
+	case err != nil: // the window could not read what gosftpd did
+		w.fail(strings.TrimSpace(w.news(w.retell)+" "+summary(err)), joinNonEmpty(commandOf(err), c.Warnings))
+	default:
+		w.tell(before, c)
+	}
+}
+
+// tell says what is new about the folders now that gosftpd shares them as
+// they are, or does not share, and c what it did for that: all that is not
+// simply shared when the status said before that gosftpd had not read its
+// configuration.
+func (w *Window) tell(before served, c app.Change) {
+	later := w.gain(before, slices.AppendSeq(w.app.Replaced(), maps.Keys(w.told)))
+	news := w.news(w.retell)
+	if news == "" && w.retell {
+		news = "gosftpd has read its configuration now, and what was changed applies."
+	}
+	w.retell = false
+	if news != "" {
+		w.applied(news, later, c)
+	}
+}
+
+// news says how it stands with the folders where that is something else than
+// the status told last, or with again of all that are not simply shared.
+func (w *Window) news(again bool) string {
+	folders, others := w.cur.Settings.Folders, w.app.Replaced()
+	told, when := map[string]standing{}, sharedLater
+	switch {
+	case w.unread != unread{}:
+		when = ""
+	case w.state == sharing:
+		when = sharedNow
+	}
+	var back, opened, another, not []string
+	for _, f := range folders {
+		was, now := w.told[f.Name], w.standing(f.Name, others)
+		if now != isShared && (now != isAnother || when == "") {
+			told[f.Name] = now
+		}
+		switch {
+		case now == was && !again:
+		case now == isAnother:
+			another = append(another, f.Name)
+		case now != isShared:
+			not = append(not, f.Name)
+		case was == isClosed || was == isReachable:
+			opened = append(opened, f.Name)
+		case was != isShared:
+			back = append(back, f.Name)
 		}
 	}
+	w.told = told
+	if when != "" {
+		w.app.Told(others)
+	}
+	var said []string
+	if len(opened) > 0 {
+		said = append(said, "You may open "+folderNamed(opened)+" again.")
+	}
+	if len(back) > 0 {
+		said = append(said, there(back))
+	}
+	if len(another) > 0 {
+		said = append(said, replaced(another, when))
+	}
+	if len(not) > 0 {
+		said = append(said, cannotShare(folders, w.cur.Unshared, not))
+	}
+	if w.state == idle && len(said) > 0 && len(w.cur.Missing) == 0 {
+		said = append(said, "Press Start sharing to share these folders again.")
+	}
+	return strings.Join(said, " ")
 }
 
 // without returns names less those of others.

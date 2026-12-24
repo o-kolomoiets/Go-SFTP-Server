@@ -112,8 +112,8 @@ create = ` + map[bool]string{true: "true", false: "false"}[s.homesCreate] + `
 
 	write(step{dataPath: p("srv/data/out"), audit: p("newlog/audit.jsonl"), roWritable: true, homesCreate: true, newMount: true})
 	ev := sb.reload(t, audit)
-	if want := "mounts.data.path,mounts.homes.create,mounts.new.path,mounts.ro.read_only,audit.output"; ev["result"] != "ok" || ev["restart_required"] != want {
-		t.Errorf("server.reload = %v, want restart_required %s\n%s", ev, want, sb.logs())
+	if want := "mounts.data.path,mounts.homes.create,mounts.new.path,mounts.ro.read_only,audit.output"; ev["result"] != "ok" || ev["restart_required"] != want || ev["mounts_unavailable"] != "data,new" {
+		t.Errorf("server.reload = %v, want restart_required %s and mounts_unavailable data,new\n%s", ev, want, sb.logs())
 	}
 	for _, path := range []string{p("srv/data/out"), p("other/new"), p("srv/ro"), p("srv/homes"), p("newlog")} {
 		if !hinted(sb.logs(), path) {
@@ -148,7 +148,7 @@ create = ` + map[bool]string{true: "true", false: "false"}[s.homesCreate] + `
 		t.Fatal(err)
 	}
 	write(start)
-	if ev := sb.reload(t, audit); ev["result"] != "ok" || ev["restart_required"] != "mounts.again.path" {
+	if ev := sb.reload(t, audit); ev["result"] != "ok" || ev["restart_required"] != "mounts.again.path" || ev["mounts_unavailable"] != "again" {
 		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
 	}
 	c = sftpClient(t, sb.addr, "alice", alice)
@@ -213,7 +213,7 @@ func TestLandlockReloadSilentDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(`, new = "full"`, "[mounts.new]\npath = \""+filepath.Join(base, "new")+"\"\n")
-	if ev := sb.reload(t, sb.audit); ev["result"] != "ok" || ev["restart_required"] != nil {
+	if ev := sb.reload(t, sb.audit); ev["result"] != "ok" || ev["restart_required"] != nil || ev["mounts_unavailable"] != "new" {
 		t.Errorf("server.reload = %v\n%s", ev, sb.logs())
 	}
 	if want := "mounts.nas.path: " + nas + " does not answer; the mount stays as it was"; !strings.Contains(sb.logs(), want) {

@@ -170,9 +170,10 @@ answers. A time limit on every request would cut slow disks that work.
    the old table.
 4. Audit `server.reload` with `result`, `duration_ms`, and `reason`
    (`config`, `mounts`, `audit_output`; `internal` since ADR 0016) or
-   `restart_required` and
-   `disconnected`, and `trigger` when no SIGHUP caused it. The error text goes only to the operational log: it can
-   name host paths, which the audit log never does.
+   `restart_required`, `mounts_unavailable` (the mounts that the new table
+   does not serve; the desktop app goes by it, ADR 0013) and `disconnected`,
+   and `trigger` when no SIGHUP caused it. The error text goes only to the
+   operational log: it can name host paths, which the audit log never does.
 
 Everything that can fail happens in step 2, and nothing in step 2 changes
 running state; step 3 cannot fail.

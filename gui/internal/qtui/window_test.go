@@ -76,10 +76,19 @@ func newWindow(t *testing.T, opts Options) (*Window, *app.App, string) {
 	return open(t, a, opts), a, share
 }
 
+// windows are the open ones, by the app they show: the last of each.
+var windows = map[*app.App]*Window{}
+
 // open opens a window for a. A question that the test does not expect
-// fails it, and is answered with No.
+// fails it, and is answered with No. The window for a that was there before
+// does nothing by itself from then on: an app has one window, and a second
+// one would take from it what is new about the folders.
 func open(t *testing.T, a *app.App, opts Options) *Window {
 	t.Helper()
+	if before := windows[a]; before != nil {
+		mainthread.Wait(before.poll.Stop)
+		waitFor(t, "the last look of the window before", func() bool { return !before.checking })
+	}
 	w := on(func() *Window {
 		w := New(a, opts)
 		w.quit = func() {}
@@ -93,7 +102,9 @@ func open(t *testing.T, a *app.App, opts Options) *Window {
 		w.Show()
 		return w
 	})
+	windows[a] = w
 	t.Cleanup(func() {
+		delete(windows, a)
 		// Whatever is under way ends, and the window hears of it, before
 		// it goes.
 		mainthread.Wait(func() {
@@ -198,10 +209,17 @@ func stop(t *testing.T, w *Window) {
 // w shows them as connected.
 func connect(t *testing.T, w *Window, user, key string) (end func()) {
 	t.Helper()
-	d := on(func() supervisor.Details { return w.shown })
-	end = gosftpdtest.Session(t, gosftpdtest.Reachable(t, d.Host, d.Addresses), d.Port, d.KnownHosts, user, key)
-	waitFor(t, user+" to be connected", func() bool { return slices.Contains(w.who, user) })
+	_, end = commands(t, w, user, key)
 	return end
+}
+
+// commands is connect with do, which runs an sftp command in the session.
+func commands(t *testing.T, w *Window, user, key string) (do func(command string), end func()) {
+	t.Helper()
+	d := on(func() supervisor.Details { return w.shown })
+	do, end = gosftpdtest.Commands(t, gosftpdtest.Reachable(t, d.Host, d.Addresses), d.Port, d.KnownHosts, user, key)
+	waitFor(t, user+" to be connected", func() bool { return slices.Contains(w.who, user) })
+	return do, end
 }
 
 // sftp runs the batch commands as user.

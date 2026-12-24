@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Build builds gosftpd from the repository at root, the parent module of
@@ -113,6 +114,14 @@ func sftp(tb testing.TB, host string, port int, knownHosts, user, key string, ar
 // end closes.
 func Session(tb testing.TB, host string, port int, knownHosts, user, key string) (end func()) {
 	tb.Helper()
+	_, end = Commands(tb, host, port, knownHosts, user, key)
+	return end
+}
+
+// Commands is Session with do, which runs a command in it, and returns once
+// that has ended: well or not, which it does not tell.
+func Commands(tb testing.TB, host string, port int, knownHosts, user, key string) (do func(command string), end func()) {
+	tb.Helper()
 	cmd := sftp(tb, host, port, knownHosts, user, key)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -129,7 +138,22 @@ func Session(tb testing.TB, host string, port int, knownHosts, user, key string)
 		})
 	}
 	tb.Cleanup(end)
-	return end
+	ran, n := filepath.Join(tb.TempDir(), "ran"), 0
+	do = func(command string) {
+		tb.Helper()
+		n++
+		file := fmt.Sprintf("%s%d", ran, n)
+		fmt.Fprintf(in, "-%s\n!touch %s\n", command, file)
+		for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(file); err == nil {
+				return
+			}
+			if time.Since(began) > 30*time.Second {
+				tb.Fatalf("sftp did not run %q", command)
+			}
+		}
+	}
+	return do, end
 }
 
 // SlowUpload starts an upload to name that no test waits for: sftp sends

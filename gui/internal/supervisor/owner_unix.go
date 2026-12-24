@@ -10,8 +10,13 @@ import (
 	"syscall"
 )
 
-// ownedByUs reports whether fi, from Lstat, belongs to this process's user.
-func ownedByUs(fi fs.FileInfo) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && int(st.Uid) == os.Getuid()
+// owner is the number of the user that fi belongs to, -1 for unknown.
+func owner(fi fs.FileInfo) int {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid)
+	}
+	return -1
 }
+
+// ownedByUs reports whether fi, from Lstat, belongs to this process's user.
+func ownedByUs(fi fs.FileInfo) bool { return owner(fi) == os.Getuid() }

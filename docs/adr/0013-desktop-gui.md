@@ -387,6 +387,14 @@ Otherwise the environment could:
     gets it, but whoever is connected keeps it and is named. So is whoever
     is connected when the directory is closed that holds a folder of each
     person's own (`{user}`): gosftpd opened theirs when they connected.
+  - The window does not work out by itself what gosftpd has open. Three
+    reviews in a row found a case where it was wrong: a folder that was gone
+    and came back between two looks, a reload that gosftpd refused, someone
+    who connected meanwhile. gosftpd says it: `server.reload` names the
+    mounts that it does not serve (`mounts_unavailable`, ADR 0005), and
+    `fs.denied` those that a session lacks from its start. What a connection
+    got the window takes from the last reload that succeeded before it, and
+    not from the files or from what is there now.
   - What gosftpd refuses by its rules the window refuses before it asks
     gosftpd, in words that name the folder and not the mount, such as one
     that holds the app's own state directory. For one inside another or
@@ -396,14 +404,23 @@ Otherwise the environment could:
     by it, whatever its name is.
   - gosftpd keeps a folder's directory open, and so would share it on after
     it was moved, deleted or replaced by another one at the same path. The
-    window compares the directory it finds with the one gosftpd opened, and
-    has it reload when they differ, also when a folder is back. Not when the
-    folder's disk does not answer: then a reload changes nothing, and
-    gosftpd makes one by itself when it does. A reload that fails, as while
-    somebody edits `config.toml`, is made again once a file has changed. A
-    folder on a disk that is mounted on demand is looked at with a slash at
-    the end of its path, which mounts the disk as opening it does: the look
-    would find the mount point otherwise, and gosftpd the disk.
+    window compares what it finds with what it found when it last had
+    gosftpd reload, and has it reload again when that differs, also when a
+    folder is back, or was gone only at the look before: gosftpd may have
+    opened it, or let go of it, in between. It asks once more when gosftpd
+    says otherwise than the look, since the two do not look at the same
+    moment, but not twice about the same directory: gosftpd may have a
+    reason that no look tells. Not when the folder's disk does not answer:
+    then a reload changes nothing, and gosftpd makes one by itself when it
+    does. A folder on a disk that is mounted on demand is looked at with a
+    slash at the end of its path, which mounts the disk as opening it does:
+    the look would find the mount point otherwise, and gosftpd the disk.
+  - A reload that fails, as while somebody edits `config.toml`, is made
+    again only once gosftpd would find another configuration: another text,
+    another owner or mode of a file (gosftpd refuses one that others may
+    write to), one more or less. The files that editors keep beside a
+    person's, such as `.#partner.toml`, do not count, as gosftpd does not
+    read them. Until then the window says that gosftpd shares as before.
   - Another directory in a folder's place may hold files that nobody meant
     to share, so the window says that it is another one. It compares, by
     device and inode number, with the last one there that could be shared,

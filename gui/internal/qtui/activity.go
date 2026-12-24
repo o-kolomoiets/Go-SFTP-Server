@@ -83,18 +83,24 @@ func (w *Window) readActivity() {
 		return
 	}
 	w.snap = snap
-	has := map[string]map[string]string{}
+	if w.state == sharing && !w.busy && snap.Reloads != w.reads {
+		w.obeyed()
+	}
+	has := map[string]grant{}
 	for _, s := range snap.Connected {
-		access, known := w.has[s.ConnID]
-		if !known {
-			access, _ = w.now().to(s.User)
+		got, known := w.has[s.ConnID]
+		switch {
+		case known:
+		case s.Reloads < w.reads: // it began before gosftpd read this configuration
+			got, _ = w.before.grant(s.User)
+		case s.Reloads > w.reads: // after it read one that do has still to show
+			continue
+		default:
+			got, _ = w.serves.grant(s.User)
 		}
-		has[s.ConnID] = access
+		has[s.ConnID] = got
 	}
 	w.has = has
-	if w.state == sharing {
-		w.pending = snap.Pending
-	}
 	who := app.Names(snap.Connected)
 	if !slices.Equal(who, w.who) {
 		w.who = who

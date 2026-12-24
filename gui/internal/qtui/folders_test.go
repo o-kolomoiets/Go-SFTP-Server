@@ -55,7 +55,7 @@ func shared(t *testing.T, folders ...string) (*Window, *app.App) {
 // checkEvery.
 func look(t *testing.T, w *Window) {
 	t.Helper()
-	mainthread.Wait(func() { w.checked = time.Time{} })
+	mainthread.Wait(func() { w.checked = time.Time{}; w.tick() })
 	waitFor(t, "a look for the folders", func() bool { return !w.checked.IsZero() && !w.checking && !w.busy })
 }
 
@@ -542,7 +542,7 @@ func TestChangeFindsMissing(t *testing.T) {
 	look(t, w)
 	settled(t, w, "the look to be refused", sharing)
 	refused := status(w)
-	if !strings.HasPrefix(refused, "Error: ") || !strings.Contains(refused, "keeps sharing as before") {
+	if !strings.HasPrefix(refused, "Error: "+gone) || !strings.HasSuffix(refused, " But gosftpd refused to read its configuration (config), and shares as before until it can.") {
 		t.Errorf("status with a wrong config.toml: %q", refused)
 	}
 	look(t, w)

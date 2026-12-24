@@ -71,6 +71,44 @@ func TestLayout(t *testing.T) {
 	}
 }
 
+// The configuration is another one when gosftpd finds another one: also when
+// only its permissions changed, for which gosftpd refuses it, or when it can
+// be read again.
+func TestChanged(t *testing.T) {
+	l := Layout{Dir: t.TempDir()}
+	bob := filepath.Join(l.UsersDir(), "bob.toml")
+	do := func(errs ...error) {
+		t.Helper()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(os.Mkdir(l.UsersDir(), 0o700), os.WriteFile(l.Config(), []byte("a = 1\n"), 0o600), os.WriteFile(bob, nil, 0o600))
+	for _, tc := range []struct {
+		what string
+		do   func() error
+		want bool
+	}{
+		{"nothing", func() error { return nil }, false},
+		{"another text", func() error { return os.WriteFile(l.Config(), []byte("a = 2\n"), 0o600) }, true},
+		{"the text of a person's file", func() error { return os.WriteFile(bob, []byte("b = 1\n"), 0o600) }, true},
+		{"others may write to it", func() error { return os.Chmod(l.Config(), 0o666) }, true},
+		{"no more", func() error { return os.Chmod(l.Config(), 0o600) }, true},
+		{"it is gone", func() error { return os.Rename(l.Config(), l.Config()+".old") }, true},
+		{"it is still gone", func() error { return nil }, false},
+		{"it is back", func() error { return os.Rename(l.Config()+".old", l.Config()) }, true},
+		{"an editor's lock, which gosftpd does not read", func() error { return os.Symlink("bob@host.1:2", filepath.Join(l.UsersDir(), ".#bob.toml")) }, false},
+		{"a file that is none of a person", func() error { return os.WriteFile(bob+"~", nil, 0o600) }, false},
+		{"a new person", func() error { return os.WriteFile(filepath.Join(l.UsersDir(), "eve.toml"), nil, 0o600) }, true},
+		{"one less", func() error { return os.Remove(bob) }, true},
+	} {
+		changed := l.Changed()
+		if do(tc.do()); changed() != tc.want {
+			t.Errorf("%s: Changed is %v, want %v", tc.what, !tc.want, tc.want)
+		}
+	}
+}
+
 func TestRuntimeDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
 	if d, err := RuntimeDir(); err != nil || d != "/run/user/1000" {
@@ -558,9 +596,45 @@ func TestActivityPending(t *testing.T) {
 	}
 }
 
+// Which folders are not shared the last reload that succeeded says, until
+// gosftpd starts again, and an event of its own for each that a session did
+// not get. A session began before a reload or after it.
+func TestActivityUnavailable(t *testing.T) {
+	var a Activity
+	for _, tc := range []struct {
+		what        string
+		e           Event
+		unavailable []string
+		reloads     int
+	}{
+		{"a start", Event{Name: "server.start"}, nil, 0},
+		{"a reload", Event{Name: "server.reload", Result: "ok", Unavailable: "Docs,Old files"}, []string{"Docs", "Old files"}, 1},
+		{"a session", Event{Name: "session.start", ConnID: "c1", SessionID: "s1", User: "bob"}, []string{"Docs", "Old files"}, 1},
+		{"it lacks a folder", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", User: "bob", Mount: "Home", Reason: "home_missing"}, []string{"Docs", "Old files"}, 1},
+		{"it is refused a file", Event{Name: "fs.denied", ConnID: "c1", SessionID: "s1", User: "bob", Mount: "Inbox", Op: "remove"}, []string{"Docs", "Old files"}, 1},
+		{"a reload that failed", Event{Name: "server.reload", Result: "error", Reason: "config"}, []string{"Docs", "Old files"}, 1},
+		{"one that did not", Event{Name: "server.reload", Result: "ok"}, nil, 2},
+		{"another session", Event{Name: "session.start", ConnID: "c2", SessionID: "s1", User: "eve", Time: time.Now()}, nil, 2},
+	} {
+		if a.Apply(tc.e); !slices.Equal(a.Unavailable, tc.unavailable) || a.Reloads != tc.reloads {
+			t.Errorf("after %s: %q unavailable, %d reloads, want %q and %d", tc.what, a.Unavailable, a.Reloads, tc.unavailable, tc.reloads)
+		}
+	}
+	if c := a.Connected(); len(c) != 2 || !slices.Equal(c[0].Without, []string{"Home"}) || c[0].Reloads != 1 || c[1].Without != nil || c[1].Reloads != 2 {
+		t.Errorf("connected: %+v", c)
+	}
+	a.Apply(Event{Name: "server.reload", Result: "ok", Unavailable: "Docs"})
+	if a.Reset(); len(a.Unavailable) != 1 || a.Reloads != 3 {
+		t.Errorf("after the log was emptied: %+v", a)
+	}
+	if a.Exited(); a.Unavailable != nil || a.Reloads != 3 {
+		t.Errorf("after the exit: %+v", a)
+	}
+}
+
 func TestReloadResult(t *testing.T) {
-	r := Event{Name: "server.reload", Result: "ok", RestartRequired: "mounts.photos.path, mounts.inbox.read_only"}.reloadResult()
-	if !r.OK || !slices.Equal(r.RestartRequired, []string{"mounts.photos.path", "mounts.inbox.read_only"}) {
+	r := Event{Name: "server.reload", Result: "ok", RestartRequired: "mounts.photos.path, mounts.inbox.read_only", Unavailable: "photos"}.reloadResult()
+	if !r.OK || !slices.Equal(r.RestartRequired, []string{"mounts.photos.path", "mounts.inbox.read_only"}) || !slices.Equal(r.Unavailable, []string{"photos"}) {
 		t.Errorf("%+v", r)
 	}
 	if r := (Event{Name: "server.reload", Result: "error", Reason: "config"}).reloadResult(); r.OK || r.Reason != "config" || r.RestartRequired != nil {

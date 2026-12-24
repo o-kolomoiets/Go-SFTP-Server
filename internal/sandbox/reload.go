@@ -238,8 +238,8 @@ func (rs *Ruleset) rights(path string) (Rights, error) {
 
 // closed reports whether err, of resolving a path, says that a directory
 // above it may not be searched. Its permissions deny that, never Landlock,
-// which lets every path be looked up: a restart does not cure it, and
-// gosftpd might not even start.
+// which lets every path be looked up. A restart cures it only when gosftpd's
+// user was given a group since the start; else gosftpd might not even start.
 func closed(err error) bool { return errors.Is(err, fs.ErrPermission) }
 
 // grants returns the rights on path, 0 when it cannot be resolved.

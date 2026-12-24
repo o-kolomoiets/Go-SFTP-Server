@@ -136,10 +136,10 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	}
 	read := a.G.Layout.Changed()
 	a.mu.Lock()
-	srv, stopping, shared, stale := a.srv, a.stopping, a.shared, a.stale
+	srv, stopping := a.srv, a.stopping
 	if srv != nil {
 		a.reloaded = true
-		a.opensLocked()
+		a.asksLocked()
 	}
 	a.mu.Unlock()
 	if srv == nil || stopping {
@@ -148,6 +148,13 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.ReloadTimeout, 20*time.Second))
 	defer cancel()
 	r, err := srv.Reload(ctx, a.G.Layout.AuditLog())
+	if !errors.Is(err, context.DeadlineExceeded) { // else it may still come
+		a.mu.Lock()
+		if a.refused = nil; !r.OK {
+			a.refused = read
+		}
+		a.mu.Unlock()
+	}
 	switch {
 	case errors.Is(err, supervisor.ErrNotRunning):
 		return c, runErr // gosftpd exited meanwhile: Done tells
@@ -158,11 +165,6 @@ func (a *App) change(ctx context.Context, run func(context.Context) (string, err
 		return c, firstErr(runErr, fmt.Errorf("applying the change: %w", err))
 	}
 	c.Reloaded = r.OK
-	if !r.OK { // gosftpd has the folders open that it had
-		a.mu.Lock()
-		a.shared, a.stale, a.refused = shared, stale, read
-		a.mu.Unlock()
-	}
 	c.RestartRequired = r.RestartRequired
 	c.Disconnected = r.Disconnected
 	if r.OK {

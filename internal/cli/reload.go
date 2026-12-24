@@ -194,6 +194,9 @@ func (r *running) reload(ctx context.Context, trigger string) (ok bool, restartR
 		if len(restart) > 0 {
 			attrs = append(attrs, slog.String("restart_required", strings.Join(restart, ",")))
 		}
+		if names := r.mounts.Unavailable(); len(names) > 0 { // which hold no comma
+			attrs = append(attrs, slog.String("mounts_unavailable", strings.Join(names, ",")))
+		}
 		if disconnected > 0 {
 			attrs = append(attrs, slog.Int("disconnected", disconnected))
 		}
@@ -357,7 +360,7 @@ func (r *running) apply(ctx context.Context) (restart []string, disconnected int
 		r.al.Probe() // a new file may end a failure at once
 	}
 	r.level.Set(level)
-	r.metrics.SetMountsUnavailable(len(unavailable) + len(mountWarns))
+	r.metrics.SetMountsUnavailable(len(mounts.Unavailable()))
 	r.awaitDisks(ctx, mounts, specs, silent)
 	// Mounts whose directory changed; under Landlock such a mount is left
 	// out as unavailable instead (checkLandlock).
