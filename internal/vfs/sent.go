@@ -36,7 +36,7 @@ type look struct {
 	session uint64
 	listed  uint64 // it listed the directory last
 	read    uint64 // it read the file of that name last
-	told    uint64 // the upload that its last STAT of the name was answered for, by where that began; 0: the file of that name
+	told    uint64 // the upload that its last STAT of the name was answered for, by where that began; 0: the file of that name, or it has listed, read or moved something since
 }
 
 // sending is an upload or a move of a user to a name. It counts as long as its
@@ -122,7 +122,8 @@ func (n *sent) add(e *sending) {
 }
 
 // answers notes for which file a STAT of the name answers the session: final is
-// where the upload went that a stat redirect stands for.
+// where the upload went that a stat redirect stands for, or "" for the file of
+// that name.
 func (n *sent) answers(session uint64, final string) {
 	var told uint64
 	if e := n.latest(func(e *sending) bool { return e.final == final }); e != nil && final != "" {
@@ -293,7 +294,7 @@ func (s *Session) wentElsewhere(v *view, asked, final string, e sending) {
 // it means that file now, whichever session sent it.
 func (s *Session) goesOn(v *view, asked, final string) {
 	if file, err := v.root.Lstat(final); err == nil {
-		s.note(v, asked, sending{final: final, file: file, goesOn: true})
+		s.wentElsewhere(v, asked, final, sending{final: final, file: file, goesOn: true})
 	}
 }
 
@@ -425,8 +426,12 @@ func (s *Session) usedUp(v *view, asked string) {
 	}
 	k := userKey{v.m.dir, asked}
 	st.redirects.delete(k)
-	if n, _ := st.sent.get(k); n != nil && !n.without(asked, func(e *sending) bool { return e.session == s.id && !e.nameless() }) {
-		st.sent.delete(k)
+	if n, _ := st.sent.get(k); n != nil {
+		if n.without(asked, func(e *sending) bool { return e.session == s.id && !e.nameless() }) {
+			n.answers(s.id, "")
+		} else {
+			st.sent.delete(k)
+		}
 	}
 	s.t.tidy(s.user)
 }
@@ -506,7 +511,8 @@ func (s *Session) movedDir(v *view, rel string) {
 func (s *Session) listed(v *view, dir string) {
 	s.eachSent(func(k userKey, n *sent) {
 		if k.dir == v.m.dir && n.dir == dir {
-			n.look(s.id).listed = s.t.tick()
+			l := n.look(s.id)
+			l.listed, l.told = s.t.tick(), 0
 		}
 	})
 }
@@ -524,7 +530,8 @@ func (s *Session) hasRead(v *view, rel string) {
 	k := userKey{v.m.dir, rel}
 	st.redirects.delete(k)
 	if n, _ := st.sent.get(k); n != nil {
-		n.look(s.id).read = t.tick()
+		l := n.look(s.id)
+		l.read, l.told = t.tick(), 0
 	}
 	t.tidy(s.user)
 }
@@ -637,7 +644,7 @@ func (s *Session) moves(v *view, rel string) (string, error) {
 		}
 	}
 	if h := s.openWriter(s.virtual(v, rel)); h != nil {
-		if e := n.of(h); e == nil || !n.gaveUp(e) {
+		if e := n.of(h); e != nil && !n.gaveUp(e) {
 			return rel, nil // it is still sending it
 		}
 	}

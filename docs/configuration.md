@@ -316,14 +316,15 @@ What happens when an upload targets an existing file (`on_conflict`):
   same user answer for `report (1).pdf` while the upload is open and for 60
   seconds after it ended, or for 60 seconds after the move, in all of the
   user's connections (rclone uses several). An upload with `atomic_uploads`
-  gets its name, and so the redirect, only when it ends.
-  Listing and downloading are never redirected. A resume, which a client
-  begins at the copy's size, continues the copy and renews the redirect; an
-  upload from the beginning ends it, also while the first one is open, and
-  so does an upload that gets the name. What RENAME and REMOVE mean is
-  described under [Temporary names](#temporary-names).
-  Without it, paramiko `put(confirm=True)` reports a size mismatch, and
-  rclone takes the copy for a failed one.
+  gets its name, and so the redirect, only when it ends. Listing and
+  downloading are never redirected. A resume, which a client begins at the
+  copy's size, continues the copy and renews the redirect, also when the
+  client was told that size in time and then asked its user whether to go on,
+  as WinSCP can; an upload from the beginning ends it, also while the first
+  one is open, and so does an upload that gets the name. What RENAME and
+  REMOVE mean is described under [Temporary names](#temporary-names). Without
+  it, paramiko `put(confirm=True)` reports a size mismatch, and rclone takes
+  the copy for a failed one.
 - `rename` is for a drop-box, where nobody replaces a file on purpose. Where
   people edit files or synchronise a folder (`rclone sync`, "Overwrite" in
   FileZilla or WinSCP), it creates a copy each time. Use `on_conflict =

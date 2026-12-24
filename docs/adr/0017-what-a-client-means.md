@@ -158,6 +158,14 @@ on, also when it failed or still runs, until a STAT of the name is answered
 for another file. A client that finds its file complete on a new connection
 has nothing left to send, and JSch then renames it without opening it.
 
+The same goes for an OPEN that goes on with the name, and for a SETSTAT,
+because the redirect may end before the client goes on: WinSCP can ask its user
+in between. If the upload that the session was told about had ended well, the
+question may have been the check at its end, and long ago. Once another
+connection has sent to the name since, the OPEN goes where STAT leads now:
+FileZilla goes on with a broken upload on any connection that it has left, and
+opens the file before it asks for its size.
+
 A RENAME of the name moves that file and not the older one, unless the client
 may know both, because it has listed the directory or read the older one since:
 then the file that it names is meant, if there is one. A listing by another

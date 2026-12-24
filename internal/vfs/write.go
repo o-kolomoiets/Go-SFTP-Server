@@ -543,11 +543,15 @@ func (s *Session) OpenWrite(vp string, fl OpenFlags) (*WriteHandle, error) {
 		return nil, err
 	}
 
-	// OpenSSH reput stats the name first and resumes at the size it got:
-	// through a stat redirect, the size of the user's copy. The resume must
-	// go to that copy too, never to the original.
-	file := s.shown(v, rel)
-	if v.leavesOpen(rel, file, fl) {
+	file := rel
+	open := v.leavesOpen(fl)
+	if open || isResume(fl) {
+		// OpenSSH reput stats the name first and resumes at the size it got:
+		// through a stat redirect, the size of the user's copy. The resume must
+		// go to that copy too, never to the original.
+		file = s.lastShown(v, rel)
+	}
+	if open && (v.isFile(rel) || file != rel && v.isFile(file)) {
 		return s.openUndecided(v, rel, file, fl)
 	}
 	if !isResume(fl) {

@@ -32,16 +32,11 @@ type undecided struct {
 	closed bool
 }
 
-// leavesOpen reports whether an OPEN of rel with the flags fl leaves open
-// what the client is about to do; file is the one it was told about.
-func (v *view) leavesOpen(rel, file string, fl OpenFlags) bool {
-	switch {
-	case !fl.Creat, fl.Trunc, fl.Append, fl.Excl:
-		return false
-	case v.replaces() && !v.opts().AtomicUploads:
-		return false // the file is written in place, at any offset
-	}
-	return v.isFile(rel) || file != rel && v.isFile(file)
+// leavesOpen reports whether an OPEN of an existing file with the flags fl
+// leaves open what the client is about to do. Under overwrite it does not: the
+// file is written in place, at any offset.
+func (v *view) leavesOpen(fl OpenFlags) bool {
+	return fl.Creat && !fl.Trunc && !fl.Append && !fl.Excl && (!v.replaces() || v.opts().AtomicUploads)
 }
 
 func (v *view) isFile(rel string) bool {

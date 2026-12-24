@@ -40,6 +40,16 @@ func lists(dir string) step {
 	}
 }
 
+// movesTo renames /x.
+func movesTo(name string) step {
+	return func(t *testing.T, s *Session) {
+		t.Helper()
+		if _, err := s.Move("/x", name, false); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func reads(name string) step {
 	return func(t *testing.T, s *Session) {
 		t.Helper()
@@ -995,6 +1005,14 @@ func ends(t *testing.T, s *Session) {
 	}
 }
 
+// aborts breaks off the upload that went to x (1).
+func aborts(t *testing.T, s *Session) {
+	t.Helper()
+	if err := s.openWriter("/x (1)").Close(true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fails has a write of each upload of the session fail.
 func fails(t *testing.T, s *Session) {
 	t.Helper()
@@ -1706,6 +1724,20 @@ func TestMeantAfterGivenUp(t *testing.T) {
 			},
 			map[string]string{"x": "began first", "y": "whole"},
 		},
+		"never closed, given up in vain, sent and moved, sent again": {
+			"upload",
+			[]on{
+				{c0, gone("x")},
+				{c0, begins},
+				{c0, removes(ErrDenied)},
+				{c0, sends("whole")},
+				{c0, movesTo("/z")},
+				{c0, sends("another")},
+				{c1, lists("/")},
+				{c0, after(RedirectTTL + time.Second)},
+			},
+			map[string]string{"x": "began first", "y": "another", "z": "whole"},
+		},
 		"never closed, the older one removed on another, sent again": {
 			"full",
 			[]on{{c0, begins}, {c1, removes(nil)}, {c1, sends("whole")}},
@@ -2090,13 +2122,7 @@ func TestMeantAfterTimes(t *testing.T) {
 func TestMeantAfterAsking(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
-	const piece, first, old = 7, 11, 5 // the sizes of what breaksOff and begins send, and of the older file
-	aborts := func(t *testing.T, s *Session) {
-		t.Helper()
-		if err := s.openWriter("/x (1)").Close(true); err != nil {
-			t.Fatal(err)
-		}
-	}
+	const piece, first, old = 7, 11, 5            // the sizes of what breaksOff and begins send, and of the older file
 	opensOnly := func(t *testing.T, s *Session) { // and its connection breaks
 		t.Helper()
 		h, err := s.OpenWrite("/x", winscpResume)
@@ -2132,6 +2158,13 @@ func TestMeantAfterAsking(t *testing.T) {
 		"sent again since":        {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
 		"asked, then sent again":  {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}}, map[string]string{"x": "older", "x (1)": "a piece", "y": "whole"}, nil},
 		"it is gone":              {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}}, map[string]string{"x": "older"}, ErrAnotherFile},
+		"opened it later":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"found it whole later":    {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opens(winscpResume, nil)}, {c2, asks(piece)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"broke off later":         {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, opensOnly}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"set its times later":     {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, after(2 * time.Minute)}, {c1, setsTimes}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"only set its times":      {false, []on{{c0, breaksOff}, {c1, setsTimes}, {c1, after(2 * time.Minute)}}, map[string]string{"x": "older", "y": "a piece"}, nil},
+		"sent it anew, in vain":   {false, []on{{c0, breaksOff}, {c1, failsMidway}, {c1, after(2 * time.Minute)}}, map[string]string{"x (1)": "a piece", "x (2)": "", "y": "older"}, nil},
+		"sent its own, moved it":  {false, []on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("whole")}, {c1, movesTo("/z")}}, map[string]string{"x (1)": "a piece", "y": "older", "z": "whole"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2144,6 +2177,92 @@ func TestMeantAfterAsking(t *testing.T) {
 				t.Errorf("Move = %v, want %v", err, tt.err)
 			}
 			wantFiles(t, dir, tt.want)
+		})
+	}
+}
+
+// Between the question how much of the file has arrived and the OPEN, a client
+// may ask its user whether to go on, as WinSCP does, while the stat redirect
+// ends. It goes on with the file whose size it was told all the same, unless it
+// has seen both since, or has sent something itself. FileZilla asks only after
+// the OPEN, and may have been told about another upload long before: that one
+// is whole, and what another connection has sent since is what it goes on with.
+func TestGoesOnAfterQuestion(t *testing.T) {
+	t.Parallel()
+	needMarks(t)
+	const piece, whole, running = 7, 5, 11 // the sizes of what breaksOff, sends("whole") and begins send
+	later := on{c1, after(2 * time.Minute)}
+	for name, tt := range map[string]struct {
+		steps []on
+		file  string // that c1 means then
+		has   string // its content, if c1 may go on with it; "": it is refused
+	}{
+		"a piece":                       {[]on{{c0, breaksOff}, {c1, asks(piece)}, later}, "/x (1)", "a piece"},
+		"another has sent it":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}, later}, "/x (1)", "a piece"},
+		"another sends it now":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, sends("another")}}, "/x (1)", "a piece"},
+		"another has listed":            {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, lists("/")}, later}, "/x (1)", "a piece"},
+		"another has read":              {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, reads("/x")}, later}, "/x (1)", "a piece"},
+		"it has listed":                 {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, lists("/")}, later}, "/x", ""},
+		"it has read the other":         {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, reads("/x")}, later}, "/x", ""},
+		"it has sent another":           {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, later}, "/x", ""},
+		"it has moved another":          {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c1, sends("another")}, {c1, movesTo("/y")}, later}, "/x", ""},
+		"somebody has removed it":       {[]on{{c0, breaksOff}, {c1, asks(piece)}, {c2, gone("x (1)")}, later}, "/x (1)", ""},
+		"ran, another sends it now":     {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}, {c0, aborts}}, "/x (1)", "began first"},
+		"runs, another sends it now":    {[]on{{c0, begins}, {c1, asks(running)}, {c2, sends("another")}}, "/x (1)", ""},
+		"a whole one":                   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, later}, "/x (1)", "whole"},
+		"whole, another breaks off now": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, "/x (2)", "a piece"},
+		"whole, another has broken off": {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}, later}, "/x", ""},
+		"whole, another got the name":   {[]on{{c0, sends("whole")}, {c1, asks(whole)}, {c2, gone("x")}, {c2, breaksOff}}, "/x", "a piece"},
+		"its own whole one":             {[]on{{c1, sends("whole")}, {c1, asks(whole)}, later}, "/x (1)", "whole"},
+		"its own, another breaks off":   {[]on{{c1, sends("whole")}, {c1, asks(whole)}, {c2, breaksOff}}, "/x (2)", "a piece"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			begin := func() (string, *Session) {
+				dir := t.TempDir()
+				mustWrite(t, filepath.Join(dir, "x"), "older")
+				return dir, play(t, dir, "full", DefaultMountOptions(), tt.steps)[c1]
+			}
+			dir, s := begin()
+			_, gone := os.Stat(filepath.Join(dir, tt.file))
+			h, err := s.OpenWrite("/x", winscpResume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Path() != tt.file {
+				t.Errorf("it opened %s, want %s", h.Path(), tt.file)
+			}
+			if err := h.Close(true); err != nil {
+				t.Error(err)
+			}
+
+			_, s = begin()
+			when := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
+			c, err := s.SetstatAt("/x", Attrs{Atime: when, Mtime: when, HasTimes: true})
+			if gone != nil && !errors.Is(err, fs.ErrNotExist) || gone == nil && (err != nil || cmp.Or(c.Actual, "/x") != tt.file) {
+				t.Errorf("SetstatAt = %+v, %v, want %s", c, err, tt.file)
+			}
+
+			for _, fl := range []OpenFlags{winscpResume, writeOff, reput} {
+				dir, s := begin()
+				h, err := s.OpenWrite("/x", fl)
+				if err == nil {
+					_, err = h.WriteAt([]byte(" goes on"), int64(cmp.Or(len(tt.has), len("older"))))
+					err = errors.Join(err, h.Close(false))
+				}
+				if tt.has == "" {
+					if err == nil {
+						t.Errorf("%+v: it went on with a file that is another's, busy or gone", fl)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%+v: %v", fl, err)
+				}
+				if got := readFile(t, filepath.Join(dir, tt.file)); got != tt.has+" goes on" {
+					t.Errorf("%+v: %q", fl, got)
+				}
+			}
 		})
 	}
 }

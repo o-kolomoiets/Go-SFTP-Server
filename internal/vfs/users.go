@@ -341,15 +341,15 @@ func (s *Session) forget(v *view, rel string) {
 	}
 }
 
-// told returns the file for which STAT and SETSTAT of rel answer, and the
-// session's upload that writes it, if any. An upload of that name comes first:
-// an FSTAT on its handle gets here with its path, and another upload may have
-// set a redirect for the name since.
-func (s *Session) told(v *view, rel string) (file string, h *WriteHandle) {
+// told returns the file for which STAT or SETSTAT of rel answers, by shown or
+// lastShown, and the session's upload that writes it, if any. An upload of that
+// name comes first: an FSTAT on its handle gets here with its path, and another
+// upload may have set a redirect for the name since.
+func (s *Session) told(v *view, rel string, shown func(*view, string) string) (file string, h *WriteHandle) {
 	if h = s.openWriter(s.virtual(v, rel)); h != nil {
 		return rel, h
 	}
-	if file = s.shown(v, rel); file != rel {
+	if file = shown(v, rel); file != rel {
 		h = s.openWriter(s.virtual(v, file))
 	}
 	return file, h
@@ -361,21 +361,61 @@ func (s *Session) shown(v *view, rel string) string {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
+	k := userKey{v.m.dir, rel}
+	final := t.redirected(s.user, k)
+	if st := t.lookup(s.user); st != nil {
+		if n, _ := st.sent.get(k); n != nil {
+			n.answers(s.id, final)
+		}
+	}
+	return cmp.Or(final, rel)
+}
+
+// lastShown returns the file for which the client takes rel when it goes on
+// with it or sets its times: the one for which its last STAT of rel was
+// answered, though the redirect may have ended since. WinSCP asks its user in
+// between whether to go on. From then on the client means that file, until it
+// sends another. When it was told about a whole upload, that may have been the
+// check at its end: once another connection has sent to the name since, STAT's
+// answer of now counts, because FileZilla may go on with that one, and opens it
+// before it asks for its size.
+func (s *Session) lastShown(v *view, rel string) string {
+	t := s.t
+	t.umu.Lock()
+	defer t.umu.Unlock()
+	k := userKey{v.m.dir, rel}
+	final := t.redirected(s.user, k)
 	st := t.lookup(s.user)
 	if st == nil {
 		return rel
 	}
-	k := userKey{v.m.dir, rel}
+	if n, _ := st.sent.get(k); n != nil {
+		told := n.toldOf(s.id)
+		if e := n.latest(func(e *sending) bool { return e.began == told }); e != nil {
+			whole := e.open == nil && !e.failed
+			if n.latest(func(o *sending) bool { return o.began > told && (whole || o.session == s.id) }) == nil {
+				final = cmp.Or(e.final, final)
+			}
+		}
+		n.answers(s.id, final)
+	}
+	return cmp.Or(final, rel)
+}
+
+// redirected returns where the live stat redirect of a user's name leads, or
+// ""; t.umu must be held.
+func (t *Table) redirected(user string, k userKey) string {
+	st := t.lookup(user)
+	if st == nil {
+		return ""
+	}
 	r, ok := st.redirects.get(k)
 	if ok && r.open == nil && t.now().After(r.until) {
 		st.redirects.delete(k)
-		t.tidy(s.user)
-		r = redirect{}
+		t.tidy(user)
+		return ""
 	}
-	if n, _ := st.sent.get(k); n != nil {
-		n.answers(s.id, r.final)
-	}
-	return cmp.Or(r.final, rel)
+	return r.final
 }
 
 // setRedirect sets the redirect of requested, for RedirectTTL from now or,

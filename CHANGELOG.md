@@ -237,6 +237,10 @@ finished files, a systemd unit of your own, or a script that runs
     When the crash had left a gap of zeros in the file, nobody noticed. Now
     the CLOSE or the RENAME is refused, the file is cut in front of the gap,
     and the next attempt sends the rest.
+  - WinSCP may ask its user whether to go on with an upload that had broken
+    off. When it had been told the size of a copy, `NAME (1)`, and the answer
+    took more than a minute, it went on with the older file `NAME`. It now goes
+    on with the copy.
   - A client that went on with a file which was gone by then, because a hook
     had moved it or somebody had deleted it, got a new file that began with
     zeros. It is told now, and nothing of that file stays.
