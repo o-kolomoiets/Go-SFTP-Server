@@ -28,6 +28,7 @@ it is so is in the [design decisions](adr/), named here by number.
 | `internal/sdnotify` | `sd_notify(3)` to systemd: ready, reloading and reloaded, stopping, more time to stop | none |
 | `internal/version` | The version, commit and date the binary was built with | none |
 | `internal/testutil` | Helpers for tests only | none |
+| `internal/testutil/fault` | Lets a chosen statement panic, for `test/faults` ([development.md](development.md#panics)) | none |
 
 `config` imports the packages whose input it builds; none of them imports
 `config` back, except `atmoz` and `sandbox`, which read a whole

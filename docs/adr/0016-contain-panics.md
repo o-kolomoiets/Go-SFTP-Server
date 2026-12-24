@@ -150,8 +150,8 @@ restart policies restart, and dumps no core.
 - A test makes the server panic with a call of `panic` where it can. One that
   needs a nil pointer calls `testutil.NeedMemoryFaults`, which skips it on
   Windows.
-- Before this was merged, a throw-away copy of the server got a possible
-  panic in front of every statement of its packages. A test ran all kinds of
+- Before this was merged, a copy of the server got a possible panic in
+  front of every statement of its packages. A test ran all kinds of
   requests of three users at once, let one of the 3710 places they reach
   panic, and checked that the server lived, that at most one connection
   noticed, and that a second round of all requests went well. That found three
@@ -162,5 +162,9 @@ restart policies restart, and dumps no core.
   directories of new mounts that stayed open, and hooks and old mounts that
   the next reload could not finish with. What still ends the server is a
   panic before a function's first `defer`, or inside one, where the
-  statements are few and cannot fail by themselves. The tool is not in the
-  repository (item 18 of the ROADMAP's backlog).
+  statements are few and cannot fail by themselves.
+- `make faults` makes that run again, and `faults.yml` does so each night
+  ([development.md](../development.md#panics)). It fails for a new place
+  where a panic ends the server, breaks something for others or leaves
+  something behind. `test/faults/accepted_test.go` names those that stay, with
+  the reason.

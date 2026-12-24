@@ -46,7 +46,7 @@ func sources(t *testing.T) []*source {
 			}
 			dir, _ := filepath.Rel(filepath.Join("..", ".."), filepath.Dir(path))
 			dir = filepath.ToSlash(dir)
-			if dir == "internal/testutil" {
+			if strings.HasPrefix(dir, "internal/testutil") {
 				return nil
 			}
 			s := by[dir]

@@ -46,6 +46,7 @@ is in [architecture.md](architecture.md); how to propose a change is in
 | `make vuln` | govulncheck on the three modules |
 | `make staticcheck` | staticcheck on its own; golangci-lint runs it too |
 | `make generate` | Man pages, shell completions, `THIRD_PARTY_LICENSES` and the image's empty directories, into `out/`, as a release makes them |
+| `make faults` | Lets every statement of the server panic once ([below](#panics)), on Linux; 16 minutes on four CPUs |
 | `make interop` | Real clients against a fresh build ([below](#interop)) |
 | `make bench` | The benchmarks against OpenSSH ([benchmarks.md](benchmarks.md)) |
 | `make gui` | Builds `bin/gosftpd-gui`, to run as `bin/gosftpd-gui --gosftpd bin/gosftpd`; its first build takes minutes |
@@ -87,6 +88,27 @@ go test -run='^$' -fuzz='^FuzzResolve$' -fuzztime=5m ./internal/vfs
 
 An input that fails goes into `testdata/fuzz/NAME/` of its package, with the
 fix, as a regression case.
+
+### Panics
+
+A panic may end one session, connection, reload or background task, but
+never the server ([ADR 0016](adr/0016-contain-panics.md)). `make faults`
+checks that for all of the code, on Linux. It compiles gosftpd with a
+possible panic in front of every statement. While a server gets all kinds of
+requests from three users, or a reload that replaces nearly everything, one of
+these places panics. Everything has to work as before then, with nothing left
+behind. That is done for each place that the requests or the reload reach.
+
+`faults.yml` runs it each night, and on a pull request that changes the
+check itself. When it fails for a function you have changed:
+
+- `make faults FAULTS='vfs\.Table'` tries only the functions that match, and
+  `out/faults/` has the server's log for every place.
+- Usually something has to be deferred, before the statements that may panic:
+  what recovers, or what gives back a lock, a file or a count.
+- Some places have to stay, such as those before the `defer` that recovers.
+  `accepted` in `test/faults/accepted_test.go` lists them by function, with
+  the reason. Nothing there may be able to panic by itself.
 
 ### Interop
 
@@ -175,6 +197,7 @@ The other workflows:
 | Workflow | When | What |
 |---|---|---|
 | `fuzz.yml` | Nightly | Each fuzz target for ten minutes; a failure opens an issue |
+| `faults.yml` | Nightly | `make faults` ([above](#panics)); a failure opens an issue |
 | `gui-macos.yml` | Weekly | The macOS app on an Apple silicon runner, where it can start |
 | `no-runner.yml` | When a run of `ci.yml`, `gui-macos.yml` or `release.yml` has failed, and every two hours | Runs the jobs again that got no runner (`.github/scripts/rerun-no-runner.sh`) |
 | `scorecard.yml` | Weekly | OpenSSF Scorecard |

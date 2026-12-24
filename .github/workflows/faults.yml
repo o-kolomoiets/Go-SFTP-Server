@@ -1,0 +1,53 @@
+name: Faults
+
+# Lets every statement of the server panic once, each night: that may end
+# one session, connection, reload or background task, but not the server
+# (ADR 0016, docs/development.md). A failure opens an issue. A pull request
+# that changes the check runs it too.
+on:
+  schedule:
+    - cron: "38 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/faults.yml
+      - internal/cli/faults_*
+      - internal/testutil/fault/**
+      - test/faults/**
+
+permissions:
+  contents: read
+
+jobs:
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: make faults
+        run: make faults
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: faults
+          path: out/faults/*.log
+      - name: Open an issue
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="faults: a panic does more harm than it may"
+          if [ "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq length)" = 0 ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The nightly \`make faults\` failed: $RUN. Its log names the places, and the run's artifact has the server's log for each. docs/development.md says what to do."
+          fi

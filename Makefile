@@ -2,7 +2,7 @@ GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
 TOOL          := $(GO) tool -modfile=tools/go.mod
 
-.PHONY: all build gui gui-packages gui-macos test interop bench lint fmt tidy vuln staticcheck generate clean
+.PHONY: all build gui gui-packages gui-macos test faults interop bench lint fmt tidy vuln staticcheck generate clean
 
 all: lint test build
 
@@ -30,6 +30,13 @@ gui-macos: ## Build the GUI's macOS app into out/gui-macos (on macOS)
 test: ## Run unit tests with the race detector, also of gui/
 	$(GO) test -race -shuffle=on -count=1 ./...
 	cd gui && $(GO) test -race -shuffle=on -count=1 ./...
+
+# Every statement of the server panics once, while the server is used
+# (ADR 0016). Only on Linux; takes 16 minutes on four CPUs, or less with
+# FAULTS as a regular expression for the functions: make faults FAULTS=vfs.Table
+faults: FAULTS ?= .
+faults: ## Check that a panic ends no more than it may
+	FAULTS='$(FAULTS)' $(GO) test -count=1 -timeout=60m -v -run='^TestFaults$$' ./test/faults
 
 interop: ## OpenSSH sftp/scp/ssh against a fresh build
 	test/interop/run.sh
