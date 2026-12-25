@@ -60,8 +60,8 @@ Where the user may replace files and the file is written in place
 `atomic_uploads`), the OPEN decides as before: such a client may write
 anywhere.
 
-Requests of one session are carried out in parallel, so a later write could
-overtake the first. The gate in front of pkg/sftp (`internal/sftpd/gate.go`)
+Requests of one session are carried out in parallel, so a later one could
+overtake the first write. The gate in front of pkg/sftp (`internal/sftpd/gate.go`)
 therefore lets the first WRITE with data to an upload pass alone, as it does
 an OPEN: after every earlier request has been answered, and before any later
 one. It knows the handles of uploads from the answers to their OPENs. A

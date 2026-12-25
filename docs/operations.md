@@ -204,10 +204,12 @@ restart ([configuration.md](configuration.md#resuming-uploads)). An upload
 that the client cancelled (Ctrl-C in `sftp`) looks finished to a server: its
 user can continue it for an hour, but not after a restart.
 
-After a SIGKILL or a crash of gosftpd, or a power cut:
+After a SIGKILL or a crash of gosftpd, a file has what the client sent first,
+and an upload goes on from there. One that the client sent in a single write
+(OpenSSH: up to 255 KiB) has to be sent again.
 
-- a file that the client sent in a single write (OpenSSH: up to 255 KiB) has
-  to be sent again;
+After a power cut or a crash of the system, more can be missing:
+
 - a part of the file may be missing near its end. gosftpd cuts the file in
   front of that when the upload goes on. PuTTY and FileZilla notice and go on
   from there. With OpenSSH the first `reput` fails (`Failure`; the audit log
@@ -218,10 +220,10 @@ After a SIGKILL or a crash of gosftpd, or a power cut:
   that out when a client opens the file to go on with it, as WinSCP does, or
   renames it, as programs do that upload under a temporary name: it cuts the
   file and refuses the request with the same reason. OpenSSH does neither
-  ("destination file same size or larger"): send the file again with `put`, or
-  compare its checksum with the original's;
-- after a power cut, compare the finished file's checksum with the
-  original's: the disk may have lost more than gosftpd can find.
+  ("destination file same size or larger"): send the file again with `put`.
+
+So compare the checksum of the finished file with the original's then: the
+disk may have lost more than gosftpd can find.
 
 To list the unfinished uploads of a mount (`getfattr` is in the package
 `attr`):

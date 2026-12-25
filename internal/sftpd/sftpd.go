@@ -171,7 +171,7 @@ func (h *Handler) Filewrite(r *sftp.Request) (_ io.WriterAt, err error) {
 		h.release(nil)
 		return nil, h.fail("fs.upload", r.Filepath, err)
 	}
-	w := &writer{h: h, wh: wh, requested: requested, flags: flagString(fl), start: time.Now()}
+	w := &writer{h: h, wh: wh, turns: h.gate.writes(), requested: requested, flags: flagString(fl), start: time.Now()}
 	h.keep(w)
 	// FSTAT/FSETSTAT on this handle are resolved through r.Filepath: point it
 	// at the file actually written, so "put -p" updates the copy and never

@@ -10,8 +10,8 @@ import (
 )
 
 // coverage tells which bytes of a file are there: those it had when an
-// upload opened it, and those the upload wrote. The writes of an upload run
-// in parallel and may fail, so there can be gaps between them.
+// upload opened it, and those the upload wrote. A write can fail, and clients
+// may send them in any order, so there can be gaps between them.
 type coverage struct {
 	mu    sync.Mutex
 	size  int64  // of the file, unless somebody else changes it
@@ -23,10 +23,9 @@ type coverage struct {
 
 type span struct{ from, to int64 }
 
-// maxSpans is more than the writes of a client that sends a file from its
-// beginning to its end can leave above a gap, as only a few run at a time.
-// One that writes here and there, such as a program on sshfs, may leave any
-// number.
+// maxSpans is how many are remembered. A client that sends a file from its
+// beginning to its end leaves none above a gap; one that writes here and
+// there, such as a program on sshfs, may leave any number.
 const maxSpans = 64
 
 // opened starts with a file of size bytes.

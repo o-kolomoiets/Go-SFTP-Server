@@ -16,10 +16,14 @@ import (
 // where the file system cannot tell.
 func firstGap(f *os.File, start, from int64) (gap int64, ok bool) {
 	err := onFD(f, func(fd int) (err error) {
-		if from > start {
-			if from, err = unix.Seek(fd, from, unix.SEEK_DATA); err != nil {
-				return err
-			}
+		if gap, err = unix.Seek(fd, from, unix.SEEK_HOLE); err != nil || gap > from || from == start {
+			return err
+		}
+		// Only from inside a gap: inside data, some versions of macOS answer
+		// SEEK_DATA with the next data, behind the gap that is looked for
+		// (gnulib's lseek.c works around that).
+		if from, err = unix.Seek(fd, from, unix.SEEK_DATA); err != nil {
+			return err
 		}
 		gap, err = unix.Seek(fd, from, unix.SEEK_HOLE)
 		return err

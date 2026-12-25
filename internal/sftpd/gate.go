@@ -69,7 +69,7 @@ var errGateClosed = errors.New("sftp connection closed")
 // Gate wraps the connection of a pkg/sftp request server. pkg/sftp v1.13
 // carries out READs and WRITEs in parallel with each other and with all that
 // comes after them, except that a CLOSE waits for what came before it. That is
-// too much in four cases:
+// too much in five cases:
 //
 //   - A READ or WRITE sent after the CLOSE of its handle uses the upload or
 //     directory while it is closed, and an atomic upload is published then.
@@ -79,13 +79,17 @@ var errGateClosed = errors.New("sftp connection closed")
 //     sent after it has written already.
 //   - A READ from an upload's handle is carried out as a WRITE of zeros, also
 //     when the client opened the file for reading and writing.
+//   - A WRITE to an upload that overtakes an earlier one leaves a gap in the
+//     file when gosftpd is killed between the two.
 //
 // The gate keeps OPEN, OPENDIR, CLOSE, the first WRITE and that FSETSTAT apart
 // from every request that uses a handle: any but the CLOSE passes once every
 // earlier request is answered, and a request with a handle once the latest of
 // those five is answered. A READ from an upload fails, as one from a file that
 // is only open for writing. The answer to its OPEN has the handle of an upload,
-// and with one OPEN at a time the gate knows which answer that is.
+// and with one OPEN at a time the gate knows which answer that is. The WRITEs
+// after the first do not wait here for each other: the gate gives each a turn,
+// and the upload carries them out in that order (see turns).
 // pkg/sftp answers in request order, so the gate counts requests and
 // answers instead of trusting the ids clients choose. It waits only for
 // requests already passed on, which pkg/sftp answers without reading more.
@@ -106,15 +110,16 @@ type Gate struct {
 
 	mu       sync.Mutex
 	cond     sync.Cond
-	sent     uint64          // requests passed to the server
-	answered uint64          // answers that the server began to write; one with a handle to note counts once that is noted
-	written  uint64          // answers written
-	barrier  uint64          // number of the latest request that others wait for, see admit (1-based)
-	opening  uint64          // number of the latest OPEN of an upload
-	uploads  map[string]bool // the handles of the open uploads, and whether a WRITE has come
-	limits   []uint64        // numbers of the limits@openssh.com requests not yet answered
-	ending   bool            // no more requests are passed on
-	closed   bool            // nor are any answered
+	sent     uint64             // requests passed to the server
+	answered uint64             // answers that the server began to write; one with a handle to note counts once that is noted
+	written  uint64             // answers written
+	barrier  uint64             // number of the latest request that others wait for, see admit (1-based)
+	opening  uint64             // number of the latest OPEN of an upload
+	uploads  map[string]*upload // the handles of the open uploads
+	begins   *upload            // what the latest OPEN of an upload begins
+	limits   []uint64           // numbers of the limits@openssh.com requests not yet answered
+	ending   bool               // no more requests are passed on
+	closed   bool               // nor are any answered
 
 	handles uint64 // the open handles a session may have, for limits@openssh.com
 
@@ -131,10 +136,29 @@ type Gate struct {
 	panicked func(v any) // told what Write recovered from
 }
 
+// upload is what the gate knows of an open upload.
+type upload struct {
+	begun bool // a WRITE has come
+	turns turns
+}
+
+func newUpload() *upload { return &upload{turns: turns{free: make(chan struct{})}} }
+
+// writes returns the turns of the writes to the upload whose OPEN is being
+// carried out; there are none without a gate.
+func (g *Gate) writes() *turns {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return &g.begins.turns
+}
+
 // NewGate wraps rwc, for a session that may have DefaultMaxHandles open
 // handles.
 func NewGate(rwc io.ReadWriteCloser) *Gate {
-	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles, uploads: map[string]bool{}, panicked: func(v any) { panic(v) }}
+	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles, uploads: map[string]*upload{}, begins: newUpload(), panicked: func(v any) { panic(v) }}
 	g.cond.L = &g.mu
 	return g
 }
@@ -236,8 +260,13 @@ func (g *Gate) admit(p []byte) error {
 	if alone {
 		g.barrier = g.sent
 	}
+	if typ == typeWrite && len(rest) >= 8+4 {
+		if up := g.uploads[string(name)]; up != nil {
+			up.turns.add(int64(binary.BigEndian.Uint64(rest))) //nolint:gosec // the offset, as pkg/sftp takes it
+		}
+	}
 	if typ == typeOpen && len(rest) >= 4 && binary.BigEndian.Uint32(rest)&writeFlags != 0 {
-		g.opening = g.sent
+		g.opening, g.begins = g.sent, newUpload()
 	}
 	if typ == typeExtended && string(name) == limitsName {
 		g.limits = append(g.limits, g.sent)
@@ -249,18 +278,18 @@ func (g *Gate) admit(p []byte) error {
 // OPEN is answered, and reports whether others have to wait for its answer.
 // g.mu is held.
 func (g *Gate) uses(typ byte, handle, rest []byte) (alone bool) {
-	begun, upload := g.uploads[string(handle)]
+	up := g.uploads[string(handle)]
 	switch {
 	case typ == typeClose:
 		delete(g.uploads, string(handle))
 		return true
-	case !upload:
+	case up == nil:
 	case typ == typeRead:
 		for i := range handle {
 			handle[i] = '-' // no handle of pkg/sftp, which are numbers
 		}
-	case typ == typeWrite && !begun && len(rest) >= 8+4 && binary.BigEndian.Uint32(rest[8:]) > 0: // offset and length
-		g.uploads[string(handle)] = true
+	case typ == typeWrite && !up.begun && len(rest) >= 8+4 && binary.BigEndian.Uint32(rest[8:]) > 0: // offset and length
+		up.begun = true
 		g.wait(g.sent)
 		return true
 	case typ == typeFsetstat && len(rest) >= 4 && binary.BigEndian.Uint32(rest)&attrSize != 0:
@@ -442,7 +471,7 @@ func (g *Gate) opened() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.handle) > 4 { // after its length
-		g.uploads[string(g.handle[4:])] = false
+		g.uploads[string(g.handle[4:])] = g.begins
 	}
 	g.handle = g.handle[:0]
 	g.answered++
