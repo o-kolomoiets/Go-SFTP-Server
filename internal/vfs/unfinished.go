@@ -449,9 +449,14 @@ func (h *WriteHandle) endWhole() {
 // gapIn returns where the first gap begins that a crash can have left in the
 // piece f with the mark m: what the file had when its upload began stays.
 func gapIn(f *os.File, m mark, size int64) (gap int64, ok bool) {
+	if zzGap != nil {
+		return zzGap(f, m.from, size)
+	}
 	gap, ok = firstGap(f, m.from, max(size-gapRange, m.from))
 	return gap, ok && gap < size
 }
+
+var zzGap func(f *os.File, from, size int64) (int64, bool)
 
 // cutAtGap ends the piece of an upload that a crash or a power cut stopped
 // in front of a gap: nobody could do it then, as endWhole does. The client may
