@@ -23,7 +23,7 @@ var accepted = []struct {
 		"sftpd.Handler.end":    3,
 		"sftpd.Handler.guard":  1,
 		"sftpd.reader.ReadAt":  2,
-		"sftpd.writer.WriteAt": 2,
+		"sftpd.writer.WriteAt": 1,
 	}},
 	{"comes before the defer that recovers", fault.Crashes, map[string]int{
 		"server.Server.begin":         1,

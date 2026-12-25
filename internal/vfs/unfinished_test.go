@@ -4,6 +4,7 @@ package vfs
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1774,10 +1776,10 @@ func TestUploadNotClosed(t *testing.T) {
 	resumes(t, s, "b.bin", "not closed", ErrNotOwnUpload)
 }
 
-// Uploads of a client that sends a file in order, with eight writes at a
-// time that land in any order: writes fail, connections break, gosftpd is
-// killed, and the client resumes from the size of the file. What ends well
-// is what the client sent, and a crash takes little with it.
+// Uploads of a client that sends a file, eight writes at a time and those in
+// any order: writes fail, connections break, gosftpd is killed, the power
+// fails, and the client resumes from the size of the file. What ends well is
+// what the client sent, and a crash takes little with it.
 func TestUploadsBrokenOffAndResumed(t *testing.T) {
 	t.Parallel()
 	needMarks(t)
@@ -1833,7 +1835,14 @@ func TestUploadsBrokenOffAndResumed(t *testing.T) {
 				}
 				rest := window[alone:]
 				r.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
-				if r.IntN(12) == 0 && len(window) > 1 { // some of them do not run any more
+				if r.IntN(12) == 0 && len(window) > 1 {
+					// gosftpd is killed after the first of them, or the power fails
+					// and any may be missing. Not on macOS: it can fill a gap with
+					// zeros that a write behind the end of the file leaves, and
+					// nobody can tell those from data.
+					if r.IntN(3) == 0 || runtime.GOOS == "darwin" {
+						slices.SortFunc(window, func(a, b part) int { return cmp.Compare(a.from, b.from) })
+					}
 					window, end = window[:2+r.IntN(len(window)-1)], "killed"
 				}
 				for _, w := range window {
@@ -1866,7 +1875,7 @@ func TestUploadsBrokenOffAndResumed(t *testing.T) {
 		}
 	}
 	for _, end := range []string{"well", "killed", "cut", "failed", "broken off"} {
-		if ended[end] < 10 {
+		if ended[end] < 10 && (end != "cut" || runtime.GOOS != "darwin") {
 			t.Errorf("uploads that ended %q: %d", end, ended[end])
 		}
 	}
@@ -2033,6 +2042,48 @@ func needGaps(t *testing.T) {
 			t.Fatal("the file system does not find gaps")
 		}
 		t.Skip("the file system does not find gaps")
+	}
+}
+
+// The search finds the first gap that began at its start or later, wherever in
+// the file it begins to look.
+func TestFirstGap(t *testing.T) {
+	t.Parallel()
+	needGaps(t)
+	f, err := os.Create(filepath.Join(t.TempDir(), "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// In MiB: data, a gap at 1, data at 2 and 3, a gap at 4, data at 5.
+	for _, at := range []int64{0, 2, 3, 5} {
+		if _, err := f.WriteAt(bytes.Repeat([]byte("x"), 1<<20), at<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct{ start, from, want float64 }{
+		{0, 0, 1},
+		{0.5, 0.5, 1},
+		{1, 1, 1},
+		{1.5, 1.5, 1.5},
+		{0, 1, 4}, // the gap at 1 may have begun below
+		{0, 1.5, 4},
+		{2, 2, 4},
+		{0, 2, 4},
+		{0, 2.5, 4},
+		{0, 3.75, 4},
+		{0, 4.5, 6},
+		{5, 5, 6},
+		{0, 5.5, 6},
+	} {
+		at := func(mib float64) int64 { return int64(mib * (1 << 20)) }
+		gap, ok := firstGap(f, at(tt.start), at(tt.from))
+		if !ok && tt.want == 6 {
+			continue // macOS may say so when there is none
+		}
+		if !ok || gap != at(tt.want) {
+			t.Errorf("firstGap(%v, %v MiB) = %v MiB, %v, want %v MiB", tt.start, tt.from, float64(gap)/(1<<20), ok, tt.want)
+		}
 	}
 }
 

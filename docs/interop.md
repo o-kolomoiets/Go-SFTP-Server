@@ -116,10 +116,10 @@ how it does this:
   for a finished upload: `NAME.filepart` stays, with `result = "ok"` in the
   audit log.
 
-If gosftpd or its host crashed during an upload, WinSCP may say "Cannot close
-remote file" when it goes on, and shows gosftpd's reason: "the end of this
-unfinished upload was damaged and is cut off now; resume it again". Start the
-upload once more: it sends what is missing.
+If the power failed or the system crashed during an upload, WinSCP may say
+"Cannot close remote file" when it goes on, and shows gosftpd's reason: "the
+end of this unfinished upload was damaged and is cut off now; resume it again".
+Start the upload once more: it sends what is missing.
 
 To have gosftpd's conflict policy decide about large files, too, turn the
 temporary name off: Preferences → Transfer → Endurance → "Enable transfer
@@ -273,5 +273,5 @@ gosftpd reads the PROXY protocol header of the load balancers listed in
 
 A client that opens a file with APPEND but writes at offset 0 (the Go
 `pkg/sftp` client with `os.O_APPEND`) gets "existing data is immutable":
-gosftpd serves writes in parallel and uses the offsets the client sends, so it
-cannot move such writes to the end of the file.
+gosftpd writes where the client says, and does not move such writes to the end
+of the file.

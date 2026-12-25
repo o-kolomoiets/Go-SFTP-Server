@@ -3,7 +3,8 @@
 - **Status:** accepted, 2026-12-23, by the owner (decision D6 of the
   ROADMAP); amends ADR 0010 (which files are the user's own). Changed on
   2026-12-24, after PuTTY and FileZilla had gone on with uploads that a
-  killed server had cut off (see "After a crash")
+  killed server had cut off, and on 2026-12-25, after macOS had filled such a
+  gap with zeros (see "After a crash")
 - **Context:** a client resumes an upload by appending to the file that has
   its name, and SFTP says nothing about what that file is. With
   `resume = "append-only"`, the default so far, gosftpd kept the bytes the
@@ -71,10 +72,9 @@ it began.
   nobody's, with no name after the space: the file is not whole, and the next
   upload has to know that a crash may have left a gap.
 - It is set when the upload ends, and while it runs before its second write
-  and then every 10 seconds, because a crash leaves no time for it. The first
-  write runs alone, and those that follow run side by side and can leave gaps.
-  An upload of a single write has no mark after a crash: it is soon sent
-  again, and the many small uploads that end well cost no extra system call.
+  and then every 10 seconds, because a crash leaves no time for it. An upload
+  of a single write has no mark after a crash: it is soon sent again, and the
+  many small uploads that end well cost no extra system call.
   Files of 100 KB, sent in four writes, take 4 % longer one after the other,
   and 9 % longer 16 at a time.
 - `;no-resume` in front of the space (`1048576;no-resume alice`) says that
@@ -113,12 +113,18 @@ hooks hear of it (ADR 0010).
 
 ### No gaps
 
-Writes of one upload run in parallel, so some may land above one that did
-not. A resume starts at the file's size and would keep the gap, and the
-finished file would be reported as `ok`. So an upload keeps a record of the
-bytes that are there: those the file had, and those of its writes that
-succeeded.
+A resume starts at the file's size. Were bytes missing in front of that, it
+would keep the gap, and the finished file would be reported as `ok`.
 
+- The writes of an upload are carried out one after another, in the order in
+  which the client sent them. pkg/sftp hands them to eight goroutines, where
+  one overtakes another now and then, so the gate in front of it gives each a
+  turn, and the upload waits for that (`internal/sftpd/turns.go`). A file that
+  the client sends from its beginning to its end then never has a gap,
+  whatever stops gosftpd. It costs no speed, measured on ext4: most file
+  systems take the writes to one file one at a time themselves.
+- An upload keeps a record of the bytes that are there: those the file had,
+  and those of its writes that succeeded.
 - After a write that failed or was refused, writes that reach beyond its
   beginning are refused. Those in front of it go ahead: they may have been
   sent before, and a program that writes a file's header last can still do so
@@ -129,9 +135,9 @@ succeeded.
   were on their way at the same time. That is so when the gap is not where a
   write was lost: the client writes here and there, such as a program on
   sshfs, and may fill it later. It is also so when the file goes on more than
-  20 MiB above the gap: OpenSSH has up to 65 writes of 255 KiB on the way,
-  PuTTY some 600 of 4 KiB, and on a busy machine nearly all of them can
-  overtake one. Nobody may continue such a file under `own`, nor one whose
+  20 MiB above the gap, which is more than clients have on the way that send a
+  file in order: OpenSSH up to 65 writes of 255 KiB, PuTTY some 600 of
+  4 KiB. Nobody may continue such a file under `own`, nor one whose
   size somebody else changed meanwhile, or in which bytes that the client sent
   again, such as a header, were lost.
 - The mark of an upload says `;no-resume` when its file goes on more than 20
@@ -144,7 +150,11 @@ succeeded.
 
 ### After a crash
 
-When gosftpd is killed, nobody can cut the file. A mark with a time in it
+When gosftpd is killed, the file has what the client sent first, and an upload
+goes on at its end. Bytes can still be missing in front of that after a power
+cut or a crash of the system, which had not written to the disk all that it
+had taken, and when the client writes here and there. Nobody could cut the
+file then, and gosftpd does not know what happened. A mark with a time in it
 tells the next upload that continues the file, or writes to it in place. When
 that upload opens the file, gosftpd looks for a gap (`SEEK_HOLE`) in the last
 64 MiB, and not below the size that the file had when the upload began: gaps
@@ -176,6 +186,17 @@ files that `psftp` had resumed "successfully" after a SIGKILL differed from
 what was sent. Since then, `psftp` has resumed 109 files under three policies,
 34 of them with gaps, and all were right at the first attempt.
 
+Until 2026-12-25 the writes ran side by side, so a kill could leave a gap in
+any upload, and gosftpd relied on the file system to find it. A test in CI
+then went on behind a gap that macOS had not reported. In an experiment on two
+Macs (macOS 15.8, APFS) that happened in 54 of 13,322 searches, also after an
+`fsync`: when a write lands behind the end of a file, APFS can fill what lies
+between with zeros on the disk, and nobody can tell them from data. Linux 6.18
+missed none with ext4, XFS and Btrfs; going by its source, XFS in older
+kernels (5.14 to 6.9) can do the same as APFS. A test now kills gosftpd during
+48 uploads: with writes side by side, 7 to 14 of the files had a gap, and in
+their order none had, in 5,760 uploads.
+
 ## Alternatives
 
 - **Keep `append-only` and document it**, as before. The owner decided
@@ -204,6 +225,10 @@ what was sent. Since then, `psftp` has resumed 109 files under three policies,
 - **Cutting a file where the first lost write began**, whatever it was. It
   needs no record of what is there, but one lost header would have emptied a
   file that had arrived whole.
+- **Cutting 20 MiB off after every crash on macOS**, where the file system
+  does not always tell. The first `reput` would be refused each time, and
+  other file systems do not tell everything either: ZFS finds only gaps of
+  whole records, 128 KiB or more.
 - **Marking every upload when it opens.** After a crash it would also cover
   uploads of a single write, for two more system calls and two more metadata
   updates for every small file.
@@ -234,14 +259,16 @@ what was sent. Since then, `psftp` has resumed 109 files under three policies,
   then looks for a gap in its file.
 - Windows has neither the attribute nor the time of a file's last change:
   there a change by somebody else goes unnoticed within the hour.
-- **A crash near the end of an upload can leave a file of the full size with
-  a gap.** OpenSSH then takes it for complete ("destination file same size or
+- **A power cut near the end of an upload can leave a file of the full size
+  with a gap.** OpenSSH then takes it for complete ("destination file same size or
   larger"), and neither opens nor renames it, so nothing is refused. Its mark,
   which still has a time, tells: send the file again, or compare checksums.
 - A gap goes unnoticed when a power cut lost more than 64 MiB of what was
   written last, when the missing write covered no whole block of the file
   system (usually 4 KiB, on ZFS 128 KiB or more), and on a file system that
-  cannot tell where gaps are. Compare checksums after a power cut.
+  cannot tell where gaps are. Compare checksums after a power cut. When
+  gosftpd is killed, that concerns only clients that write here and there; on
+  macOS their gaps can be filled with zeros, too.
 - Users who may replace files can continue a file that is not looked at: one
   whose mark says `;no-resume`, or, on a file system without extended
   attributes, any. So can everyone under `append-only` with the pieces of

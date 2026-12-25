@@ -291,7 +291,7 @@ func TestGateRemembersUploads(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if begun, ok := g.uploads[handle]; begun || !ok || len(g.uploads) != i/2+1 {
+		if up := g.uploads[handle]; up == nil || up.begun || len(g.uploads) != i/2+1 {
 			t.Fatalf("handle %s: uploads %v", handle, g.uploads)
 		}
 		if i%2 == 0 {

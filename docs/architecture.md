@@ -122,7 +122,10 @@ lock is released by a `defer`; `TestMethodsRecover` checks the second.
    upload passes alone like an OPEN, because it can decide which file the
    upload goes to, and a READ from an upload is made to fail, because
    `pkg/sftp` would write zeros for it
-   ([ADR 0017](adr/0017-what-a-client-means.md)). The gate also announces and
+   ([ADR 0017](adr/0017-what-a-client-means.md)). Each WRITE of an upload gets
+   a turn, so that they reach the file in the order in which the client sent
+   them, and a server that is killed leaves no gap in it
+   ([ADR 0015](adr/0015-resume-own-uploads.md)). The gate also announces and
    answers `limits@openssh.com`, which `pkg/sftp` does not know
    ([ADR 0004](adr/0004-limits-extension.md)).
 2. `pkg/sftp` decodes the packet and calls `sftpd.Handler`, which refuses

@@ -485,9 +485,10 @@ The mark is the extended attribute `user.gosftpd.unfinished`:
   can change the mark.
 
 A resume goes on from the size of the file, so the file has to be whole up to
-there. The writes of an upload run in parallel, and when one fails, a later
-one may have reached the file: gosftpd then cuts the file where the first
-byte is missing. When gosftpd was killed, nobody could do that, and the next
+there. gosftpd writes a file in the order in which the client sends it, so a
+server that is killed leaves what came first. When a write fails, gosftpd
+takes none behind it, and cuts the file where the first byte is missing. After
+a power cut or a crash of the system nobody could do that, and the next
 upload to the file cuts it in front of the gap when it opens it. PuTTY and
 FileZilla notice, and go on from there. OpenSSH and WinSCP have asked for the
 size before: their first attempt is refused ("the end of this unfinished

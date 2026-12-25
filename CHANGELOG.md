@@ -355,13 +355,15 @@ Most of these were found by the check against the security checklist
   then at the opened file, which can be on another filesystem than the
   mount's root.
 - A resumed upload could keep a gap of zeros and still be logged as `ok`.
-  The writes of an upload run in parallel, so when one failed (a full disk
+  The writes of an upload ran in parallel, so when one failed (a full disk
   with `min_free_space = "0"`, an I/O error), or gosftpd was killed, a later
   one could be in the file already, and the resume went on from the file's
-  size. After a write that failed, an upload now takes no more writes behind
-  it, and its file is cut where the first byte is missing. After a crash, the
-  next upload that continues the file cuts it in front of the gap. PuTTY and
-  FileZilla then go on from there; a client that has looked at the size
+  size. Writes are now carried out in the order in which the client sent them,
+  so a gosftpd that is killed leaves what came first. After a write that
+  failed, an upload takes no more writes behind it, and its file is cut where
+  the first byte is missing. After a power cut, the next upload that continues
+  the file cuts it in front of the gap, where the file system finds it. PuTTY
+  and FileZilla then go on from there; a client that has looked at the size
   before, such as OpenSSH's `sftp`, is refused once ("the end of this
   unfinished upload was damaged and is cut off now; resume it again"). What
   the file had before the upload is never cut.

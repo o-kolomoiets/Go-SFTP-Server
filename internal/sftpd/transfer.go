@@ -99,6 +99,7 @@ func (r *reader) closed(result string, fi os.FileInfo) {
 type writer struct {
 	h         *Handler
 	wh        *vfs.WriteHandle
+	turns     *turns // of its writes; see WriteAt
 	requested string
 	flags     string
 	start     time.Time
@@ -109,7 +110,21 @@ type writer struct {
 	once    sync.Once
 }
 
+// WriteAt carries out a write when its turn has come.
 func (w *writer) WriteAt(p []byte, off int64) (n int, err error) {
+	defer func() {
+		if v := recover(); v != nil { // from the turns
+			n, err = 0, errInternal
+			w.h.panicked(v, "fs.upload", w.requested)
+			w.turns.stop()
+			w.lose(off)
+		}
+	}()
+	defer w.turns.over(w.turns.wait(off))
+	return w.write(p, off)
+}
+
+func (w *writer) write(p []byte, off int64) (n int, err error) {
 	if !w.h.begin() {
 		w.lose(off)
 		return 0, errInternal

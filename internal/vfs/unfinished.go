@@ -22,8 +22,8 @@ import (
 // can neither read nor set extended attributes.
 //
 // An upload marks its file when it ends unfinished, and while it runs, since a
-// crash or a power cut leaves no time for it: before its second write, after
-// which writes run side by side and can leave gaps, and then every markEvery.
+// crash or a power cut leaves no time for it: before its second write, and
+// then every markEvery.
 // An upload of a single write is soon sent again, and marking each would slow
 // down small ones. The mark goes when an upload of the user ends well, when
 // another user changes the file, and when the user renames the file, by which
@@ -382,14 +382,14 @@ func (s *Session) unfinishedAt(v *view, rel string) bool {
 }
 
 // maxSpread is more than a client that sends a file from its beginning to
-// its end has on the way at a time, and so more than can lie above a write
-// that did not get into the file: OpenSSH sends up to 65 writes of 255 KiB
-// before it waits for an answer, PuTTY hundreds of 4 KiB.
+// its end, if not quite in order, has on the way at a time, and so more than
+// can lie above a write that did not get into the file: OpenSSH sends up to 65
+// writes of 255 KiB before it waits for an answer, PuTTY hundreds of 4 KiB.
 const maxSpread = 20 << 20
 
-// gapRange is how far back from the end of a file a crash can have left a
-// gap. One further back is part of the file, and so is one that the upload
-// found there.
+// gapRange is how far back from the end of a file a power cut can have left a
+// gap, or gosftpd that was killed while a client wrote here and there. One
+// further back is part of the file, and so is one that the upload found there.
 const gapRange = 64 << 20
 
 // gapMargin is what is cut off in front of a gap that a file system found:
@@ -424,8 +424,8 @@ func (h *WriteHandle) lostBy() error {
 
 // endWhole ends the file of an upload that did not end well where its first
 // gap begins, so that a resume from its size goes on where bytes are
-// missing: writes that ran at the same time as one that did not get into
-// the file may have landed above it. Nothing in front of the gap is cut,
+// missing: the client may have sent what lies above it before the write that
+// did not get into the file. Nothing in front of the gap is cut,
 // and nothing at all unless it is a lost write that left the gap and no more
 // than maxSpread lies above it: a client that writes here and there, such as
 // a program on sshfs, may remember what the server took, and send only what
@@ -447,16 +447,14 @@ func (h *WriteHandle) endWhole() {
 }
 
 // gapIn returns where the first gap begins that a crash can have left in the
-// piece f with the mark m: what the file had when its upload began stays.
+// piece f with the mark m: what the file had when its upload began stays. A
+// gosftpd that is killed leaves none in a file that was sent in order, as the
+// session writes it in that order: not every file system would tell. APFS can
+// fill a gap with zeros that a write behind the end of the file leaves.
 func gapIn(f *os.File, m mark, size int64) (gap int64, ok bool) {
-	if zzGap != nil {
-		return zzGap(f, m.from, size)
-	}
 	gap, ok = firstGap(f, m.from, max(size-gapRange, m.from))
 	return gap, ok && gap < size
 }
-
-var zzGap func(f *os.File, from, size int64) (int64, bool)
 
 // cutAtGap ends the piece of an upload that a crash or a power cut stopped
 // in front of a gap: nobody could do it then, as endWhole does. The client may
