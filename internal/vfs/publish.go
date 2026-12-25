@@ -95,14 +95,27 @@ func (s *Session) tempHandle(v *view, target string) (*WriteHandle, error) {
 
 // closeTemp finishes an upload written to a temporary file: it publishes
 // the file under its target name, or removes it if the upload was aborted,
-// is incomplete (a write was refused, ErrTooLarge or ErrNoSpace, or
-// failed) or cannot be published.
+// is incomplete (a write was refused, ErrTooLarge, ErrNoSpace or ErrPastEnd,
+// or failed) or cannot be published.
 func (h *WriteHandle) closeTemp(aborted bool) error {
 	s, v := h.s, h.v
-	refused := !aborted && h.refused.Load()
-	noSpace := !aborted && h.noSpace.Load()
-	failed := !aborted && h.failed.Load()
-	aborted = aborted || refused || noSpace || failed
+	published := false
+	defer func() { s.uploadEnds(h, published, !published) }()
+	var why error // the upload is incomplete because of it
+	switch {
+	case aborted:
+	case h.refused.Load():
+		why = ErrTooLarge
+	case h.noSpace.Load():
+		why = ErrNoSpace
+	case h.behind.Load():
+		why = h.startErr
+	case h.failed.Load():
+		why = errWriteFailed
+	default:
+		why = h.nothingSent()
+	}
+	aborted = aborted || why != nil
 	s.t.release(h)
 	tmp := h.rel
 	var err error
@@ -121,17 +134,9 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	if aborted || err != nil {
 		_ = removeEntry(v.root, tmp, false)
 		s.unregister(h, true)
-		switch {
-		case err != nil:
-		case refused:
-			err = ErrTooLarge
-		case noSpace:
-			err = ErrNoSpace
-		case failed:
-			err = errWriteFailed
-		}
-		return err
+		return cmp.Or(err, why)
 	}
+	published = true
 	s.moveCreated(v, tmp, h.rel, true, false)
 	// The handle proves the upload created the file, even if its entry
 	// was evicted while the upload was open.
@@ -142,9 +147,11 @@ func (h *WriteHandle) closeTemp(aborted bool) error {
 	h.info = info
 	if h.rel != h.target {
 		s.passOver(v, h.target) // it may have come while the upload ran
-		if v.opts().StatRedirect {
-			s.setRedirect(v, h.target, h.rel, nil)
-		}
+	}
+	if h.rel != h.target && v.opts().StatRedirect {
+		s.setRedirect(v, h.target, redirect{final: h.rel})
+	} else {
+		s.clearRedirect(v, h.target)
 	}
 	h.virtual = s.virtual(v, h.rel)
 	s.unregister(h, false)
@@ -357,10 +364,18 @@ func (t *Table) removeOrphanTemp(root *os.Root, dir string) bool {
 }
 
 // writingFile reports whether an open upload writes fi.
-func (t *Table) writingFile(fi os.FileInfo) bool {
+func (t *Table) writingFile(fi os.FileInfo) bool { return len(t.writersOf(fi)) > 0 }
+
+// writersOf returns the open uploads that write fi.
+func (t *Table) writersOf(fi os.FileInfo) (hs []*WriteHandle) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	return slices.ContainsFunc(t.writing, func(h *WriteHandle) bool { return os.SameFile(h.ino, fi) })
+	for _, h := range t.writing {
+		if os.SameFile(h.ino, fi) {
+			hs = append(hs, h)
+		}
+	}
+	return hs
 }
 
 // CleanTemp removes temporary upload files older than TempMaxAge from every

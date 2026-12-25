@@ -17,10 +17,13 @@ fixes for what a check of the code against the security checklist found
 ([docs/security/self-assessment.md](docs/security/self-assessment.md)):
 uploads already open can no longer fill the disk, connections that never log
 in can no longer keep others out for good, and people can continue only
-their own unfinished uploads. An existing v0.5.0 configuration needs no
-change, but read Upgrading below if you have an old RSA host key, a monitor
-that keeps connections open, users who add to finished files, a systemd unit
-of your own, or a script that runs `gosftpd init --force`.
+their own unfinished uploads. Trying WinSCP, FileZilla, PuTTY and lftp
+showed that uploads which these programs continued after a broken connection
+could end damaged, without an error: they arrive whole now. An existing
+v0.5.0 configuration needs no change, but read Upgrading below if you have
+an old RSA host key, a monitor that keeps connections open, users who add to
+finished files, a systemd unit of your own, or a script that runs
+`gosftpd init --force`.
 
 ### Added
 
@@ -119,8 +122,14 @@ of your own, or a script that runs `gosftpd init --force`.
   `internal-sftp` (large files, many small files, a large listing, 32
   clients at once) and says where gosftpd spends its time; `make bench` runs
   the comparison (`test/bench`).
-- Manual checklists for FileZilla and Cyberduck in
-  [docs/interop.md](docs/interop.md), next to WinSCP's.
+- [docs/interop.md](docs/interop.md) says how WinSCP, FileZilla, PuTTY,
+  Cyberduck and sshfs behave with gosftpd and which of their settings matter,
+  as tried by hand, with checklists to repeat it. CI tries PuTTY's `psftp`,
+  too.
+- `actual_path` in the audit events `fs.rename`, `fs.remove` and
+  `fs.setstat`, and `GOSFTPD_ACTUAL_PATH` for hooks: the file that the
+  request meant, when that is not the one with the name in `path`
+  ([ADR 0017](docs/adr/0017-what-a-client-means.md)).
 - [docs/architecture.md](docs/architecture.md) explains how the code is
   organized and how a connection and a request pass through it,
   [docs/development.md](docs/development.md) how to build and test it and
@@ -154,6 +163,14 @@ of your own, or a script that runs `gosftpd init --force`.
   with the ballast above, the upload takes 35% less CPU time. A directory
   listing no longer keeps the entries it has sent until the client closes
   it: listing 100 000 entries took 58 MiB, now 29 MiB with the ballast.
+- After an upload or a move that `on_conflict` sent to another name, a rename
+  of the name that the client had asked for moves the client's own file, as
+  long as the client cannot know that there are two
+  ([ADR 0017](docs/adr/0017-what-a-client-means.md)). It moved the older file
+  before, see Fixed.
+- A client that opens an existing file for writing without truncating it, and
+  closes it without writing, changes nothing. It made an empty copy before,
+  such as `a (1).txt`, with an `fs.upload` event and its hooks.
 - **BREAKING:** `gosftpd init --force` checks the new file with the users it
   includes, as `config validate --check-fs` does, and writes it only if it is
   valid; otherwise it prints the problems, exits with 2 and leaves the old
@@ -199,6 +216,49 @@ of your own, or a script that runs `gosftpd init --force`.
 
 ### Fixed
 
+- Uploads that a client continued, or uploaded under a temporary name and then
+  renamed, could end cut off in the middle or with zeros in them, while the
+  client reported success, in v0.5.0's default configuration, too
+  ([ADR 0017](docs/adr/0017-what-a-client-means.md)):
+  - WinSCP uploads a large file as `NAME.filepart` and renames it at the end.
+    When the connection broke and WinSCP went on by itself, `NAME` became the
+    part sent before that. With `on_conflict = "version"` it had the right
+    size, but began with zeros. JSch and lftp's `put -c` continue an upload
+    the same way: they open the file with WRITE and CREAT, like OpenSSH's
+    `scp` for a new upload. Now the first write decides: at the beginning of
+    the file it starts an upload, further on it continues the file.
+  - When an upload under a temporary name had broken off, and the client sent
+    the file again under that name and renamed it, the broken one got the
+    final name. The rename now moves the file that the client sent, also when
+    it comes on another connection, as rclone's may
+    ([Temporary names](docs/configuration.md#temporary-names) says when).
+  - A client that finds its file complete after a crash of gosftpd sends
+    nothing more: WinSCP opens and closes the file, and JSch only renames it.
+    When the crash had left a gap of zeros in the file, nobody noticed. Now
+    the CLOSE or the RENAME is refused, the file is cut in front of the gap,
+    and the next attempt sends the rest.
+  - WinSCP may ask its user whether to go on with an upload that had broken
+    off. When it had been told the size of a copy, `NAME (1)`, and the answer
+    took more than a minute, it went on with the older file `NAME`. It now goes
+    on with the copy.
+  - A client that went on with a file which was gone by then, because a hook
+    had moved it or somebody had deleted it, got a new file that began with
+    zeros. It is told now, and nothing of that file stays. It could also leave
+    zeros in a file that had become shorter, with `on_conflict = "overwrite"`.
+  - What a client sent right after it had changed the size of the file it was
+    uploading could be cut off again.
+- A client that read from a file which it had opened for reading and writing,
+  as sshfs does for some programs, overwrote what it wanted to read with
+  zeros, on a mount with `on_conflict = "overwrite"`. Such a read now fails
+  and changes nothing.
+- When an upload to the name of an existing file had failed, a client that
+  cleaned up by deleting that name, as `rclone --inplace` does, deleted the
+  older file if its user may delete files. It now deletes what is left of the
+  upload, if gosftpd knows by then that it has failed:
+  [docs/interop.md](docs/interop.md#rclone) says when `--inplace` is a risk
+  all the same.
+- `auth.failure` in the audit log had no `user` for a client that gave up
+  because the server does not offer its login method.
 - An internal error (a Go panic) in one SFTP session ended the whole server,
   with everybody's transfers. The packaged unit then left it stopped, since
   Go programs that crash exit with 2, as gosftpd does for a wrong
@@ -264,10 +324,10 @@ Most of these were found by the check against the security checklist
   file to the old one. The new default is `resume = "own"`
   ([ADR 0015](docs/adr/0015-resume-own-uploads.md)): a resume of any other
   file is refused ("only your own unfinished uploads can be resumed"). An
-  upload that breaks off is marked with its user's name in an extended
-  attribute of the file, so its user can continue it after days and after a
-  restart, too, and it then counts as uploaded for hooks and for the rename
-  that `upload` allows. One that the client cancelled looks finished: its
+  unfinished upload is marked with its user's name in an extended attribute of
+  the file, so its user can continue it after days, and after a restart or a
+  crash, too, and it then counts as uploaded for hooks and for the rename that
+  `upload` allows. One that the client cancelled looks finished: its
   user can continue it for an hour, until a restart. Windows has no such
   attributes, so there the hour is all. See Upgrading.
 - The time connections hold a slot before login without logging in counts
@@ -299,10 +359,12 @@ Most of these were found by the check against the security checklist
   with `min_free_space = "0"`, an I/O error), or gosftpd was killed, a later
   one could be in the file already, and the resume went on from the file's
   size. After a write that failed, an upload now takes no more writes behind
-  it, and its file is cut where the first byte is missing. After a crash the
-  first resume cuts the file in front of the gap and is refused ("the end of
-  this unfinished upload was damaged and is cut off now; resume it again");
-  the next one goes on. What the file had before the upload is never cut.
+  it, and its file is cut where the first byte is missing. After a crash, the
+  next upload that continues the file cuts it in front of the gap. PuTTY and
+  FileZilla then go on from there; a client that has looked at the size
+  before, such as OpenSSH's `sftp`, is refused once ("the end of this
+  unfinished upload was damaged and is cut off now; resume it again"). What
+  the file had before the upload is never cut.
 - A FIFO in a mount, where a request named a directory (a listing of it, or
   a rename, removal or upload into it), blocked the session until someone
   wrote to the FIFO; the connection kept its slot and a stop waited for it.

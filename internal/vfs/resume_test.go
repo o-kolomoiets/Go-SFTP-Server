@@ -178,7 +178,7 @@ func TestStatRedirect(t *testing.T) {
 func TestStatRedirectPosixRename(t *testing.T) {
 	t.Parallel()
 
-	tbl, _ := permFixture(t, DefaultMountOptions())
+	tbl, base := permFixture(t, DefaultMountOptions())
 	s := session(t, tbl, "rclone", []Grant{{Mount: "inbox", Perm: PermAll}})
 	if _, err := upload(t, s, "/a.txt.partial", put, "rclone data"); err != nil {
 		t.Fatal(err)
@@ -192,12 +192,12 @@ func TestStatRedirectPosixRename(t *testing.T) {
 	if fi, err := s.Stat("/a.txt"); err != nil || fi.Size() != int64(len("rclone data")) {
 		t.Errorf("Stat after the move = %v, %v; want the moved file", fi, err)
 	}
-	// Remove is never redirected.
-	if err := s.Remove("/a.txt"); err != nil {
-		t.Fatal(err)
+	// Remove is not redirected: nothing has failed.
+	if actual, err := s.RemoveAt("/a.txt"); err != nil || actual != "" {
+		t.Fatalf("RemoveAt after the move = %q, %v; want the file of that name", actual, err)
 	}
-	if _, err := s.Stat("/a (1).txt"); err != nil {
-		t.Errorf("the moved file was removed instead of the original: %v", err)
+	if got := readFile(t, filepath.Join(base, "inbox", "a (1).txt")); got != "rclone data" {
+		t.Errorf("a (1).txt = %q", got)
 	}
 }
 
@@ -472,7 +472,7 @@ func TestStatRedirectDuringLongUpload(t *testing.T) {
 		t.Errorf("Stat during a long upload = %v, %v; want the copy", fi, err)
 	}
 	for i := range maxRedirects {
-		s.setRedirect(s.views[0], fmt.Sprintf("f%d", i), fmt.Sprintf("f%d (1)", i), nil)
+		s.setRedirect(s.views[0], fmt.Sprintf("f%d", i), redirect{final: fmt.Sprintf("f%d (1)", i)})
 	}
 	if got := s.redirected("/a.txt"); got != "/a (1).txt" {
 		t.Errorf("a full table dropped the redirect of an open upload: %q", got)
@@ -495,6 +495,7 @@ func TestRedirectEndedByRemoveDuringUpload(t *testing.T) {
 	if _, err := h.WriteAt([]byte("the copy's data"), 0); err != nil {
 		t.Fatal(err)
 	}
+	listNames(t, s, "/") // now a.txt means the original
 	if err := s.Remove("/a.txt"); err != nil {
 		t.Fatal(err)
 	}
@@ -655,10 +656,10 @@ func TestRedirectTableFull(t *testing.T) {
 	base := time.Now()
 	for i := range maxRedirects {
 		tbl.now = func() time.Time { return base.Add(time.Duration(i) * time.Millisecond) }
-		s.setRedirect(v, fmt.Sprintf("f%d", i), fmt.Sprintf("f%d (1)", i), nil)
+		s.setRedirect(v, fmt.Sprintf("f%d", i), redirect{final: fmt.Sprintf("f%d (1)", i)})
 	}
 	tbl.now = func() time.Time { return base.Add(time.Second) }
-	s.setRedirect(v, "a.txt", "a (1).txt", nil)
+	s.setRedirect(v, "a.txt", redirect{final: "a (1).txt"})
 	if got := s.redirected("/a.txt"); got != "/a (1).txt" {
 		t.Errorf("new redirect dropped: %q", got)
 	}

@@ -20,7 +20,10 @@ var (
 	ErrNotOwnUpload   = errors.New("only your own unfinished uploads can be resumed")
 	// ErrCutBack: a crash left a gap near the end of the unfinished upload,
 	// which has been cut off; the client has to ask for the size again.
-	ErrCutBack     = errors.New("the end of this unfinished upload was damaged and is cut off now; resume it again")
+	ErrCutBack = errors.New("the end of this unfinished upload was damaged and is cut off now; resume it again")
+	// ErrPastEnd: the client goes on behind the end of the file, which would
+	// leave a gap; it has to ask for the size again.
+	ErrPastEnd     = errors.New("the file ends before the place where this upload goes on; resume it again")
 	ErrImmutable   = errors.New("existing data is immutable")
 	ErrBusy        = errors.New("file is being written by another upload")
 	ErrTooLarge    = errors.New("file too large (max_file_size)")
@@ -31,6 +34,9 @@ var (
 	ErrNotDir      = errors.New("not a directory")
 	ErrNotEmpty    = errors.New("directory not empty")
 	ErrInvalidPath = errors.New("invalid path")
+	// ErrAnotherFile: the client means a file that it sent and that went to
+	// another name, and is gone. It is also an fs.ErrNotExist.
+	ErrAnotherFile error = anotherFileError{}
 
 	// ErrHomeNotDir: a user's home is not a real directory (for example a
 	// symlink planted in its place); the home mount is unavailable.
@@ -48,6 +54,14 @@ var (
 	// and an atomic one is not published.
 	errWriteFailed = errors.New("a write of the upload failed")
 )
+
+type anotherFileError struct{}
+
+func (anotherFileError) Error() string {
+	return "what was sent to this name is gone; the file that has it now is another one"
+}
+
+func (anotherFileError) Is(target error) bool { return target == fs.ErrNotExist }
 
 // osError classifies an error from os.Root into one of the VFS errors.
 func osError(err error) error {

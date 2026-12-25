@@ -118,8 +118,12 @@ lock is released by a `defer`; `TestMethodsRecover` checks the second.
 1. `sftpd.Gate` reads each packet from the channel before `pkg/sftp` does.
    It holds an OPEN or OPENDIR until every earlier request is answered, and
    a request that uses a handle until the latest OPEN, OPENDIR or CLOSE is
-   answered: `pkg/sftp` v1 would race on them otherwise. It also announces
-   and answers `limits@openssh.com`, which `pkg/sftp` does not know
+   answered: `pkg/sftp` v1 would race on them otherwise. The first WRITE of an
+   upload passes alone like an OPEN, because it can decide which file the
+   upload goes to, and a READ from an upload is made to fail, because
+   `pkg/sftp` would write zeros for it
+   ([ADR 0017](adr/0017-what-a-client-means.md)). The gate also announces and
+   answers `limits@openssh.com`, which `pkg/sftp` does not know
    ([ADR 0004](adr/0004-limits-extension.md)).
 2. `pkg/sftp` decodes the packet and calls `sftpd.Handler`, which refuses
    open handles beyond `max_open_handles`, and uploads and file commands

@@ -110,18 +110,19 @@ func (h *Handler) closeError(op, path string, err error) error {
 func (h *Handler) fail(op, path string, err error) error {
 	result, st := h.refuse(op, path, err)
 	h.metrics.Operation(op, result)
-	if errors.Is(err, vfs.ErrConflict) {
+	if errors.Is(err, vfs.ErrConflict) && op != "fs.setstat" { // that is an upload's, which counts it when it ends
 		h.metrics.Conflict(op, "rejected")
 	}
 	return st
 }
 
-// refuse maps err for the client, logs the original and audits a denial;
-// the operation goes on (a refused write of an upload).
+// refuse maps err for the client, logs the original and audits a denial, but
+// not each time that an upload which was refused gets the same answer; the
+// operation goes on (a refused write of an upload).
 func (h *Handler) refuse(op, path string, err error) (string, error) {
 	result, st := toStatus(err)
 	h.log.Debug("sftp request failed", "op", op, "path", path, "err", err)
-	if result == "denied" {
+	if result == "denied" && !vfs.Repeated(err) {
 		h.event("fs.denied", path, slog.String("op", op), slog.String("path", path), slog.String("reason", st.Error()), slog.String("result", "denied"))
 	}
 	return result, st
@@ -174,8 +175,10 @@ func (h *Handler) Filewrite(r *sftp.Request) (_ io.WriterAt, err error) {
 	h.keep(w)
 	// FSTAT/FSETSTAT on this handle are resolved through r.Filepath: point it
 	// at the file actually written, so "put -p" updates the copy and never
-	// the original.
+	// the original. The gate keeps the write that decides it apart from them,
+	// and a truncation that does runs in one goroutine with them.
 	r.Filepath = wh.Path()
+	wh.Follow(func(path string) { r.Filepath = path })
 	return w, nil
 }
 
@@ -190,7 +193,7 @@ func (h *Handler) Filecmd(r *sftp.Request) (err error) {
 	}
 	defer h.end(op, r.Filepath, &err, func() []slog.Attr {
 		if r.Method == "Rename" {
-			return renameAttrs(r, r.Target)
+			return renameAttrs(r, vfs.Moved{Final: r.Target})
 		}
 		return []slog.Attr{slog.String("path", r.Filepath)}
 	})
@@ -201,18 +204,19 @@ func (h *Handler) Filecmd(r *sftp.Request) (err error) {
 	f := fileEvent{path: r.Filepath}
 	switch r.Method {
 	case "Setstat":
-		var w vfs.Where
-		w, err = h.setstat(r)
+		var c vfs.Changed
+		c, err = h.setstat(r)
 		// Hooks hear only of times set on the named file itself.
-		f.where, f.skip = func() vfs.Where { return w }, w.HostPath == ""
+		f.where, f.skip = func() vfs.Where { return c.Where }, c.Where.HostPath == ""
+		attrs = append(attrs, actualPath(c.Actual)...)
 	case "Rename":
 		var m vfs.Moved
 		m, err = h.s.Move(r.Filepath, r.Target, false)
-		attrs = renameAttrs(r, m.Final)
+		attrs = renameAttrs(r, m)
 		if m.Uploaded {
 			attrs = append(attrs, slog.Bool("uploaded", true))
 		}
-		f.final, f.target, f.uploaded = m.Final, r.Target, m.Uploaded
+		f.final, f.target, f.actual, f.uploaded = m.Final, r.Target, m.Actual, m.Uploaded
 		f.where = func() vfs.Where { return m.Where }
 	case "Mkdir":
 		err = h.s.Mkdir(r.Filepath)
@@ -220,8 +224,9 @@ func (h *Handler) Filecmd(r *sftp.Request) (err error) {
 		err = h.s.Rmdir(r.Filepath)
 		f.gone = true
 	case "Remove":
-		err = h.s.Remove(r.Filepath)
+		f.actual, err = h.s.RemoveAt(r.Filepath)
 		f.gone = true
+		attrs = append(attrs, actualPath(f.actual)...)
 	default:
 		err = errUnsupportedMethod
 	}
@@ -249,7 +254,7 @@ func (h *Handler) PosixRename(r *sftp.Request) (err error) {
 	if !h.begin() {
 		return errInternal
 	}
-	defer h.end("fs.rename", r.Filepath, &err, func() []slog.Attr { return renameAttrs(r, r.Target) })
+	defer h.end("fs.rename", r.Filepath, &err, func() []slog.Attr { return renameAttrs(r, vfs.Moved{Final: r.Target}) })
 	if !h.audit.Healthy() {
 		return h.fail("fs.rename", r.Filepath, errAuditUnavailable)
 	}
@@ -257,7 +262,7 @@ func (h *Handler) PosixRename(r *sftp.Request) (err error) {
 	if err != nil {
 		return h.fail("fs.rename", r.Filepath, err)
 	}
-	attrs := append(renameAttrs(r, m.Final), slog.String("conflict", m.Conflict))
+	attrs := append(renameAttrs(r, m), slog.String("conflict", m.Conflict))
 	if m.Version != "" {
 		attrs = append(attrs, slog.String("version_path", m.Version))
 	}
@@ -265,30 +270,43 @@ func (h *Handler) PosixRename(r *sftp.Request) (err error) {
 		attrs = append(attrs, slog.Bool("uploaded", true))
 	}
 	h.changed("fs.rename", fileEvent{
-		path: r.Filepath, final: m.Final, target: r.Target, uploaded: m.Uploaded,
+		path: r.Filepath, final: m.Final, target: r.Target, actual: m.Actual, uploaded: m.Uploaded,
 		where: func() vfs.Where { return m.Where },
 	}, m.Conflict, attrs)
 	return nil
 }
 
-// renameAttrs are the audit fields of a rename to final.
-func renameAttrs(r *sftp.Request, final string) []slog.Attr {
-	return []slog.Attr{slog.String("path", r.Filepath), slog.String("target_path", r.Target), slog.String("final_path", final)}
+// renameAttrs are the audit fields of the rename m.
+func renameAttrs(r *sftp.Request, m vfs.Moved) []slog.Attr {
+	return append([]slog.Attr{
+		slog.String("path", r.Filepath),
+		slog.String("target_path", r.Target),
+		slog.String("final_path", m.Final),
+	}, actualPath(m.Actual)...)
 }
 
-func (h *Handler) setstat(r *sftp.Request) (vfs.Where, error) {
+// actualPath is the audit field of a change to the file at actual that a client
+// asked for by the name it had uploaded that file to.
+func actualPath(actual string) []slog.Attr {
+	if actual == "" {
+		return nil
+	}
+	return []slog.Attr{slog.String("actual_path", actual)}
+}
+
+func (h *Handler) setstat(r *sftp.Request) (vfs.Changed, error) {
 	af := r.AttrFlags()
 	if !af.Size && !af.Acmodtime {
-		return vfs.Where{}, nil // permissions and ownership are not settable; ignore quietly
+		return vfs.Changed{}, nil // permissions and ownership are not settable; ignore quietly
 	}
 	fa := r.Attributes()
 	if fa == nil {
-		return vfs.Where{}, errBadAttributes
+		return vfs.Changed{}, errBadAttributes
 	}
 	var a vfs.Attrs
 	if af.Size {
 		if fa.Size > 1<<62 {
-			return vfs.Where{}, errBadAttributes
+			return vfs.Changed{}, errBadAttributes
 		}
 		a.Size, a.HasSize = int64(fa.Size), true
 	}

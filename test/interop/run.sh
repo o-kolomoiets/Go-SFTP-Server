@@ -4,10 +4,10 @@
 # openssh-client, jq and Go. KEEP_WORK=1 keeps the work directory for
 # inspection.
 #
-# paramiko, rclone and lftp are tested when available (PYTHON with paramiko,
-# RCLONE, lftp in PATH), and so are HAProxy and nginx with its stream module
-# as PROXY protocol load balancers; REQUIRE_CLIENTS=1 makes a missing one a
-# failure.
+# paramiko, rclone, lftp and PuTTY are tested when available (PYTHON with
+# paramiko, RCLONE; lftp, psftp and puttygen in PATH), and so are HAProxy and
+# nginx with its stream module as PROXY protocol load balancers;
+# REQUIRE_CLIENTS=1 makes a missing one a failure.
 #
 # On Linux every server applies Landlock (ADR 0011), so each layout below
 # keeps what a reload reads in a directory of its own (docs/security.md).
@@ -116,6 +116,14 @@ run_server() {
 	done
 }
 
+# wait_size FILE BYTES: until FILE has that many, at most 10 s.
+wait_size() {
+	for _ in $(seq 100); do
+		if [ -e "$1" ] && [ "$(stat -c %s "$1")" -ge "$2" ]; then return; fi
+		sleep 0.1
+	done
+}
+
 # --- on_conflict=rename: sftp batch -------------------------------------
 start_server rename rename
 S="$WORK/rename/share"
@@ -212,6 +220,24 @@ grep -q '"event":"server.stop"' "$A/audit.jsonl" && pass "audit has server.stop"
 run_server rename rename
 sftp -P "$PORT" "${OPTS[@]}" -b "$WORK/reput.batch" alice@127.0.0.1 >"$WORK/reput.out" 2>&1 && cmp -s "$WORK/local/upload.bin" "$S/cut.bin" &&
 	pass "its user completes it after a restart of the server" || fail "reput after a restart: $(cat "$WORK/reput.out")"
+
+# The same after a crash of the server. What it stored may then have a gap,
+# as the writes of an upload run in parallel: sftp has looked at the size
+# before, and is told to resume once more.
+printf 'put %s crash.bin\n' "$WORK/local/upload.bin" >"$WORK/crash.batch"
+printf 'reput %s crash.bin\n' "$WORK/local/upload.bin" >"$WORK/crash-reput.batch"
+sftp -l 8000 -P "$PORT" "${OPTS[@]}" -b "$WORK/crash.batch" alice@127.0.0.1 >/dev/null 2>&1 &
+SFTP_PID=$!
+wait_size "$S/crash.bin" 600000
+kill -9 "${PIDS[-1]}"; wait "${PIDS[-1]}" 2>/dev/null || true
+wait "$SFTP_PID" 2>/dev/null || true
+size=$(stat -c %s "$S/crash.bin")
+[ "$size" -gt 0 ] && [ "$size" -lt 3000000 ] || fail "crash: the piece has $size bytes"
+run_server rename rename
+{ sftp -P "$PORT" "${OPTS[@]}" -b "$WORK/crash-reput.batch" alice@127.0.0.1 ||
+	sftp -P "$PORT" "${OPTS[@]}" -b "$WORK/crash-reput.batch" alice@127.0.0.1; } >"$WORK/reput.out" 2>&1 &&
+	cmp -s "$WORK/local/upload.bin" "$S/crash.bin" &&
+	pass "its user completes an upload that a kill -9 of the server cut" || fail "reput after a crash: $(cat "$WORK/reput.out")"
 kill -TERM "${PIDS[-1]}"
 
 # --- on_conflict=overwrite: scp over a longer file must not keep its tail --
@@ -311,6 +337,15 @@ landlock_logged config "$C/server.log"
 "$WORK/gosftpd" hostkey show --host-key "$C/state/host_key" --known-hosts "127.0.0.1:$PORT" | tail -n 1 >"$C/known_hosts"
 as() { # as USER: sftp/scp options for USER
 	echo -o "UserKnownHostsFile=$C/known_hosts" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes -i "$WORK/id_$1"
+}
+
+# aborted PATH: waits until the audit log has the broken upload of PATH.
+aborted() {
+	for _ in $(seq 100); do
+		if grep -q "\"event\":\"fs.upload\".*\"path\":\"$1\".*\"result\":\"aborted\"" "$C/audit.jsonl"; then return; fi
+		sleep 0.1
+	done
+	fail "no aborted upload of $1 in the audit log"
 }
 
 # reader: the only mount is "/", downloads work, uploads do not.
@@ -502,8 +537,52 @@ if command -v lftp >/dev/null 2>&1; then
 	else
 		fail "lftp: $(tail -3 "$C/lftp.out")"
 	fi
+	# lftp resumes with WRITE and CREAT, the flags of a new upload (ADR 0017).
+	lftp -c "set sftp:connect-program '$LFTP_SSH'; set net:max-retries 1; set net:limit-rate 0:1000000;
+		open -u admin,unused sftp://127.0.0.1:$PORT; put $WORK/local/upload.bin -o home/lftp-cut.bin" >/dev/null 2>&1 &
+	LFTP_PID=$!
+	wait_size "$C/home/admin/lftp-cut.bin" 500000
+	kill -9 "$LFTP_PID"; wait "$LFTP_PID" 2>/dev/null || true
+	aborted /home/lftp-cut.bin
+	size=$(stat -c %s "$C/home/admin/lftp-cut.bin")
+	lftp -c "set sftp:connect-program '$LFTP_SSH'; set net:max-retries 1; open -u admin,unused sftp://127.0.0.1:$PORT;
+		put -c $WORK/local/upload.bin -o home/lftp-cut.bin" >"$C/lftp.out" 2>&1 || true
+	[ "$size" -lt 3000000 ] && cmp -s "$WORK/local/upload.bin" "$C/home/admin/lftp-cut.bin" && [ ! -e "$C/home/admin/lftp-cut (1).bin" ] &&
+		pass "lftp: put -c completes an upload that broke off" || fail "lftp put -c after $size bytes: $(ls -l "$C/home/admin") $(tail -3 "$C/lftp.out")"
 else
 	missing lftp
+fi
+
+# --- PuTTY -----------------------------------------------------------------
+if command -v psftp >/dev/null 2>&1 && command -v puttygen >/dev/null 2>&1; then
+	puttygen "$WORK/id_admin" -O private -o "$WORK/id_admin.ppk" --new-passphrase /dev/null
+	HOST_FP=$("$WORK/gosftpd" hostkey show --host-key "$C/state/host_key" | grep -o 'SHA256:[A-Za-z0-9+/]*' | head -n 1)
+	putty() { # putty COMMANDS: psftp as admin; its output in putty.out
+		printf '%s\nquit\n' "$1" >"$C/putty.batch"
+		psftp -batch -hostkey "$HOST_FP" -P "$PORT" -i "$WORK/id_admin.ppk" -b "$C/putty.batch" admin@127.0.0.1 >"$C/putty.out" 2>&1
+	}
+	if putty "put $WORK/local/upload.bin home/putty.bin
+get home/putty.bin $C/putty.got
+mv home/putty.bin home/putty2.bin
+ls home"; then
+		cmp -s "$WORK/local/upload.bin" "$C/putty.got" && cmp -s "$WORK/local/upload.bin" "$C/home/admin/putty2.bin" &&
+			grep -q 'putty2.bin' "$C/putty.out" && pass "psftp: put, get, mv and ls" || fail "psftp: files differ: $(tail -5 "$C/putty.out")"
+	else
+		fail "psftp: $(tail -3 "$C/putty.out")"
+	fi
+	# psftp has no limit for its speed, so OpenSSH's sftp uploads the piece.
+	printf 'put %s home/putty-cut.bin\n' "$WORK/local/upload.bin" >"$C/putty-cut.batch"
+	# shellcheck disable=SC2046
+	sftp -l 8000 -P "$PORT" $(as admin) -b "$C/putty-cut.batch" admin@127.0.0.1 >/dev/null 2>&1 &
+	SFTP_PID=$!
+	wait_size "$C/home/admin/putty-cut.bin" 500000
+	kill -9 "$SFTP_PID"; wait "$SFTP_PID" 2>/dev/null || true
+	aborted /home/putty-cut.bin
+	size=$(stat -c %s "$C/home/admin/putty-cut.bin")
+	putty "reput $WORK/local/upload.bin home/putty-cut.bin" && [ "$size" -lt 3000000 ] && cmp -s "$WORK/local/upload.bin" "$C/home/admin/putty-cut.bin" &&
+		pass "psftp: reput completes an upload that broke off" || fail "psftp reput after $size bytes: $(tail -3 "$C/putty.out")"
+else
+	missing psftp
 fi
 
 # An unknown user is refused.

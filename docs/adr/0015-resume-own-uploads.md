@@ -1,7 +1,9 @@
 # ADR 0015: Users resume only their own unfinished uploads
 
 - **Status:** accepted, 2026-12-23, by the owner (decision D6 of the
-  ROADMAP); amends ADR 0010 (which files are the user's own)
+  ROADMAP); amends ADR 0010 (which files are the user's own). Changed on
+  2026-12-24, after PuTTY and FileZilla had gone on with uploads that a
+  killed server had cut off (see "After a crash")
 - **Context:** a client resumes an upload by appending to the file that has
   its name, and SFTP says nothing about what that file is. With
   `resume = "append-only"`, the default so far, gosftpd kept the bytes the
@@ -29,8 +31,9 @@ A file is a user's own unfinished upload when one of these holds:
 2. **The user's entry in memory still holds** (ADR 0010): they uploaded the
    file within `OwnTTL` (1 h) and nobody has changed it since. A client that
    cancels an upload closes the file like one that has sent everything, so a
-   finished upload may be a piece as well. File systems without extended
-   attributes have only this.
+   finished upload may be a piece as well, until its user renames it and says
+   by that that it is not. File systems without extended attributes have only
+   this.
 3. **An upload of theirs still has it open**, as after a connection broke
    that has not timed out here yet. The resume then fails with "file is
    busy", not with a refusal that sends the user away.
@@ -38,8 +41,8 @@ A file is a user's own unfinished upload when one of these holds:
 None of them counts once the user has uploaded to the name again and the
 bytes went elsewhere (a copy, a temporary file, a rename that found the name
 taken): a client that resumes by this name then means the newer file, and
-would add its end to the older one. The older file loses its mark at that
-moment, so this holds after a restart, too.
+would add its end to the older one. The older file's mark says so from that
+moment on, so this holds after a restart, too.
 
 Who may replace files (`on_conflict = "overwrite"` with the `overwrite`
 permission) may continue every file: they could replace it as well.
@@ -61,22 +64,41 @@ many bytes in the file, `2026-12-23T08:00:00Z+1048576 alice` for one that
 was last marked then, still runs, and found so many bytes in the file when
 it began.
 
-- Only a file that is the user's own gets one: a file the upload created, or
-  one that was the user's when it was opened. Overwriting somebody else's
-  file up to a break does not make it one's own, because that would also
-  give the right to rename it.
-- It is set when the upload ends, and every 10 seconds while it runs: a
-  crash leaves no time for it, and a shorter upload is soon sent again. So
-  the many small uploads that end well cost no extra system call. A resume
-  marks its file with its first write.
+- It names the user only on a file that is the user's own: one that the
+  upload created, or that was the user's when it was opened. Overwriting
+  somebody else's file up to a break does not make it one's own, because that
+  would also give the right to rename it. Such an upload marks the file as
+  nobody's, with no name after the space: the file is not whole, and the next
+  upload has to know that a crash may have left a gap.
+- It is set when the upload ends, and while it runs before its second write
+  and then every 10 seconds, because a crash leaves no time for it. The first
+  write runs alone, and those that follow run side by side and can leave gaps.
+  An upload of a single write has no mark after a crash: it is soon sent
+  again, and the many small uploads that end well cost no extra system call.
+  Files of 100 KB, sent in four writes, take 4 % longer one after the other,
+  and 9 % longer 16 at a time.
+- `;no-resume` in front of the space (`1048576;no-resume alice`) says that
+  the file is not whole, but that nobody may continue it by this mark: its
+  user has sent the file again since, or bytes are missing in the middle of
+  it. gosftpd still has to know such a file, see [ADR
+  0017](0017-what-a-client-means.md).
 - It counts only while the file is as the upload left it, because a program
   on the host may write to the file in place (`cp whole.bin piece.bin` keeps
   the inode and its attributes): the size has to be the same. After a crash
   nobody knows the last size, so the file must not be smaller than when the
   upload began, and its modification time has to be within a minute of the
   mark.
-- It is removed when an upload of the user to the file ends well, and at
-  the first write by another user.
+- It is removed when an upload of the user to the file ends well, at the first
+  write by another user, and when the user renames the file: a client that
+  uploads under a temporary name says by that that the file is whole (ADR
+  0017). The entry in memory lets the user continue a piece that had broken
+  off before they renamed it, for an hour.
+- The connection of the upload may have broken without gosftpd knowing it yet,
+  when its user renames the file on a new one. The mark goes then as well, and
+  comes back only if more writes arrive on the old one. So nobody may go on
+  with a piece that is renamed that early. The mark stays when gosftpd knows
+  that the file lacks bytes: a write was lost or refused, or there is a gap in
+  front of its end.
 - It is best effort: an error leaves the file unmarked, and the entry in
   memory decides.
 - Clients cannot reach extended attributes: gosftpd has no request that
@@ -84,6 +106,10 @@ it began.
   keeps those of other volumes in a file `._NAME`, which a client could
   upload. A local user who may write to the file can set one, and could
   change the file as well.
+
+A resumed upload is the user's own again when it is closed, also after an
+hour or a restart: it may then be renamed under the `upload` preset, and
+hooks hear of it (ADR 0010).
 
 ### No gaps
 
@@ -108,25 +134,47 @@ succeeded.
   overtake one. Nobody may continue such a file under `own`, nor one whose
   size somebody else changed meanwhile, or in which bytes that the client sent
   again, such as a header, were lost.
-- After a crash nobody could cut the file. The first resume looks for a gap
-  (`SEEK_HOLE`) in the last 64 MiB, and not below the size that the file had
-  when the upload began: gaps there are the file's own, as in a sparse file
-  that was appended to. It cuts the file a MiB in front of the gap, because
-  file systems find only whole blocks, and is refused with "the end of this
-  unfinished upload was damaged and is cut off now; resume it again": the
-  client has already asked for the size and would write from there. Users who
-  may replace the file get the same when they append to somebody else's piece.
-- An upload loses its mark when its file goes on more than 20 MiB above the
-  first gap, or when the gap begins at the same place at two marks in a row:
-  it comes from a client that writes here and there, or that sets the size of
-  a file before it sends it. After a crash nobody cuts such a file or, under
-  `own`, appends to it. It gets a mark again once neither is so. An upload
-  also loses its mark when bytes were lost that the client sent again: the
-  file looks whole then, and is not.
+- The mark of an upload says `;no-resume` when its file goes on more than 20
+  MiB above the first gap, or when the gap begins at the same place at two
+  marks in a row: it comes from a client that writes here and there, or that
+  sets the size of a file before it sends it. After a crash nobody cuts such a
+  file or, under `own`, appends to it. The next mark is an ordinary one again
+  if neither is so. It is the same when bytes were lost that the client sent
+  again: the file looks whole then, and is not.
 
-A resumed upload is the user's own again when it is closed, also after an
-hour or a restart: it may then be renamed under the `upload` preset, and
-hooks hear of it (ADR 0010).
+### After a crash
+
+When gosftpd is killed, nobody can cut the file. A mark with a time in it
+tells the next upload that continues the file, or writes to it in place. When
+that upload opens the file, gosftpd looks for a gap (`SEEK_HOLE`) in the last
+64 MiB, and not below the size that the file had when the upload began: gaps
+there are the file's own, as in a sparse file that was appended to. It cuts
+the file a MiB in front of the gap, because file systems find only whole
+blocks. What follows depends on when the client asks for the size, from which
+it goes on:
+
+- **before it opens the file**, as OpenSSH does, which opens it with APPEND,
+  and WinSCP, whose first write says what it is about to do ([ADR
+  0017](0017-what-a-client-means.md)). It would go on behind the end. So the
+  upload is refused with "the end of this unfinished upload was damaged and is
+  cut off now; resume it again", and the next attempt goes on in the right
+  place;
+- **after it has opened the file**, as PuTTY and FileZilla do, with WRITE
+  alone. They learn the new size and go on without an error. The first write
+  is refused all the same if it begins behind the end.
+
+A client that finds the file at its full size has nothing left to send, and no
+upload goes on. gosftpd then looks for the gap when the client closes the file
+that it has opened, or renames it ([ADR
+0017](0017-what-a-client-means.md#nothing-left-to-send)).
+
+This holds for every user who may continue the file by its mark, and for those
+who may replace it, whoever began it. Before 2026-12-24 it held only for an
+OPEN with APPEND. PuTTY and FileZilla were refused for good under the default
+policy, and under `overwrite` they filled up a file that kept its gap: 16 of 28
+files that `psftp` had resumed "successfully" after a SIGKILL differed from
+what was sent. Since then, `psftp` has resumed 109 files under three policies,
+34 of them with gaps, and all were right at the first attempt.
 
 ## Alternatives
 
@@ -150,17 +198,15 @@ hooks hear of it (ADR 0010).
   gap is in what was written last.
 - **Leaving the gap in the file and cutting at the resume**, because only then
   the client shows what it is: it goes on at the end, or it fills the gap. The
-  first resume after every full disk would be refused, and PuTTY and WinSCP
-  resume with plain writes, which gosftpd does not look at when the user may
-  replace files.
+  first `reput` after every full disk would be refused.
 - **Counting the writes above the gap**, to spare programs that write small
   files here and there. PuTTY has more writes on the way than those.
 - **Cutting a file where the first lost write began**, whatever it was. It
   needs no record of what is there, but one lost header would have emptied a
   file that had arrived whole.
-- **Marking every upload when it opens.** It would cover short uploads after
-  a crash too, for two more system calls and two more metadata updates for
-  every small file.
+- **Marking every upload when it opens.** After a crash it would also cover
+  uploads of a single write, for two more system calls and two more metadata
+  updates for every small file.
 - **Answering the client's question for the size with the size up to the
   gap** after a crash, so that no resume is refused. Every STAT would have
   to open the file and read its attributes.
@@ -174,9 +220,9 @@ hooks hear of it (ADR 0010).
 - A configuration that sets `resume = "append-only"`, as the full example
   did, keeps the old behaviour.
 - After a restart, an upload that its client cancelled can no longer be
-  resumed, and neither can one that a crash cut off in its first 10 seconds
-  or that broke off before the upgrade. Under the `upload` preset the user
-  cannot delete the piece either, and the next upload becomes a copy.
+  resumed, and neither can one that a crash cut off before its second write or
+  that broke off before the upgrade. Under the `upload` preset the user cannot
+  delete the piece either, and the next upload becomes a copy.
 - A user who starts over instead of resuming cannot go back to the piece.
 - Programs on the host can tell an unfinished upload from a finished one:
   `getfattr -n user.gosftpd.unfinished FILE`. Not a cancelled one.
@@ -190,17 +236,20 @@ hooks hear of it (ADR 0010).
   there a change by somebody else goes unnoticed within the hour.
 - **A crash near the end of an upload can leave a file of the full size with
   a gap.** OpenSSH then takes it for complete ("destination file same size or
-  larger") and does not resume. Its mark, which still has a time, tells: send
-  the file again, or compare checksums.
+  larger"), and neither opens nor renames it, so nothing is refused. Its mark,
+  which still has a time, tells: send the file again, or compare checksums.
 - A gap goes unnoticed when a power cut lost more than 64 MiB of what was
   written last, when the missing write covered no whole block of the file
   system (usually 4 KiB, on ZFS 128 KiB or more), and on a file system that
   cannot tell where gaps are. Compare checksums after a power cut.
-- Users who may replace files can continue a piece that is not looked at: one
-  that has no mark, because its upload ran for less than 10 seconds or kept
-  its gap, or with a client that opens it without APPEND (`curl -C -`, PuTTY,
-  sshfs). So can everyone under `append-only` with the pieces of others. The
-  gap there stays, as before.
+- Users who may replace files can continue a file that is not looked at: one
+  whose mark says `;no-resume`, or, on a file system without extended
+  attributes, any. So can everyone under `append-only` with the pieces of
+  others. A gap there stays, as before.
+- When an upload that writes over somebody else's file in place breaks off,
+  the file has nobody's mark. It goes when the next upload to the file ends
+  well, or when the file is renamed. After a crash only a rename by a user who
+  may replace the file ends it, because gosftpd looks for the gap for them.
 - **A client that writes here and there can lose a little of what the server
   took**, because it cannot be told from one that sends the file in order:
   what lies above a gap, up to 20 MiB. That happens when the very write that

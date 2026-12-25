@@ -70,7 +70,8 @@ own name and renamed later by its uploader fires once more.
 A hook gets each event once, also when it matches several values of
 `on`. The rename keeps its own name: `X-Gosftpd-Event` and `GOSFTPD_EVENT`
 are `fs.rename`, and `path` is the temporary name. The file is always
-`final_path`.
+`final_path`. For `fs.remove` it is `actual_path` where the event has one,
+otherwise `path`; `glob` and `exclude` look at the same name.
 
 No hook fires for a rename that is not marked:
 
@@ -80,17 +81,20 @@ No hook fires for a rename that is not marked:
   An unfinished upload that its user continues later counts as uploaded
   then;
 - another user renames the file;
+- the connection broke after the last byte and before the client closed the
+  file. The client that comes back finds nothing left to send and renames the
+  file, and gosftpd cannot tell that it is whole. No other event fires a hook
+  for it either, so sweep the directory now and then if no file may be missed;
 - an upload to the same name started again in between (a retry gives up
-  what is there);
-- WinSCP resumed the upload under `on_conflict = "rename"` or `"version"`
-  or with `atomic_uploads`: the resume goes to a new file, and gosftpd
-  never marks a file that a resume wrote into from the middle.
+  what is there). When the new upload ends, the rename that follows moves
+  that one and is marked, also where the conflict policy gave it another
+  name ([temporary names](configuration.md#temporary-names)).
 
 Some uploads fire no hook at all, also under their own name:
 
 - an upload that opened an existing file without truncating it (a resume,
-  or a WinSCP-style overwrite in place under `on_conflict = "overwrite"`)
-  and changed nothing;
+  or an overwrite in place under `on_conflict = "overwrite"`) and changed
+  nothing;
 - a resume that appends to a file that is not the uploader's: another
   user's, or a finished one of their own more than an hour after they last
   changed it or after gosftpd restarted. With `resume = "append-only"` that
@@ -147,7 +151,8 @@ The program gets:
 | `GOSFTPD_PATH` | The client path of the event (`path`). |
 | `GOSFTPD_FINAL_PATH` | Uploads and renames: where the file is now. |
 | `GOSFTPD_TARGET_PATH` | Renames: the name the client asked for. |
-| `GOSFTPD_HOST_PATH` | The file on the host: of `final_path` for uploads and renames, of `path` otherwise. |
+| `GOSFTPD_ACTUAL_PATH` | Renames and removals: `actual_path`, the file that was renamed or removed if it is not the one that has the name `path`; otherwise empty. |
+| `GOSFTPD_HOST_PATH` | The file on the host: of `final_path` for uploads and renames, of `actual_path` or else `path` for removals, of `path` otherwise. |
 | `GOSFTPD_CONN_ID` | The connection's `conn_id` in the audit log. |
 | `PATH` | gosftpd's `PATH` without empty or relative elements. |
 

@@ -5,6 +5,7 @@
 package app
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -73,9 +74,9 @@ func Describe(e supervisor.Event) Entry {
 		if to == "" {
 			to = e.TargetPath
 		}
-		en.What, en.File = "Renamed", e.Path+" → "+to
+		en.What, en.File = "Renamed", cmp.Or(e.ActualPath, e.Path)+" → "+to
 	case "fs.remove":
-		en.What = "Deleted"
+		en.What, en.File = "Deleted", cmp.Or(e.ActualPath, e.Path)
 	case "fs.mkdir":
 		en.What = "Created a folder"
 	case "fs.rmdir":

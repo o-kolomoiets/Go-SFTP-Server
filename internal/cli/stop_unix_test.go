@@ -23,6 +23,7 @@ import (
 // cut at once all the same, and who has goes on.
 func TestStopDuringHungReload(t *testing.T) {
 	isolate(t)
+	next := notifySocket(t)
 	dir := t.TempDir()
 	alice := newSigner(t)
 	path := filepath.Join(dir, "gosftpd.toml")
@@ -41,6 +42,7 @@ access = { inbox = "full" }
 	disks := newHungDisks()
 	disks.Patience = time.Second
 	ts := startRunWith(t, disks.in, "serve", "--allow-root", "--config", path)
+	next("READY=1")
 	c := mustLogin(t, ts.addr, "alice", ssh.PublicKeys(alice))
 	defer c.Close()
 	early, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.addr)
@@ -65,9 +67,11 @@ access = { inbox = "full" }
 		if f, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
 			_ = f.Close()
 		}
+		// It must not last into the next test, whose socket would get this.
+		next("READY=1\nSTATUS=configuration reload failed, see the log", "EXTEND_TIMEOUT_USEC=")
 	}()
 	ts.hup <- unix.SIGHUP
-	waitUntil(t, "the reload to begin", func() bool { return len(ts.hup) == 0 })
+	next("RELOADING=1")
 	time.Sleep(50 * time.Millisecond)
 
 	const ends = "a reload has not ended, as it waits for a disk; stopping all the same"
@@ -95,4 +99,6 @@ access = { inbox = "full" }
 	if n := len(events(t, ts.stdout.String(), "server.stop")); n != 1 {
 		t.Errorf("%d server.stop events", n)
 	}
+	next("STOPPING=1")
+	next("EXTEND_TIMEOUT_USEC=40000000") // the default shutdown_timeout, 30 s, + 10 s
 }

@@ -103,7 +103,7 @@ func TestExecHostileNames(t *testing.T) {
 func TestExecEnvironment(t *testing.T) {
 	t.Setenv("PATH", "relative:/usr/bin::/bin:.")
 	e, _ := fileEvent(t, "r.pdf")
-	e.Name, e.TargetPath, e.Path = "fs.rename", "/r.pdf", "/r.pdf.filepart"
+	e.Name, e.TargetPath, e.Path, e.ActualPath = "fs.rename", "/r.pdf", "/r.pdf.filepart", "/r (1).pdf.filepart"
 	out := filepath.Join(t.TempDir(), "env")
 	s := sh(`{ env; pwd; cat; } > `+out, 10*time.Second)
 	if _, logs := runOne(t, s, e); !strings.Contains(logs, "hook ran") {
@@ -117,6 +117,7 @@ func TestExecEnvironment(t *testing.T) {
 	for _, want := range []string{
 		"PATH=/usr/bin:/bin\n", "GOSFTPD_EVENT=fs.rename\n", "GOSFTPD_USER=alice\n", "GOSFTPD_MOUNT=inbox\n",
 		"GOSFTPD_PATH=/r.pdf.filepart\n", "GOSFTPD_FINAL_PATH=/r.pdf\n", "GOSFTPD_TARGET_PATH=/r.pdf\n",
+		"GOSFTPD_ACTUAL_PATH=/r (1).pdf.filepart\n",
 		"GOSFTPD_HOST_PATH=" + e.HostPath + "\n", "GOSFTPD_CONN_ID=c1\n", "\n/\n", string(e.Line),
 	} {
 		if !strings.Contains(got, want) {

@@ -95,7 +95,7 @@ var accepted = []struct {
 	}},
 	{"comes between the signal and the event of the reload", fault.Unreported, map[string]int{
 		"cli.running.apply":      1,
-		"cli.running.reload":     13,
+		"cli.running.reload":     14,
 		"cli.running.reloadNow":  5,
 		"cli.trustedProxiesAttr": 3,
 		"sdnotify.Notify":        1,

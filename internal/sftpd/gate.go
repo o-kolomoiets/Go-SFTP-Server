@@ -21,9 +21,17 @@ const (
 	typeFsetstat      = 10
 	typeOpendir       = 11
 	typeReaddir       = 12
+	typeHandle        = 102
 	typeExtended      = 200
 	typeExtendedReply = 201
 )
+
+// writeFlags are the flags of an OPEN that begin an upload in pkg/sftp: WRITE,
+// APPEND, CREAT and TRUNC.
+const writeFlags = 0x02 | 0x04 | 0x08 | 0x10
+
+// attrSize is the flag of attributes that have a size.
+const attrSize = 0x01
 
 // maxPacket is pkg/sftp's limit; longer packets are passed on unread for
 // pkg/sftp to refuse.
@@ -53,29 +61,39 @@ const (
 	respPass    = iota // passes it on
 	respVersion        // adds limitsExtension to a VERSION
 	respLimits         // answers limits@openssh.com in place of pkg/sftp's refusal
+	respHandle         // notes the handle of an upload
 )
 
 var errGateClosed = errors.New("sftp connection closed")
 
 // Gate wraps the connection of a pkg/sftp request server. pkg/sftp v1.13
-// registers the handle of an OPEN before it opens the file, in another
-// goroutine than the one serving READ and WRITE. A client that sends a
-// request with a guessed handle while an OPEN is in progress races with it
-// (Request.Method is written and read unsynchronized), and a torn read can
-// crash the process. Likewise, a READ or WRITE sent after the CLOSE of its
-// handle runs in parallel with the CLOSE: it uses the upload or directory
-// while it is closed, and an atomic upload is published then.
+// carries out READs and WRITEs in parallel with each other and with all that
+// comes after them, except that a CLOSE waits for what came before it. That is
+// too much in four cases:
 //
-// The gate keeps OPEN, OPENDIR and CLOSE apart from every request that uses
-// a handle: an OPEN passes once every earlier request is answered, and a
-// request with a handle once the latest OPEN, OPENDIR or CLOSE is answered.
+//   - A READ or WRITE sent after the CLOSE of its handle uses the upload or
+//     directory while it is closed, and an atomic upload is published then.
+//   - The first WRITE to a handle can decide which file the upload goes to, by
+//     its offset (vfs.WriteHandle), and which file FSTAT and FSETSTAT are about.
+//   - An FSETSTAT that sets the size of an upload would cut off what a WRITE
+//     sent after it has written already.
+//   - A READ from an upload's handle is carried out as a WRITE of zeros, also
+//     when the client opened the file for reading and writing.
+//
+// The gate keeps OPEN, OPENDIR, CLOSE, the first WRITE and that FSETSTAT apart
+// from every request that uses a handle: any but the CLOSE passes once every
+// earlier request is answered, and a request with a handle once the latest of
+// those five is answered. A READ from an upload fails, as one from a file that
+// is only open for writing. The answer to its OPEN has the handle of an upload,
+// and with one OPEN at a time the gate knows which answer that is.
 // pkg/sftp answers in request order, so the gate counts requests and
 // answers instead of trusting the ids clients choose. It waits only for
 // requests already passed on, which pkg/sftp answers without reading more.
 // pkg/sftp forgets a handle before it answers its CLOSE, so a request sent
 // after the CLOSE fails. Clients learn handles from the answer to their
-// OPEN and do not use them after their CLOSE, so they wait only when they
-// use another handle right after an OPEN or CLOSE.
+// OPEN and do not use them after their CLOSE, so apart from the first WRITE
+// and a change of the size they wait only when they use another handle right
+// after an OPEN or CLOSE.
 //
 // The gate also answers limits@openssh.com, which pkg/sftp does not know,
 // so that OpenSSH's sftp writes in larger requests (ADR 0004): it adds the
@@ -88,23 +106,26 @@ type Gate struct {
 
 	mu       sync.Mutex
 	cond     sync.Cond
-	sent     uint64   // requests passed to the server
-	answered uint64   // answers that the server began to write
-	written  uint64   // answers written
-	barrier  uint64   // number of the latest OPEN, OPENDIR or CLOSE (1-based)
-	limits   []uint64 // numbers of the limits@openssh.com requests not yet answered
-	ending   bool     // no more requests are passed on
-	closed   bool     // nor are any answered
+	sent     uint64          // requests passed to the server
+	answered uint64          // answers that the server began to write; one with a handle to note counts once that is noted
+	written  uint64          // answers written
+	barrier  uint64          // number of the latest request that others wait for, see admit (1-based)
+	opening  uint64          // number of the latest OPEN of an upload
+	uploads  map[string]bool // the handles of the open uploads, and whether a WRITE has come
+	limits   []uint64        // numbers of the limits@openssh.com requests not yet answered
+	ending   bool            // no more requests are passed on
+	closed   bool            // nor are any answered
 
 	handles uint64 // the open handles a session may have, for limits@openssh.com
 
 	buf []byte // the packet being passed to the server
 	in  []byte // its unread part
 
-	hdr  [9]byte // length, type and id of the response being written
-	nhdr int
-	skip int // bytes of that response after hdr
-	mode int // what is done with that response
+	hdr    [9]byte // length, type and id of the response being written
+	nhdr   int
+	skip   int    // bytes of that response after hdr
+	mode   int    // what is done with that response
+	handle []byte // its bytes after hdr, for respHandle
 
 	broken   bool        // a write failed: what comes next would be no response to the client
 	panicked func(v any) // told what Write recovered from
@@ -113,7 +134,7 @@ type Gate struct {
 // NewGate wraps rwc, for a session that may have DefaultMaxHandles open
 // handles.
 func NewGate(rwc io.ReadWriteCloser) *Gate {
-	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles, panicked: func(v any) { panic(v) }}
+	g := &Gate{r: rwc, w: rwc, c: rwc, handles: DefaultMaxHandles, uploads: map[string]bool{}, panicked: func(v any) { panic(v) }}
 	g.cond.L = &g.mu
 	return g
 }
@@ -169,50 +190,91 @@ func (g *Gate) next() error {
 		}
 		return err
 	}
-	if err := g.admit(g.buf[4], isLimits(g.buf)); err != nil {
+	if err := g.admit(g.buf); err != nil {
 		return err
 	}
 	g.in = g.buf
 	return nil
 }
 
-// isLimits reports whether the request p is limits@openssh.com.
-func isLimits(p []byte) bool {
-	const at = 4 + 1 + 4 // the name, after length, type and id
-	return len(p) >= at+4+len(limitsName) && p[4] == typeExtended &&
-		binary.BigEndian.Uint32(p[at:]) == uint32(len(limitsName)) &&
-		string(p[at+4:at+4+len(limitsName)]) == limitsName
+// text returns the string that the request p begins with after its id, and
+// what follows it: the path of an OPEN, the name of an extended request, or
+// the handle of those that have one. It is nil when p ends too early.
+func text(p []byte) (s, rest []byte) {
+	const at = 4 + 1 + 4 // after length, type and id
+	if len(p) < at+4 {
+		return nil, nil
+	}
+	n := binary.BigEndian.Uint32(p[at:])
+	if p = p[at+4:]; uint64(n) > uint64(len(p)) {
+		return nil, nil
+	}
+	return p[:n], p[n:]
 }
 
-// admit holds an OPEN or OPENDIR until every earlier request is answered,
-// and a request with a handle until the latest OPEN, OPENDIR or CLOSE is.
-func (g *Gate) admit(typ byte, limits bool) error {
+// admit holds an OPEN or OPENDIR, and the first WRITE to an upload and a change
+// of its size, until every earlier request is answered, and another request
+// with a handle until the latest of those, or CLOSE, is.
+func (g *Gate) admit(p []byte) error {
+	typ := p[4]
+	name, rest := text(p)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var wait func() bool
+	alone := false // whether requests with a handle have to wait for its answer
 	switch typ {
 	case typeOpen, typeOpendir:
-		wait = func() bool { return g.answered < g.sent }
+		g.wait(g.sent)
+		alone = true
 	case typeClose, typeRead, typeWrite, typeFstat, typeFsetstat, typeReaddir:
-		wait = func() bool { return g.answered < g.barrier }
-	default:
-		wait = func() bool { return false }
-	}
-	for wait() && !g.ending && !g.closed {
-		g.cond.Wait()
+		g.wait(g.barrier)
+		alone = g.uses(typ, name, rest)
 	}
 	if g.ending || g.closed {
 		return errGateClosed
 	}
 	g.sent++
-	switch typ {
-	case typeOpen, typeOpendir, typeClose:
+	if alone {
 		g.barrier = g.sent
 	}
-	if limits {
+	if typ == typeOpen && len(rest) >= 4 && binary.BigEndian.Uint32(rest)&writeFlags != 0 {
+		g.opening = g.sent
+	}
+	if typ == typeExtended && string(name) == limitsName {
 		g.limits = append(g.limits, g.sent)
 	}
 	return nil
+}
+
+// uses does what a request that uses handle needs, given that the latest
+// OPEN is answered, and reports whether others have to wait for its answer.
+// g.mu is held.
+func (g *Gate) uses(typ byte, handle, rest []byte) (alone bool) {
+	begun, upload := g.uploads[string(handle)]
+	switch {
+	case typ == typeClose:
+		delete(g.uploads, string(handle))
+		return true
+	case !upload:
+	case typ == typeRead:
+		for i := range handle {
+			handle[i] = '-' // no handle of pkg/sftp, which are numbers
+		}
+	case typ == typeWrite && !begun && len(rest) >= 8+4 && binary.BigEndian.Uint32(rest[8:]) > 0: // offset and length
+		g.uploads[string(handle)] = true
+		g.wait(g.sent)
+		return true
+	case typ == typeFsetstat && len(rest) >= 4 && binary.BigEndian.Uint32(rest)&attrSize != 0:
+		g.wait(g.sent)
+		return true
+	}
+	return false
+}
+
+// wait waits until the first n requests are answered; g.mu is held.
+func (g *Gate) wait(n uint64) {
+	for g.answered < n && !g.ending && !g.closed {
+		g.cond.Wait()
+	}
 }
 
 // Write passes the server's responses on, notes which requests they
@@ -296,6 +358,14 @@ func (g *Gate) scan(p []byte) []byte {
 		}
 		out = append(out, b...)
 	}
+	end := func(i int) { // p[:i] ends with the end of a response
+		switch g.mode {
+		case respVersion:
+			replace(i, limitsExtension)
+		case respHandle:
+			g.opened()
+		}
+	}
 	for i := 0; i < len(p); {
 		if g.skip > 0 {
 			n := min(g.skip, len(p)-i)
@@ -305,9 +375,11 @@ func (g *Gate) scan(p []byte) []byte {
 			} else {
 				keep(i, i+n)
 			}
-			i += n
-			if g.skip == 0 && g.mode == respVersion {
-				replace(i, limitsExtension)
+			if g.mode == respHandle {
+				g.handle = append(g.handle, p[i:i+n]...)
+			}
+			if i += n; g.skip == 0 {
+				end(i)
 			}
 			continue
 		}
@@ -323,7 +395,7 @@ func (g *Gate) scan(p []byte) []byte {
 		g.skip = max(size-5, 0)
 		g.mode = g.answer(g.hdr[4])
 		switch g.mode {
-		case respPass:
+		case respPass, respHandle:
 			if held > 0 { // the start of the header, held from the last write
 				replace(i, g.hdr[:held])
 			}
@@ -332,13 +404,12 @@ func (g *Gate) scan(p []byte) []byte {
 			h := g.hdr
 			binary.BigEndian.PutUint32(h[:4], uint32(size+len(limitsExtension))) //nolint:gosec // a packet length
 			replace(i, h[:])
-			if g.skip == 0 {
-				replace(i+n, limitsExtension)
-			}
 		case respLimits:
 			replace(i, g.limitsReply(g.hdr[5:9]))
 		}
-		i += n
+		if i += n; g.skip == 0 {
+			end(i)
+		}
 	}
 	if verbatim {
 		return p
@@ -350,6 +421,9 @@ func (g *Gate) scan(p []byte) []byte {
 func (g *Gate) answer(typ byte) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if typ == typeHandle && g.answered+1 == g.opening {
+		return respHandle
+	}
 	g.answered++
 	g.cond.Broadcast()
 	switch {
@@ -360,6 +434,19 @@ func (g *Gate) answer(typ byte) int {
 		return respVersion
 	}
 	return respPass
+}
+
+// opened notes the handle in the answer to the OPEN of an upload, which
+// requests with that handle wait for.
+func (g *Gate) opened() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.handle) > 4 { // after its length
+		g.uploads[string(g.handle[4:])] = false
+	}
+	g.handle = g.handle[:0]
+	g.answered++
+	g.cond.Broadcast()
 }
 
 // limitsReply is the answer to the limits@openssh.com request with the id

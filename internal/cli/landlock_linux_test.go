@@ -139,6 +139,9 @@ output = "../log/audit.jsonl"
 	if n, err := unix.Getxattr(filepath.Join(srv("rename"), "cut.bin"), "user.gosftpd.unfinished", mark); err != nil || string(mark[:max(n, 0)]) != "5 alice" {
 		t.Errorf("the mark of the broken upload = %q, %v", mark[:max(n, 0)], err)
 	}
+	if _, err := c.ReadDir("/rename"); err != nil { // from here on a.txt means the first upload, not the copy
+		t.Fatal(err)
+	}
 	for _, step := range []error{
 		c.Mkdir("/rename/sub"),
 		c.Rename("/rename/a.txt", "/rename/sub/a.txt"),

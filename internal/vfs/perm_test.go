@@ -138,7 +138,7 @@ func TestUploadPreset(t *testing.T) {
 	if err := s.Setstat("/big.bin", Attrs{Atime: now, Mtime: now, HasTimes: true}); err != nil {
 		t.Errorf("Setstat after renaming own file: %v", err)
 	}
-	if _, err := s.Rename("/a.txt", "/b.txt", true); !errors.Is(err, ErrDenied) {
+	if _, err := s.Rename("/other.txt", "/b.txt", true); !errors.Is(err, ErrDenied) {
 		t.Errorf("rename another file: %v", err)
 	}
 	if _, err := s.Rename("/sub", "/sub2", true); !errors.Is(err, ErrDenied) {

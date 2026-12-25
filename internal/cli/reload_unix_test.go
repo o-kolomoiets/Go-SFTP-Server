@@ -8,14 +8,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 // notifySocket points NOTIFY_SOCKET at a socket of the test and returns a
-// function that expects the next message received there to be want.
-func notifySocket(t *testing.T) (next func(want string)) {
+// function that expects the next message received there to be want, after any
+// that begin with one of skip.
+func notifySocket(t *testing.T) (next func(want string, skip ...string)) {
 	t.Helper()
 	// A short name: macOS allows 104 bytes for a socket path, and the
 	// temporary directory's name holds the test's.
@@ -38,15 +40,22 @@ func notifySocket(t *testing.T) (next func(want string)) {
 			msgs <- string(buf[:n])
 		}
 	}()
-	return func(want string) {
+	return func(want string, skip ...string) {
 		t.Helper()
-		select {
-		case m := <-msgs:
-			if m != want && !strings.HasPrefix(m, want+"\n") {
-				t.Errorf("sd_notify got %q, want %q", m, want)
+		late := time.After(10 * time.Second)
+		for {
+			select {
+			case m := <-msgs:
+				if slices.ContainsFunc(skip, func(prefix string) bool { return strings.HasPrefix(m, prefix) }) {
+					continue
+				}
+				if m != want && !strings.HasPrefix(m, want+"\n") {
+					t.Errorf("sd_notify got %q, want %q", m, want)
+				}
+				return
+			case <-late:
+				t.Fatalf("no sd_notify message %q", want)
 			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("no sd_notify message %q", want)
 		}
 	}
 }

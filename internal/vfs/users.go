@@ -3,6 +3,8 @@
 package vfs
 
 import (
+	"cmp"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -20,9 +22,11 @@ import (
 //     continue the file under resume = "own" (ADR 0015); an unfinished
 //     upload is marked on disk for longer, see unfinished.go.
 //   - redirects: stat_redirect, see Session.Stat.
+//   - sent: what the user sent to a name that was taken, see sent.go.
 type userState struct {
-	owned     recorded[ownEntry]
-	redirects recorded[redirect]
+	owned     recorded[userKey, ownEntry]
+	redirects recorded[userKey, redirect]
+	sent      recorded[userKey, *sent]
 }
 
 // userKey names a path in a mount directory (shared by the table
@@ -36,13 +40,24 @@ type ownEntry struct {
 	id      fileID
 	until   time.Time
 	arrived bool // the last upload was closed with result ok; no rename since
-	// passed: the user uploaded to the name again since, and the upload went
-	// elsewhere (a copy, a temporary file): a client that resumes it by this
-	// name would append its end to the older file.
+	// unfinished: the last upload broke off or was refused, and no rename
+	// since. The file's mark says so for longer, where there is one.
+	unfinished bool
+	// passed: a client that goes on with an upload by this name does not mean
+	// the file, and would add the end of another one to it. The user has
+	// uploaded to the name again since, and the upload went elsewhere (a copy,
+	// a temporary file).
 	passed bool
+	// whole: an upload to the file ended well, and then the user has renamed
+	// it, and so says that it was not cancelled, or has uploaded to its name
+	// again, as with passed: nobody may continue it, whatever its name.
+	whole bool
 	// broken: the file is not what the client sent up to its size, whatever
 	// its name: nobody may continue it.
 	broken bool
+	// session is the one that uploaded or moved the file to its name, and
+	// means it by that, see Session.note; 0: the user has given it up since.
+	session uint64
 }
 
 // redirect points STAT, LSTAT and SETSTAT of a requested path at the name
@@ -65,6 +80,8 @@ const (
 
 	maxRedirects  = 1024 // per user
 	maxOwned      = 4096 // per user
+	maxSent       = 4096 // names per user
+	maxSendings   = 16   // per name
 	maxUserStates = 8192 // users with recorded state
 )
 
@@ -81,7 +98,11 @@ func (t *Table) state(user string) *userState {
 			return nil
 		}
 	}
-	st := &userState{owned: newRecorded[ownEntry](), redirects: newRecorded[redirect]()}
+	st := &userState{
+		owned:     newRecorded[userKey, ownEntry](),
+		redirects: newRecorded[userKey, redirect](),
+		sent:      newRecorded[userKey, *sent](),
+	}
 	t.users[user] = st
 	return st
 }
@@ -91,7 +112,7 @@ func (t *Table) lookup(user string) *userState { return t.users[user] }
 
 // tidy drops the user's state once it holds nothing; t.umu must be held.
 func (t *Table) tidy(user string) {
-	if st := t.users[user]; st != nil && st.owned.len() == 0 && st.redirects.len() == 0 {
+	if st := t.users[user]; st != nil && st.owned.len() == 0 && st.redirects.len() == 0 && st.sent.len() == 0 {
 		delete(t.users, user)
 	}
 }
@@ -102,6 +123,7 @@ func (t *Table) sweep() {
 	for user, st := range t.users {
 		deleteExpired(&st.owned, now, ownUntil)
 		deleteExpired(&st.redirects, now, redirUntil)
+		deleteExpired(&st.sent, now, sentUntil)
 		t.tidy(user)
 	}
 }
@@ -112,7 +134,7 @@ func redirUntil(r redirect) (time.Time, bool) { return r.until, r.open != nil }
 // own records that the session's user created the file fi at rel;
 // arrived records that its upload was closed with result ok.
 func (s *Session) own(v *view, rel string, fi os.FileInfo, arrived bool) {
-	s.record(v, rel, ownEntry{id: identify(fi), arrived: arrived}, nil)
+	s.record(v, rel, ownEntry{id: identify(fi), arrived: arrived, session: s.id}, nil)
 }
 
 // record sets the entry of the user's file at rel, for OwnTTL from now; h is
@@ -202,10 +224,10 @@ func (s *Session) whose(v *view, rel string, f *os.File, fi os.FileInfo) (own, u
 // left is whose for a file with the mark m that no upload has open.
 func (s *Session) left(v *view, rel string, m mark, fi os.FileInfo) (own, unfinished bool) {
 	if e, ok := s.entry(v, rel); ok && e.id.matches(fi) {
-		return true, !e.passed && !e.broken
+		return true, !e.passed && !e.whole && !e.broken
 	}
-	marked := m.user != "" && m.user == s.user && m.fits(fi)
-	return marked, marked
+	own = m.user != "" && m.user == s.user && m.fits(fi)
+	return own, own && !m.noResume
 }
 
 // look is whose for f, which was just opened at rel, together with what f
@@ -242,7 +264,7 @@ func (s *Session) uploadedAgain(v *view, rel string, elsewhere bool) {
 	if st := t.lookup(s.user); st != nil {
 		k := userKey{v.m.dir, rel}
 		if e, ok := st.owned.get(k); ok && (e.arrived || elsewhere) {
-			e.arrived, e.passed = false, e.passed || elsewhere
+			e.arrived, e.passed, e.whole = false, e.passed || elsewhere, e.whole || e.arrived && elsewhere
 			st.owned.replace(k, e)
 		}
 	}
@@ -260,8 +282,9 @@ func (s *Session) arrived(v *view, rel string, cur os.FileInfo) bool {
 // user's before (checked by isCreated, with its identity and expiry): only
 // then is it the user's under the new name, with its new change time.
 // Either way, neither name keeps an earlier entry. A rename clears what the
-// entry says about uploads to the name (arrived, passed), but not that the
-// file is broken; keep (a change in place, such as setting times) keeps all.
+// entry says about uploads to the name (arrived, unfinished, passed), but not
+// that the file is broken, or that it was whole; keep (a change in place, such
+// as setting times) keeps all.
 // How an upload that still runs ends is recorded under its old name only, so
 // under the new one the file counts as broken, until the upload changes it.
 func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
@@ -271,7 +294,12 @@ func (s *Session) moveCreated(v *view, from, to string, own, keep bool) {
 	}
 	if cur, err := v.root.Lstat(to); err == nil && os.SameFile(e.id.fi, cur) {
 		broken := e.broken || !keep && s.uploading(v, cur)
-		s.record(v, to, ownEntry{id: identify(cur), arrived: keep && e.arrived, passed: keep && e.passed, broken: broken}, nil)
+		e = ownEntry{arrived: e.arrived, unfinished: e.unfinished, passed: e.passed, whole: e.whole, session: e.session}
+		if !keep {
+			e = ownEntry{session: s.id, whole: e.whole || e.arrived}
+		}
+		e.id, e.broken = identify(cur), broken
+		s.record(v, to, e, nil)
 	}
 }
 
@@ -303,7 +331,7 @@ func (s *Session) closedCreated(h *WriteHandle, st os.FileInfo, ok bool) {
 		return
 	}
 	if cur, err := h.v.root.Lstat(h.rel); err == nil && os.SameFile(cur, st) {
-		s.record(h.v, h.rel, ownEntry{id: identify(cur), arrived: ok}, h)
+		s.record(h.v, h.rel, ownEntry{id: identify(cur), arrived: ok, unfinished: !ok, session: s.id}, h)
 	}
 }
 
@@ -317,43 +345,91 @@ func (s *Session) forget(v *view, rel string) {
 	}
 }
 
-// redirected returns the path STAT, LSTAT and SETSTAT should use for vp.
-func (s *Session) redirected(vp string) string {
-	v, rel, err := s.resolve(vp)
-	if err != nil || v == nil || rel == "." {
-		return vp
+// told returns the file for which STAT and SETSTAT of rel answer, and the
+// session's upload that writes it, if any. An upload of that name comes first:
+// an FSTAT on its handle gets here with its path, and another upload may have
+// set a redirect for the name since.
+func (s *Session) told(v *view, rel string) (file string, h *WriteHandle) {
+	if h = s.openWriter(s.virtual(v, rel)); h != nil {
+		return rel, h
 	}
-	if final, ok := s.redirectFor(v, rel); ok {
-		return s.virtual(v, final)
+	if file = s.shown(v, rel); file != rel {
+		h = s.openWriter(s.virtual(v, file))
 	}
-	return vp
+	return file, h
 }
 
-// redirectFor returns the live redirect target of a requested path.
-func (s *Session) redirectFor(v *view, rel string) (string, bool) {
+// shown returns the file for which STAT of rel answers now: rel itself or,
+// through a stat redirect, the user's upload.
+func (s *Session) shown(v *view, rel string) string {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
-	st := t.lookup(s.user)
-	if st == nil {
-		return "", false
-	}
-	k := userKey{v.m.dir, rel}
-	r, ok := st.redirects.get(k)
-	if !ok {
-		return "", false
-	}
-	if r.open == nil && t.now().After(r.until) {
-		st.redirects.delete(k)
-		t.tidy(s.user)
-		return "", false
-	}
-	return r.final, true
+	return cmp.Or(t.redirected(s.user, userKey{v.m.dir, rel}), rel)
 }
 
-// setRedirect points requested at final. open is the upload OpenWrite
-// opened to final, which holds the redirect until it is closed, or nil.
-func (s *Session) setRedirect(v *view, requested, final string, open *WriteHandle) {
+// answered notes that the session has got an answer by the name rel: the size of
+// file, or a handle to go on with it, or that there is none, if file is "". cur
+// is the file, for another one can have got the name rel since the user has
+// sent something there.
+func (s *Session) answered(v *view, rel, file string, cur fs.FileInfo) {
+	t := s.t
+	t.umu.Lock()
+	defer t.umu.Unlock()
+	if st := t.lookup(s.user); st != nil {
+		if n, _ := st.sent.get(userKey{v.m.dir, rel}); n != nil {
+			e := n.under(file)
+			if file == "" || file == rel && e != nil && !e.is(cur) {
+				e = nil
+			}
+			n.answers(s.id, e)
+		}
+	}
+}
+
+// lastTold returns the file with which a client goes on by the name rel when it
+// has asked for the size before it opens it: the one about which it got its
+// last answer, though the redirect may have ended since, or lead elsewhere.
+// WinSCP asks its user in between whether to go on. A session that got no such
+// answer, or has sent something to the name itself since, goes on with the file
+// for which STAT answers now.
+func (s *Session) lastTold(v *view, rel string) string {
+	t := s.t
+	t.umu.Lock()
+	defer t.umu.Unlock()
+	k := userKey{v.m.dir, rel}
+	if st := t.lookup(s.user); st != nil {
+		if n, _ := st.sent.get(k); n != nil {
+			told := n.toldOf(s.id)
+			e := n.latest(func(e *sending) bool { return e.began == told })
+			own := n.latest(func(e *sending) bool { return e.began > told && e.session == s.id })
+			if e != nil && e.final != "" && own == nil {
+				return e.final
+			}
+		}
+	}
+	return cmp.Or(t.redirected(s.user, k), rel)
+}
+
+// redirected returns where the live stat redirect of a user's name leads, or
+// ""; t.umu must be held.
+func (t *Table) redirected(user string, k userKey) string {
+	st := t.lookup(user)
+	if st == nil {
+		return ""
+	}
+	r, ok := st.redirects.get(k)
+	if ok && r.open == nil && t.now().After(r.until) {
+		st.redirects.delete(k)
+		t.tidy(user)
+		return ""
+	}
+	return r.final
+}
+
+// setRedirect sets the redirect of requested, for RedirectTTL from now or,
+// while an upload holds it, until that is closed.
+func (s *Session) setRedirect(v *view, requested string, r redirect) {
 	t := s.t
 	t.umu.Lock()
 	defer t.umu.Unlock()
@@ -366,27 +442,8 @@ func (s *Session) setRedirect(v *view, requested, final string, open *WriteHandl
 	if _, ok := st.redirects.get(k); !ok {
 		makeRoom(&st.redirects, maxRedirects, now, redirUntil)
 	}
-	st.redirects.set(k, redirect{final: final, until: now.Add(RedirectTTL), open: open})
-}
-
-// closedRedirect starts the RedirectTTL of the redirect h held while it
-// was open. If another open, a remove or a rename of the name ended the
-// redirect meanwhile, it is left as it is: gone, or another upload's.
-func (s *Session) closedRedirect(h *WriteHandle) {
-	if h.requested == "" {
-		return
-	}
-	t := s.t
-	t.umu.Lock()
-	defer t.umu.Unlock()
-	st := t.lookup(s.user)
-	if st == nil {
-		return
-	}
-	k := userKey{h.v.m.dir, h.requested}
-	if r, ok := st.redirects.get(k); ok && r.open == h {
-		st.redirects.set(k, redirect{final: r.final, until: t.now().Add(RedirectTTL)})
-	}
+	r.until = now.Add(RedirectTTL)
+	st.redirects.set(k, r)
 }
 
 func (s *Session) clearRedirect(v *view, rel string) {

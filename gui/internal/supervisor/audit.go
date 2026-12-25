@@ -28,6 +28,7 @@ type Event struct {
 	Path            string    `json:"path"`
 	TargetPath      string    `json:"target_path"`
 	FinalPath       string    `json:"final_path"`
+	ActualPath      string    `json:"actual_path"` // the file that a request meant, if not Path
 	VersionPath     string    `json:"version_path"`
 	Mount           string    `json:"mount"`
 	Conflict        string    `json:"conflict"`

@@ -437,6 +437,7 @@ type registry struct {
 
 	umu   sync.Mutex
 	users map[string]*userState // see users.go
+	order uint64                // see tick
 	now   func() time.Time
 
 	dmu  sync.Mutex      // guards dir.refs and dirs

@@ -1319,6 +1319,7 @@ func TestMinFreeSpaceResumeCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.begun.Store(true) // with the write at 512 KiB, which is still to run
 	if _, err := h.WriteAt(bytes.Repeat([]byte("c"), 32*k), 768*k); err != nil {
 		t.Fatal(err)
 	}

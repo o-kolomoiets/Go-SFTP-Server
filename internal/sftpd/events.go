@@ -3,6 +3,7 @@
 package sftpd
 
 import (
+	"cmp"
 	"log/slog"
 	"path"
 
@@ -30,6 +31,7 @@ func (h *Handler) event(op, p string, attrs ...slog.Attr) []slog.Attr {
 // its audit line.
 type fileEvent struct {
 	path, final, target string
+	actual              string           // fs.rename, fs.remove: the file, if path only stood for it
 	uploaded            bool             // an fs.rename that completes an upload
 	where               func() vfs.Where // the file with its identity; nil: Locate
 	gone                bool             // fs.remove, fs.rmdir: nothing to check
@@ -42,10 +44,7 @@ func (h *Handler) notify(op string, f fileEvent, attrs []slog.Attr) {
 	if h.hooks == nil || f.skip {
 		return
 	}
-	name := f.path
-	if f.final != "" {
-		name = f.final
-	}
+	name := cmp.Or(f.final, f.actual, f.path)
 	mount := h.s.MountOf(name)
 	if !h.hooks.Wants(op, f.uploaded, mount, path.Base(name)) {
 		return
@@ -61,7 +60,7 @@ func (h *Handler) notify(op string, f fileEvent, attrs []slog.Attr) {
 	}
 	h.hooks.Notify(&hooks.Event{
 		Name: op, Uploaded: f.uploaded, Mount: mount, User: h.s.User(), ConnID: h.connID,
-		Path: f.path, FinalPath: f.final, TargetPath: f.target,
+		Path: f.path, FinalPath: f.final, TargetPath: f.target, ActualPath: f.actual,
 		Line:     h.audit.Render(op, attrs...),
 		HostPath: w.HostPath, Info: w.Info, Gone: f.gone,
 	})

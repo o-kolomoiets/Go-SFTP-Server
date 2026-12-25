@@ -8,6 +8,7 @@
 package hooks
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"log/slog"
@@ -90,7 +91,7 @@ type Event struct {
 	User     string
 	ConnID   string
 	// Virtual paths as in the audit line.
-	Path, FinalPath, TargetPath string
+	Path, FinalPath, TargetPath, ActualPath string
 	// Line is the audit line, the webhook body and the exec stdin.
 	Line []byte
 
@@ -106,6 +107,9 @@ type Event struct {
 func (e *Event) file() string {
 	if e.FinalPath != "" && (e.Name == "fs.upload" || e.Name == "fs.rename") {
 		return e.FinalPath
+	}
+	if e.Name == "fs.remove" {
+		return cmp.Or(e.ActualPath, e.Path)
 	}
 	return e.Path
 }

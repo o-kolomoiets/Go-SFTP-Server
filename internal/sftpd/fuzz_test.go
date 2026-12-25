@@ -189,6 +189,27 @@ func FuzzRequestServer(f *testing.F) {
 		pkt(fxpRead, uint32(8), "1", uint64(0), uint32(8)),
 	))
 
+	// The first write decides what an upload of an existing file is, and a
+	// READ from a handle that writes must not reach pkg/sftp (ADR 0017).
+	f.Add(byte(0), seq(
+		pkt(fxpOpen, uint32(1), "a.txt", uint32(write|creat), noAttrs),
+		pkt(fxpWrite, uint32(2), "1", uint64(8), "more"),
+		pkt(fxpWrite, uint32(3), "1", uint64(0), "from the start"),
+		pkt(fxpOpen, uint32(4), "a.txt", uint32(write|creat), noAttrs),
+		pkt(fxpFsetstat, uint32(5), "2", uint32(1), uint64(0)),
+		pkt(fxpWrite, uint32(6), "2", uint64(0), "new"),
+		pkt(fxpClose, uint32(7), "2"),
+		pkt(fxpRename, uint32(8), "a.txt", "b.txt"),
+		pkt(fxpRemove, uint32(9), "a.txt"),
+	))
+	f.Add(byte(1), seq( // overwrite
+		pkt(fxpOpen, uint32(1), "a.txt", uint32(read|write), noAttrs),
+		pkt(fxpRead, uint32(2), "1", uint64(0), uint32(8)),
+		pkt(fxpWrite, uint32(3), "1", uint64(2), "x"),
+		pkt(fxpRead, uint32(4), "1", uint64(0), uint32(8)),
+		pkt(fxpClose, uint32(5), "1"),
+	))
+
 	// The gate answers limits@openssh.com in place of pkg/sftp's refusal,
 	// in the request's turn among others.
 	f.Add(byte(0), seq(

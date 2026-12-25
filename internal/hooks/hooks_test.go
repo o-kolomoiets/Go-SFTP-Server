@@ -93,6 +93,17 @@ func TestMatches(t *testing.T) {
 			t.Errorf("glob %s = %v", name, got)
 		}
 	}
+	// What was removed is what filters are matched against.
+	for _, e := range []Event{
+		{Name: "fs.remove", Path: "/a.PDF"},
+		{Name: "fs.remove", Path: "/a.tmp", ActualPath: "/a.pdf"},
+		{Name: "fs.rename", Path: "/a.tmp", ActualPath: "/a (1).tmp", FinalPath: "/a.pdf"},
+		{Name: "fs.setstat", Path: "/a.pdf"},
+	} {
+		if s := (&Spec{On: []string{e.Name}, Glob: g.Glob}); !s.matchesEvent(&e) {
+			t.Errorf("%+v not matched", e)
+		}
+	}
 	// A hook on both events gets an uploaded rename once (Notify matches
 	// each hook once).
 	if !g.matches("fs.rename", true, "x", "a.pdf") {

@@ -172,6 +172,9 @@ func environment(e *Event) []string {
 	if e.Name == "fs.rename" {
 		env = append(env, "GOSFTPD_TARGET_PATH="+e.TargetPath)
 	}
+	if e.Name == "fs.rename" || e.Name == "fs.remove" {
+		env = append(env, "GOSFTPD_ACTUAL_PATH="+e.ActualPath)
+	}
 	return env
 }
 

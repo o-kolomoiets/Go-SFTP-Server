@@ -114,9 +114,9 @@ check itself. When it fails for a function you have changed:
 
 `test/interop/run.sh` (`make interop`) builds gosftpd without cgo, as a
 release does, and runs OpenSSH's `sftp`, `scp` and `ssh` against it: the
-cases are in [interop.md](interop.md). paramiko, rclone, lftp, HAProxy and
-nginx are tested when installed; `REQUIRE_CLIENTS=1` makes a missing one a
-failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
+cases are in [interop.md](interop.md). paramiko, rclone, lftp, PuTTY,
+HAProxy and nginx are tested when installed; `REQUIRE_CLIENTS=1` makes a
+missing one a failure, and `REQUIRE_LANDLOCK=1` a kernel without Landlock.
 `KEEP_WORK=1` keeps its files.
 
 ### More test scripts

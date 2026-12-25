@@ -228,7 +228,7 @@ and Linux. In it they make a new connection and fill in what you sent:
 
 | In their program | What goes there |
 |---|---|
-| Protocol | **SFTP**. Not FTP or FTPS: those are something else |
+| Protocol | **SFTP**. Not FTP or FTPS: those are something else. (FileZilla's Quickconnect bar has no such field: there they write `sftp://` in front of the host) |
 | Host or server | The **Host**, or one of the addresses |
 | Port | The **Port**, 2022: SFTP programs start with 22 |
 | User name | The **User** |
@@ -238,7 +238,9 @@ The first time, the program says that it does not know this server and
 shows the fingerprint of its key, which begins with `SHA256:`. They compare
 it with the **Host key fingerprint** you sent, and go on only when the two
 are the same. Later the program checks it by itself, and warns when the key
-is another one.
+is another one. Cyberduck shows a fingerprint of the older kind, 16 pairs of
+letters and digits with colons between them: [this
+command](interop.md#cyberduck), typed on your computer, prints yours.
 
 Then the shared folder is open, and they drag files into it. A person with
 one folder sees its files at the top; a person with several sees each
@@ -246,6 +248,14 @@ folder as a directory of that name. Someone who may only upload sees the
 names of the files but cannot open them, and a second upload of the same
 name arrives next to the first, as `report (1).pdf`, unless you chose
 something else in step 3.
+
+**WinSCP does that in its own way** for files over 100 KB. It uploads them as
+`report.pdf.filepart`, deletes the file they are to replace, and renames them.
+A person with full access thus replaces your file, whatever you chose in step
+3. One who may only upload gets "Error deleting file", and the new file stays
+in your folder, whole, as `report.pdf.filepart`: rename it by hand. They avoid
+both by giving the file another name, or by [turning the temporary name
+off](interop.md#winscp).
 
 **When an upload breaks off**, what has arrived stays in your folder under
 the name of the file, and **Activity** says *Upload cut off: the file may be

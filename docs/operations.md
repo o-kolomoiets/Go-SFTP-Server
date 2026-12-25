@@ -196,9 +196,9 @@ through a temporary file), are:
 sudo grep '"event":"fs.upload"' /var/log/gosftpd/audit.jsonl | grep '"result":"aborted"'
 ```
 
-**Resuming.** A client continues an upload with OpenSSH `reput` or
-paramiko's append mode. That only adds the rest: the bytes the file has
-cannot change. With `resume = "own"`, the default, users can continue their
+**Resuming.** A client continues an upload with OpenSSH `reput`, paramiko's
+append mode, or by itself, as WinSCP does when it has connected again. That
+only adds the rest: the bytes the file has cannot change. With `resume = "own"`, the default, users can continue their
 own unfinished uploads and no other file, at any time and also after a
 restart ([configuration.md](configuration.md#resuming-uploads)). An upload
 that the client cancelled (Ctrl-C in `sftp`) looks finished to a server: its
@@ -206,14 +206,20 @@ user can continue it for an hour, but not after a restart.
 
 After a SIGKILL or a crash of gosftpd, or a power cut:
 
-- an upload that had run for less than 10 seconds has to be sent again;
-- a part of the file may be missing near its end. The first `reput` then
-  fails (`Failure`; the audit log has the reason, "the end of this
-  unfinished upload was damaged and is cut off now; resume it again"), and
-  the second goes on from where the file is whole;
-- a file may have its full size and still miss such a part. OpenSSH then
-  sends nothing ("destination file same size or larger"): send the file
-  again with `put`, or compare its checksum with the original's;
+- a file that the client sent in a single write (OpenSSH: up to 255 KiB) has
+  to be sent again;
+- a part of the file may be missing near its end. gosftpd cuts the file in
+  front of that when the upload goes on. PuTTY and FileZilla notice and go on
+  from there. With OpenSSH the first `reput` fails (`Failure`; the audit log
+  has the reason, "the end of this unfinished upload was damaged and is cut
+  off now; resume it again"), and the second goes on from where the file is
+  whole. WinSCP needs a second attempt, too;
+- a file may have its full size and still miss such a part. gosftpd finds
+  that out when a client opens the file to go on with it, as WinSCP does, or
+  renames it, as programs do that upload under a temporary name: it cuts the
+  file and refuses the request with the same reason. OpenSSH does neither
+  ("destination file same size or larger"): send the file again with `put`, or
+  compare its checksum with the original's;
 - after a power cut, compare the finished file's checksum with the
   original's: the disk may have lost more than gosftpd can find.
 
@@ -224,9 +230,12 @@ To list the unfinished uploads of a mount (`getfattr` is in the package
 sudo getfattr -R --absolute-names -n user.gosftpd.unfinished DIR 2>/dev/null
 ```
 
-The value ends with the user. It begins with the size at which the upload
-broke off or, for one that still runs or that a crash ended, with the time
-when it was last marked. After a crash those are the files to look at.
+The value ends with the user, or with the space in front of it when somebody
+was writing over a file that is not their own. It begins with the size at which
+the upload broke off or, for one that still runs or that a crash ended, with the
+time when it was last marked. After a crash those are the files to look at. With
+`;no-resume` in it, the file is not whole and nobody may continue it: its user
+has sent it again since, or bytes are missing in the middle.
 
 A resume continues the file that has the requested name now. When there was
 a file of that name before, also an earlier piece of the same user, the
@@ -336,9 +345,10 @@ Back up, with owners and modes:
 | `/etc/systemd/system/gosftpd.service.d/`, `/etc/tmpfiles.d/gosftpd*.conf`, `/etc/logrotate.d/` | Your drop-ins, tmpfiles overrides and logrotate file. |
 | Exec hook programs | The scripts your `[[hooks]]` run, such as `/usr/local/bin/archive-upload`. |
 
-Bans, the stat redirects of `on_conflict = "rename"` and the record of what
-each user uploaded in the last hour live in memory; a restart clears them, and
-no backup holds them.
+Bans, the stat redirects of `on_conflict = "rename"`, the record of what
+each user uploaded in the last hour, and what a [temporary
+name](configuration.md#temporary-names) stands for live in memory; a restart
+clears them, and no backup holds them.
 
 To restore, stop gosftpd, restore the files, then check them as the
 service user before you start it:

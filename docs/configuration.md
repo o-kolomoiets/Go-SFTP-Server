@@ -316,18 +316,24 @@ What happens when an upload targets an existing file (`on_conflict`):
   same user answer for `report (1).pdf` while the upload is open and for 60
   seconds after it ended, or for 60 seconds after the move, in all of the
   user's connections (rclone uses several). An upload with `atomic_uploads`
-  gets its name, and so the redirect, only when it ends.
-  Listing, opening, removing and renaming are never redirected, with one
-  exception: a resume (APPEND, or WRITE without CREAT and TRUNC, as OpenSSH
-  `reput` sends after the redirected STAT gave it the copy's size) continues
-  the copy and renews the redirect. Any other open, a remove or a rename of
-  the name ends the redirect, also while the upload is open.
-  Without it, paramiko `put(confirm=True)` reports a size mismatch and rclone
-  may delete what it takes for a failed copy: the original.
-- `rename` plus a sync tool (`rclone sync`, `rsync`-like clients) creates a
-  copy on every run; use `on_conflict = "version"` for synced folders: the
-  file keeps its name and the previous content goes to the versions
-  directory (`fs.upload` and `fs.rename` record it in `version_path`).
+  gets its name, and so the redirect, only when it ends. Listing and
+  downloading are never redirected. A resume, which a client begins at the
+  copy's size, continues the copy and renews the redirect, also when the
+  client was told that size in time and then asked its user whether to go on,
+  as WinSCP can; an upload from the beginning ends it, also while the first
+  one is open, and so does an upload that gets the name. What RENAME and
+  REMOVE mean is described under [Temporary names](#temporary-names). Without
+  it, paramiko `put(confirm=True)` reports a size mismatch, and rclone takes
+  the copy for a failed one.
+- `rename` is for a drop-box, where nobody replaces a file on purpose. Where
+  people edit files or synchronise a folder (`rclone sync`, "Overwrite" in
+  FileZilla or WinSCP), it creates a copy each time. Use `on_conflict =
+  "version"` there: the file keeps its name and the previous content goes to
+  the versions directory (`fs.upload` and `fs.rename` record it in
+  `version_path`).
+- `version` keeps what an upload or a move *replaces*, not what a client
+  *deletes*. WinSCP deletes the old file itself before it gives a large new
+  one its name ([interop.md](interop.md#winscp) says how to turn that off).
 - An upload through a temporary file (every one with `atomic_uploads`, and
   under `version` one to a name that is taken) leaves no trace when it is
   aborted (the connection breaks): the temporary file is removed and the
@@ -341,11 +347,57 @@ What happens when an upload targets an existing file (`on_conflict`):
   `read_only` or taken out of the configuration yourself
   ([Stop, restart and interrupted uploads](operations.md#stop-restart-and-interrupted-uploads)).
 
+### Temporary names
+
+WinSCP, rclone and many scripts upload under a temporary name, such as
+`report.pdf.filepart`, and rename the file when it is complete. If a file has
+the temporary name already, the upload goes elsewhere like any other, for
+example to `report.pdf (1).filepart`, and SFTP cannot tell the client.
+gosftpd remembers it instead:
+
+- **A RENAME moves the file that the client sent**, not the older one, as long
+  as its session lasts. When the client has listed the directory since, or
+  downloaded the older file, it may know both: then the file that it names is
+  moved. A listing on another connection of the same user counts from a minute
+  after the upload on, so a script that sends many files and renames them all
+  at the end should have an account of its own, or remove old files first.
+- **The same goes for the user's other connections**, for a minute after the
+  upload: rclone uploads on one connection and renames on another. A client
+  that asks for the size of the name and is told that of the upload
+  ([`stat_redirect`](#upload-conflicts)) means that file until it asks again
+  and is told otherwise, even if its upload broke off: JSch, which connects
+  again and finds the file complete, only renames it. When the upload broke
+  off, a listing on another connection does not change that. A person with the
+  same account who renames the older file within this minute, and has not
+  listed the directory since the upload, moves the newer one as well.
+- **A piece does not get the final name when there is a whole file.** If the
+  file that has the name, or that the client was told about, is known not to be
+  whole, because its upload broke off, was refused or still runs, a RENAME
+  moves the whole file that the user has sent to the name since, also after a
+  listing and also when it was sent on another connection, within the last
+  hour. To get a piece out of the way, delete it: moving it moves the whole
+  file.
+- **A REMOVE removes the file that has the name**, so `rm report.pdf` after a
+  `put` that went to `report (1).pdf` removes `report.pdf`. Only a client that
+  cleans up after a failure means something else: for a minute after an upload
+  that went elsewhere has failed, a REMOVE of the name, on any connection of
+  the user, removes what is left of that upload, and fails if nothing is. A
+  listing ends this, and so does an upload that gets the name.
+- If what the client means is gone, both fail, and the older file stays: "what
+  was sent to this name is gone; the file that has it now is another one".
+
+The audit log names the file in `actual_path`. The older file stays as it is:
+delete a leftover `NAME.filepart` when nobody needs it any more. gosftpd
+remembers this for the last 4096 names of each user and the last 16 uploads to
+each name, and forgets it when it is restarted. [ADR
+0017](adr/0017-what-a-client-means.md) has the reasons, and what gosftpd cannot
+know.
+
 ### Resuming uploads
 
-A client continues an upload that broke off by appending to the file that
-has its name (OpenSSH `reput`, paramiko `open(…, "a")`, Cyberduck). `resume`
-says which files a user may continue:
+A client continues an upload that broke off by adding to the file that has
+its name (OpenSSH `reput`, WinSCP, paramiko `open(…, "a")`, Cyberduck).
+`resume` says which files a user may continue:
 
 | Value | A user may continue |
 |---|---|
@@ -353,11 +405,32 @@ says which files a user may continue:
 | `append-only` | every file where they may upload, whoever it is from |
 | `off` | nothing ("resume is disabled"): the client uploads the whole file again |
 
+gosftpd sees what a client is about to do from the way it opens the file:
+with TRUNC it sends the whole file; with APPEND, or without CREAT, it goes on
+with it. WRITE with CREAT alone says neither, and the first write decides: at
+the beginning of the file it is an upload like any other (OpenSSH `scp`),
+further on it continues the file (WinSCP, programs with JSch), and then it has
+to begin at the end of it. Otherwise it is refused: "existing data is
+immutable", or "the file ends before the place where this upload goes on;
+resume it again". The same goes for a client that goes on with a file which is
+gone, or has become shorter, since it asked for the size.
+
+A client that finds its file complete has nothing left to send. WinSCP opens
+the file then and closes it, and programs with JSch only rename it. Both say
+that the file is whole, so gosftpd refuses that when it is not: when the file
+is gone or shorter than the client was told, or when a crash has left a gap in
+it (see below).
+
+A file that a client opens for reading *and* writing can only be written
+(sshfs does so when a program updates a file): reading from it fails, and
+changes nothing.
+
 The bytes the file had when it was opened can neither be changed nor
 truncated ("existing data is immutable"). Only users who may replace files,
 with `on_conflict = "overwrite"` and the `overwrite` permission, can do more:
 they may continue every file unless `resume` is `off`, and when their client
-opens it without APPEND, write anywhere in it, whatever `resume` says.
+opens it without APPEND, write anywhere in it, whatever `resume` says (not
+with `atomic_uploads`).
 
 With `own`, the default, a file is a user's own unfinished upload when
 
@@ -365,11 +438,22 @@ With `own`, the default, a file is a user's own unfinished upload when
   gosftpd was stopped, or a write was refused or failed. gosftpd marks the
   file, so they can continue it at any time, also after gosftpd was
   restarted. The mark ends once an upload of theirs to the file ends well,
-  or somebody else writes to it: another user, or a program on the host that
-  leaves the file with another size;
-- or they uploaded it within the last hour, nobody has changed it since and
-  gosftpd was not restarted: a client that cancels an upload closes the file
-  like one that has sent all of it, and a server cannot tell them apart.
+  they rename the file, or somebody else writes to it: another user, or a
+  program on the host that leaves the file with another size;
+- or they uploaded it within the last hour, nobody has changed or renamed it
+  since and gosftpd was not restarted: a client that cancels an upload closes
+  the file like one that has sent all of it, and a server cannot tell them
+  apart. An upload that had broken off before its user renamed the file can be
+  continued under the new name as well, for an hour, if gosftpd had noticed by
+  then that the connection was gone.
+
+A connection that breaks after the last byte and before the client closes the
+file leaves a whole file that counts as unfinished. Its user can continue it,
+with nothing left to send, or rename it, which ends the mark, also while
+gosftpd still waits for the broken connection. Once they have sent the file
+again to the same name, a rename moves the newer one ([Temporary
+names](#temporary-names)). Under `on_conflict = "reject"` they
+cannot send it again under that name.
 
 Neither counts once the user has uploaded to the name again and that upload
 went to another file (a copy, or a temporary file under `version`): the end
@@ -388,23 +472,32 @@ The mark is the extended attribute `user.gosftpd.unfinished`:
   only the last hour counts. On macOS gosftpd uses them on APFS and HFS+
   volumes. On Windows a change by somebody else within that hour goes
   unnoticed.
-- An upload marks its file when it ends, and every 10 seconds while it runs.
-  When gosftpd is killed or the power fails, an upload that had not run for
-  10 seconds stays unmarked and has to be sent again.
+- An upload marks its file when it ends, and while it runs from its second
+  write on. When gosftpd is killed or the power fails, only a file that was
+  sent in a single write (OpenSSH: up to 255 KiB) stays unmarked and has to be
+  sent again.
 - Clients can neither see nor set it. On the host, `getfattr -d FILE` shows
   it: the size at which the upload ended, or, for one that still runs, when
   it was last marked and the size the file had before it, and then the user.
-  Whoever may write to the file can change it.
+  `;no-resume` in front of the user says that nobody may continue the file.
+  There is no user on a file that somebody writes over, or did when their
+  upload broke off, and that is not their own. Whoever may write to the file
+  can change the mark.
 
 A resume goes on from the size of the file, so the file has to be whole up to
 there. The writes of an upload run in parallel, and when one fails, a later
 one may have reached the file: gosftpd then cuts the file where the first
-byte is missing. When gosftpd was killed, nobody could do that. The first
-resume then cuts the file in front of the gap and is refused ("the end of
-this unfinished upload was damaged and is cut off now; resume it again");
-the next one goes on from there. What the file had before that upload is
-never cut. What a crash can leave all the same is in
-[operations.md](operations.md#stop-restart-and-interrupted-uploads).
+byte is missing. When gosftpd was killed, nobody could do that, and the next
+upload to the file cuts it in front of the gap when it opens it. PuTTY and
+FileZilla notice, and go on from there. OpenSSH and WinSCP have asked for the
+size before: their first attempt is refused ("the end of this unfinished
+upload was damaged and is cut off now; resume it again"), and the next one
+goes on. So is a client that found the file complete, when it closes or
+renames it, until it has asked for the size again: the file is cut then, too.
+A file system finds only whole blocks that are missing, so the cut is a MiB in
+front of the gap, and little or nothing can be left of a small file. What the
+file had before that upload is never cut. What a crash can leave all the same
+is in [operations.md](operations.md#stop-restart-and-interrupted-uploads).
 
 A program that writes the parts of a file side by side, such as a downloader
 on sshfs, may go on later with the parts that are missing. gosftpd leaves its
@@ -413,7 +506,11 @@ write fails, up to 20 MiB behind the first missing byte may be cut. Let such
 a program start over after a full disk.
 
 `append-only` is for users who add to the end of a file day after day, such
-as a log.
+as a log. Do not use it with clients that continue a broken upload, such as
+FileZilla, WinSCP and programs with JSch: when they have reconnected, they
+continue whatever file has the name, also one that was there before (WinSCP
+and JSch once a minute has passed), and the end of the new file lands behind
+the old one. With `own` that is refused.
 
 ### Atomic uploads
 

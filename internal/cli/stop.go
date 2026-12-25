@@ -46,25 +46,24 @@ func waitAtMost(ctx context.Context, wg *sync.WaitGroup, d time.Duration) bool {
 
 // giveUp returns a channel that is closed when a stop is to go on without
 // connections that it closed at the end of drain and that have not ended:
-// a disk does not answer, or they take longer than storePatience. Nothing is
-// closed any more once ctx is done.
-func (r *running) giveUp(ctx, drain context.Context) <-chan struct{} {
+// a disk does not answer, or they take longer than storePatience. Once ctx is
+// done, it closes nothing and looks at no disk any more. It runs in wg.
+func (r *running) giveUp(ctx, drain context.Context, wg *sync.WaitGroup) <-chan struct{} {
 	ch := make(chan struct{})
-	go func() {
+	wg.Go(func() {
 		defer r.metrics.Contain(r.log, "internal error while stopping; the stop goes on", func() { close(ch) })
 		select {
 		case <-ctx.Done():
-			return
 		case <-drain.Done():
 		}
 		end := time.Now().Add(storePatience)
-		for wait := true; wait; {
+		for wait := ctx.Err() == nil; wait; {
 			wait = r.disksWork(ctx) && time.Now().Before(end)
 		}
 		if ctx.Err() == nil {
 			close(ch)
 		}
-	}()
+	})
 	return ch
 }
 
